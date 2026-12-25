@@ -49,6 +49,8 @@ pub enum Icon {
     Integrations,
     Mic,
     Broadcast,
+    Workers,
+    Download,
 }
 
 fn p(center: Pos2, u: f32, x: f32, y: f32) -> Pos2 {
@@ -318,6 +320,18 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.add(Shape::line(pts, thin));
             poly(painter, &[(0.0, 7.2), (0.0, 8.6)]);
             poly(painter, &[(-3.2, 8.6), (3.2, 8.6)]);
+        }
+        Icon::Workers => {
+            rect_outline(painter, -7.6, -7.2, 7.6, 2.4, 2.2);
+            poly(painter, &[(-7.0, 4.4), (-7.0, 7.2), (0.0, 7.2)]);
+            poly(painter, &[(1.0, 4.4), (1.0, 7.2), (7.0, 7.2), (7.0, 4.4)]);
+            dot(painter, -4.4, -2.4, 1.1);
+            poly(painter, &[(-1.8, -2.4), (4.2, -2.4)]);
+        }
+        Icon::Download => {
+            poly(painter, &[(0.0, -7.4), (0.0, 2.6)]);
+            poly(painter, &[(-4.0, -1.2), (0.0, 2.8), (4.0, -1.2)]);
+            poly(painter, &[(-6.6, 4.4), (-6.6, 7.2), (6.6, 7.2), (6.6, 4.4)]);
         }
         Icon::Broadcast => {
             dot(painter, 0.0, 0.0, 1.9);

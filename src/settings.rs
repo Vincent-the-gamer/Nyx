@@ -22,6 +22,7 @@ pub enum SettingsTab {
     Omp,
     Files,
     Shortcuts,
+    Updates,
 }
 
 #[derive(Clone)]
@@ -40,6 +41,7 @@ pub struct SettingsState {
     pub tab: SettingsTab,
     pub omp_all: BTreeMap<String, Value>,
     pub omp_global: BTreeMap<String, Value>,
+    pub omp_enums: HashMap<String, Vec<String>>,
     pub omp_rows: Vec<OmpRow>,
     pub omp_loaded: bool,
     pub omp_loading: bool,
@@ -184,6 +186,7 @@ impl NyxApp {
                             (SettingsTab::Omp, "omp settings", "omp 设置", "omp 設定"),
                             (SettingsTab::Files, "Config files", "配置文件", "設定檔案"),
                             (SettingsTab::Shortcuts, "Shortcuts", "快捷键", "快速鍵"),
+                            (SettingsTab::Updates, "Updates", "更新", "更新"),
                         ] {
                             let active = self.settings.tab == tab;
                             if tab_button(ui, &pal, tr(lang, en, cn, tw), active).clicked() {
@@ -202,6 +205,7 @@ impl NyxApp {
             SettingsTab::Omp => self.render_omp_tab(ui, ctx),
             SettingsTab::Files => self.render_files_tab(ui, ctx, lang),
             SettingsTab::Shortcuts => self.render_shortcuts_tab(ui, lang),
+            SettingsTab::Updates => self.render_updates_tab(ui, ctx),
         }
     }
 
@@ -363,6 +367,17 @@ impl NyxApp {
                                 }
                             });
                     });
+                    settings_card(ui, &pal, tr(lang, "Desktop integration", "桌面集成", "桌面整合"), tr(lang, "System tray keeps Nyx reachable from the taskbar/menu bar. Closing the window hides it there.", "系统托盘让 Nyx 常驻任务栏/菜单栏；关闭窗口时会隐藏到托盘。", "系統匣讓 Nyx 常駐工作列/選單列；關閉視窗時會隱藏到系統匣。"), |ui| {
+                        setting_line(ui, &pal, tr(lang, "System tray icon", "系统托盘图标", "系統匣圖示"), tr(lang, "Show the tray icon and hide to tray on close.", "显示托盘图标，关闭时隐藏到托盘。", "顯示系統匣圖示，關閉時隱藏至系統匣。"), |ui| {
+                            let mut on = self.cfg.tray;
+                            if switch(ui, &mut on, true).changed() {
+                                self.set_tray_enabled(ctx, on);
+                            }
+                        });
+                        if let Some(err) = self.tray_error.clone() {
+                            ui.add(egui::Label::new(RichText::new(format!("Tray: {err}")).size(11.4).color(pal.red)));
+                        }
+                    });
                     ui.add_space(8.0);
                     ui.vertical_centered(|ui| {
                         ui.add(egui::Label::new(RichText::new(format!("Nyx v{} · omp {} · {} / {}", env!("CARGO_PKG_VERSION"), self.omp_version.as_deref().unwrap_or("—"), std::env::consts::OS, std::env::consts::ARCH)).font(pal.mono(10.5)).color(pal.dim)));
@@ -371,6 +386,186 @@ impl NyxApp {
                 });
             });
         });
+    }
+
+    fn render_updates_tab(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let pal = self.pal;
+        let lang = self.lang;
+        let avail = (ui.available_width() - 48.0).max(320.0);
+        let mut check = false;
+        let mut download = false;
+        let mut install = false;
+        let mut open_release = false;
+        ScrollArea::vertical().id_salt("settings-updates").auto_shrink([false, false]).show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.allocate_ui_with_layout(Vec2::new(avail.min(1080.0), 0.0), egui::Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(avail.min(1080.0));
+                    ui.add_space(4.0);
+                    settings_card(
+                        ui,
+                        &pal,
+                        tr(lang, "Nyx updates", "Nyx 更新", "Nyx 更新"),
+                        tr(lang, "Updates come from GitHub Releases. Downloads use curl and install after Nyx exits.", "更新来自 GitHub Releases；下载使用 curl，并在 Nyx 退出后安装。", "更新來自 GitHub Releases；下載使用 curl，並在 Nyx 結束後安裝。"),
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.add(egui::Label::new(RichText::new(format!("Nyx v{}", self.update.current)).font(pal.display(20.0)).color(pal.text)));
+                                    ui.add(egui::Label::new(RichText::new(format!("{} / {} · omp {}", std::env::consts::OS, std::env::consts::ARCH, self.omp_version.as_deref().unwrap_or("—"))).font(pal.mono(10.8)).color(pal.muted)));
+                                });
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    if button(ui, tr(lang, "Check for updates", "检查更新", "檢查更新"), ButtonKind::Primary, !self.update.checking).clicked() {
+                                        check = true;
+                                    }
+                                    if self.update.checked && !self.update.checking {
+                                        ui.add(egui::Label::new(RichText::new(if self.update.update_available() {
+                                            tr(lang, "Update available", "有可用更新", "有可用更新")
+                                        } else {
+                                            tr(lang, "Checked", "已检查", "已檢查")
+                                        }).size(11.4).color(if self.update.update_available() { pal.accent2 } else { pal.muted })));
+                                    }
+                                });
+                            });
+                            ui.add_space(10.0);
+                            setting_line(
+                                ui,
+                                &pal,
+                                tr(lang, "Automatic updates", "自动更新", "自動更新"),
+                                tr(lang, "Check on launch, download a newer release, and install it when Nyx exits. Off: only check when you press the button.", "启动时检查、自动下载新版本，并在退出 Nyx 时安装。关闭：仅在你点击按钮时检查。", "啟動時檢查、自動下載新版本，並在結束 Nyx 時安裝。關閉：僅在你按下按鈕時檢查。"),
+                                |ui| {
+                                    let mut on = self.cfg.auto_update;
+                                    if switch(ui, &mut on, true).changed() {
+                                        self.cfg.auto_update = on;
+                                        self.save_cfg();
+                                        if on {
+                                            if !self.update.checked && !self.update.checking {
+                                                check = true;
+                                            } else if self.update.update_available()
+                                                && self.update.staged.is_none()
+                                                && !self.update.downloading
+                                            {
+                                                download = true;
+                                            }
+                                        }
+                                    }
+                                },
+                            );
+                        },
+                    );
+                    ui.add_space(12.0);
+                    settings_card(
+                        ui,
+                        &pal,
+                        tr(lang, "Release", "版本信息", "版本資訊"),
+                        "",
+                        |ui| {
+                            if self.update.checking {
+                                ui.horizontal(|ui| {
+                                    widgets::spinner(ui, 15.0);
+                                    ui.add(egui::Label::new(RichText::new(tr(lang, "Contacting GitHub releases…", "正在连接 GitHub Releases…", "正在連線 GitHub Releases…")).size(12.0).color(pal.muted)));
+                                });
+                            }
+                            if let Some(err) = self.update.error.clone() {
+                                ui.add(egui::Label::new(RichText::new(err).size(12.0).color(pal.red)));
+                                ui.add_space(6.0);
+                            }
+                            if let Some(release) = self.update.latest.clone() {
+                                let newer = crate::update::is_newer(&release.version, &self.update.current);
+                                if newer {
+                                    ui.add(egui::Label::new(RichText::new(format!("v{} · {}", release.version, release.tag)).font(pal.display(18.0)).color(pal.accent2)));
+                                    if !release.name.is_empty() && release.name != release.tag {
+                                        ui.add(egui::Label::new(RichText::new(&release.name).size(12.2).color(pal.text2)));
+                                    }
+                                    if !release.published_at.is_empty() {
+                                        ui.add(egui::Label::new(RichText::new(format!("{} · {}", tr(lang, "Published", "发布时间", "發佈時間"), release.published_at)).size(11.2).color(pal.muted)));
+                                    }
+                                    if let Some(asset) = &release.asset {
+                                        ui.add(egui::Label::new(RichText::new(format!("{} · {} · {}", asset.name, crate::update::human_size(asset.size), tr(lang, "matching platform", "匹配当前平台", "符合目前平台"))).font(pal.mono(10.8)).color(pal.muted)));
+                                    } else {
+                                        ui.add(egui::Label::new(RichText::new(tr(lang, "This release has no binary asset matching this platform.", "该版本没有适配当前平台的二进制文件。", "該版本沒有適配目前平台的二進位檔。")).size(11.6).color(pal.amber)));
+                                    }
+                                    ui.add_space(8.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        if let Some(staged) = self.update.staged.clone() {
+                                            if button(ui, tr(lang, "Install & restart", "安装并重启", "安裝並重新啟動"), ButtonKind::Primary, !self.update.install_started).clicked() {
+                                                install = true;
+                                            }
+                                            ui.add(egui::Label::new(RichText::new(format!("{} · {}", tr(lang, "Downloaded to", "已下载至", "已下載至"), crate::config::pretty_path(&staged))).font(pal.mono(10.4)).color(pal.muted)));
+                                        } else if self.update.downloading {
+                                            widgets::spinner(ui, 14.0);
+                                            ui.add(egui::Label::new(RichText::new(format!("{} v{}…", tr(lang, "Downloading", "正在下载", "正在下載"), release.version)).size(11.8).color(pal.muted)));
+                                        } else if release.asset.is_some() {
+                                            if button(ui, tr(lang, "Download update", "下载更新", "下載更新"), ButtonKind::Primary, true).clicked() {
+                                                download = true;
+                                            }
+                                            if !self.cfg.auto_update {
+                                                ui.add(egui::Label::new(RichText::new(tr(lang, "You can also enable automatic updates above.", "也可以在上方开启自动更新。", "也可以在上方開啟自動更新。")).size(11.2).color(pal.muted)));
+                                            }
+                                        }
+                                        if !release.html_url.is_empty() && button(ui, tr(lang, "Open release page", "打开发布页面", "開啟發佈頁面"), ButtonKind::Secondary, true).clicked() {
+                                            open_release = true;
+                                        }
+                                    });
+                                    if let Some(err) = self.update.install_error.clone() {
+                                        ui.add_space(6.0);
+                                        ui.add(egui::Label::new(RichText::new(err).size(11.6).color(pal.red)));
+                                    }
+                                    if !release.notes.trim().is_empty() {
+                                        ui.add_space(10.0);
+                                        ui.separator();
+                                        ui.add_space(8.0);
+                                        egui::Frame::new()
+                                            .fill(Color32::from_rgb(10, 9, 16))
+                                            .stroke(Stroke::new(1.0, pal.line))
+                                            .corner_radius(CornerRadius::same(11))
+                                            .inner_margin(Margin::same(14))
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ScrollArea::vertical().id_salt("update-notes").max_height(280.0).auto_shrink([false, false]).show(ui, |ui| {
+                                                    crate::markdown::render(ui, &release.notes);
+                                                });
+                                            });
+                                    }
+                                } else {
+                                    ui.add(egui::Label::new(RichText::new(tr(lang, "Nyx is up to date.", "Nyx 已是最新版本。", "Nyx 已是最新版本。")).size(13.0).color(pal.text2)));
+                                    if !release.tag.is_empty() {
+                                        ui.add(egui::Label::new(RichText::new(format!("{} · {}", release.tag, release.published_at)).font(pal.mono(10.8)).color(pal.muted)));
+                                    }
+                                    if !release.html_url.is_empty() && button(ui, tr(lang, "Open release page", "打开发布页面", "開啟發佈頁面"), ButtonKind::Secondary, true).clicked() {
+                                        open_release = true;
+                                    }
+                                }
+                            } else if !self.update.checking && self.update.checked && self.update.error.is_none() {
+                                ui.add(egui::Label::new(RichText::new(tr(lang, "No releases published yet.", "尚未发布任何版本。", "尚未發佈任何版本。")).size(12.4).color(pal.muted)));
+                            } else if !self.update.checked && !self.update.checking {
+                                ui.add(egui::Label::new(RichText::new(tr(lang, "Press “Check for updates” to query GitHub Releases.", "点击“检查更新”查询 GitHub Releases。", "點擊「檢查更新」查詢 GitHub Releases。")).size(12.2).color(pal.muted)));
+                            }
+                            ui.add_space(4.0);
+                            ui.add(egui::Label::new(RichText::new(tr(lang, "Release repository: https://github.com/Vincent-the-gamer/nyx", "发布仓库：https://github.com/Vincent-the-gamer/nyx", "發佈倉庫：https://github.com/Vincent-the-gamer/nyx")).font(pal.mono(10.6)).color(pal.dim)));
+                        },
+                    );
+                    ui.add_space(24.0);
+                });
+            });
+        });
+        if check {
+            self.spawn_update_check(ctx);
+        }
+        if download {
+            self.spawn_update_download(ctx);
+        }
+        if install {
+            self.install_staged_update(ctx);
+        }
+        if open_release {
+            let url = self
+                .update
+                .latest
+                .as_ref()
+                .map(|r| r.html_url.clone())
+                .filter(|u| !u.is_empty())
+                .unwrap_or_else(|| "https://github.com/Vincent-the-gamer/nyx/releases".to_string());
+            let _ = webbrowser::open(&url);
+        }
     }
 
     fn toggle_value(&self, field: ToggleField) -> bool {
@@ -678,6 +873,20 @@ impl NyxApp {
                                 toggle_json = Some(!json_open);
                             }
                         }
+                        "enum" if self.settings.omp_enums.get(&key).map(|v| v.len() > 1).unwrap_or(false) => {
+                            let options = self.settings.omp_enums.get(&key).cloned().unwrap_or_default();
+                            let current = value_to_input(&row.value, &ty);
+                            egui::ComboBox::from_id_salt(("omp-enum", &key))
+                                .selected_text(RichText::new(current.clone()).size(13.0).color(pal.text))
+                                .width(168.0)
+                                .show_ui(ui, |ui| {
+                                    for opt in &options {
+                                        if ui.selectable_label(*opt == current, opt).clicked() && *opt != current {
+                                            commit = Some(Some(opt.clone()));
+                                        }
+                                    }
+                                });
+                        }
                         _ => {
                             let resp = ui.add(
                                 TextEdit::singleline(&mut draft)
@@ -942,7 +1151,7 @@ impl NyxApp {
                     .inner_margin(Margin::same(0))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ScrollArea::both().id_salt("omp-file-editor").max_height(max_h).auto_shrink([false, false]).show(ui, |ui| {
+                        ScrollArea::both().id_salt("omp-file-editor").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
                             ui.horizontal_top(|ui| {
                                 // Gutter uses the same fixed 19px line height as the layouter above.
                                 let (gutter_rect, _) = ui.allocate_exact_size(Vec2::new(52.0, editor_h), Sense::hover());
@@ -959,7 +1168,9 @@ impl NyxApp {
                                     .code_editor()
                                     .frame(egui::Frame::NONE)
                                     .margin(Margin::symmetric(12, 8))
-                                    .desired_rows(line_count.max(1))
+                                    // The custom layouter pins each row to `line_h`; keeping egui's
+                                    // default multi-row minimum would add phantom rows below short files.
+                                    .desired_rows(1)
                                     .desired_width(text_w)
                                     .layouter(&mut layouter)
                                     .show(ui);

@@ -439,11 +439,40 @@ impl NyxApp {
                         });
                     }
                     PopoverKind::Workspace => {
-                        ui.add(egui::Label::new(RichText::new(tr(lang, "Workspace", "工作区", "工作區")).font(pal.display(15.5)).color(pal.text)));
+                        ui.add(egui::Label::new(RichText::new(tr(lang, "Workspaces", "工作区", "工作區")).font(pal.display(15.5)).color(pal.text)));
+                        ui.add_space(2.0);
+                        ui.add(egui::Label::new(RichText::new(tr(lang, "Workers", "工作进程", "工作程序")).size(10.0).color(pal.dim)));
+                        ui.add_space(4.0);
+                        let current = self.session_cwd.to_string_lossy().to_string();
+                        let workers: Vec<(u64, String, String, bool, bool)> = self
+                            .workers
+                            .iter()
+                            .map(|w| {
+                                let active = w.id == self.active_worker;
+                                let streaming = if active {
+                                    self.chat.streaming
+                                } else {
+                                    w.runtime.chat.streaming
+                                };
+                                (w.id, w.name.clone(), w.cwd.to_string_lossy().to_string(), active, streaming)
+                            })
+                            .collect();
+                        for (_id, name, path, active, streaming) in &workers {
+                            let dot = if *streaming { "●" } else { "○" };
+                            let label = format!("{dot} {name}");
+                            if workspace_row(ui, &pal, &label, path, *active, width - 12.0).clicked() {
+                                pick_ws = Some(path.clone());
+                            }
+                        }
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        if pop_option(ui, &pal, Icon::Folder, tr(lang, "New worker…", "新建工作进程…", "新增工作程序…"), tr(lang, "Pick a workspace folder", "选择工作区文件夹", "選擇工作區資料夾"), false, width - 12.0).clicked() {
+                            pick_ws = Some("__new_worker__".into());
+                        }
                         ui.add_space(2.0);
                         ui.add(egui::Label::new(RichText::new(tr(lang, "Recent folders", "最近文件夹", "最近資料夾")).size(10.0).color(pal.dim)));
                         ui.add_space(4.0);
-                        let current = self.session_cwd.to_string_lossy().to_string();
                         let mut list = self.recent_ws.clone();
                         list.retain(|p| std::path::Path::new(p).is_dir());
                         list.truncate(8);
@@ -453,12 +482,6 @@ impl NyxApp {
                             if workspace_row(ui, &pal, &name, p, is_cur, width - 12.0).clicked() {
                                 pick_ws = Some(p.clone());
                             }
-                        }
-                        ui.add_space(4.0);
-                        ui.separator();
-                        ui.add_space(4.0);
-                        if pop_option(ui, &pal, Icon::Folder, tr(lang, "Browse folders…", "浏览文件夹…", "瀏覽資料夾…"), &current, false, width - 12.0).clicked() {
-                            pick_ws = Some("__browse__".into());
                         }
                     }
                     PopoverKind::Language => {
@@ -617,7 +640,9 @@ impl NyxApp {
         }
         if let Some(ws) = pick_ws {
             close = true;
-            if ws == "__browse__" {
+            if ws == "__new_worker__" {
+                self.open_file_picker(PickerMode::NewWorker, self.home.clone());
+            } else if ws == "__browse__" {
                 self.open_file_picker(PickerMode::Workspace, self.session_cwd.clone());
             } else {
                 self.switch_workspace(ctx, ws);
@@ -668,11 +693,10 @@ impl NyxApp {
         let mut ui_submit_payload: Option<Value> = None;
         let mut ui_close: Option<String> = None;
         let mut run_palette: Option<PaletteAction> = None;
-        let mut open_ws: Option<String> = None;
+        let mut open_ws: Option<(PickerMode, String)> = None;
         let mut attach_path: Option<PathBuf> = None;
         let mut mention_path: Option<PathBuf> = None;
         let mut open_url: Option<String> = None;
-        let mut ws_pick: Option<PathBuf> = None;
 
         // Width and title by variant.
         let (modal_w, pad): (f32, f32) = match &modal {
@@ -781,6 +805,7 @@ impl NyxApp {
                     Modal::Workspace(m) => {
                         let title = match m.mode {
                             PickerMode::Workspace => tr(lang, "Choose workspace", "选择工作区", "選擇工作區"),
+                            PickerMode::NewWorker => tr(lang, "New worker — choose workspace", "新建工作进程 — 选择工作区", "新增工作程序 — 選擇工作區"),
                             PickerMode::Attach => tr(lang, "Attach an image", "添加图片", "附加圖片"),
                             PickerMode::Mention => tr(lang, "Mention a file", "提及文件", "提及檔案"),
                         };
@@ -825,7 +850,7 @@ impl NyxApp {
                                     // Directories first.
                                     for e in entries.iter().filter(|e| e.is_dir) {
                                         if file_row(ui, &pal, lang, e, true, modal_w - 44.0).clicked() {
-                                            ws_pick = Some(e.path.clone());
+                                            navigate_dir(m, e.path.clone());
                                         }
                                         shown += 1;
                                         if shown > 400 {
@@ -848,7 +873,7 @@ impl NyxApp {
                                                         mention_path = Some(e.path.clone());
                                                         keep = false;
                                                     }
-                                                    PickerMode::Workspace => {}
+                                                    PickerMode::Workspace | PickerMode::NewWorker => {}
                                                 }
                                             }
                                             files_shown += 1;
@@ -863,9 +888,9 @@ impl NyxApp {
                         ui.horizontal(|ui| {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 match m.mode {
-                                    PickerMode::Workspace => {
+                                    PickerMode::Workspace | PickerMode::NewWorker => {
                                         if button_icon(ui, Some(Icon::Folder), tr(lang, "Use this folder", "使用此文件夹", "使用此資料夾"), ButtonKind::Primary, true).clicked() {
-                                            open_ws = Some(m.path.to_string_lossy().to_string());
+                                            open_ws = Some((m.mode, m.path.to_string_lossy().to_string()));
                                             keep = false;
                                         }
                                     }
@@ -963,8 +988,13 @@ impl NyxApp {
         if let Some(action) = run_palette {
             self.run_palette_action(ctx, action);
         }
-        if let Some(ws) = open_ws {
-            self.switch_workspace(ctx, ws);
+        if let Some((mode, ws)) = open_ws {
+            if mode == PickerMode::NewWorker {
+                self.create_worker(ctx, PathBuf::from(ws));
+                self.view = crate::app::View::Chat;
+            } else {
+                self.switch_workspace(ctx, ws);
+            }
         }
         if let Some(p) = attach_path {
             if self.attachments.len() >= 4 {
@@ -1006,10 +1036,9 @@ impl NyxApp {
 
     fn run_confirm_action(&mut self, ctx: &egui::Context, action: ConfirmAction) {
         match action {
-            ConfirmAction::NewSession => self.new_session(ctx),
+            ConfirmAction::NewSession => self.new_session_confirmed(ctx),
             ConfirmAction::Resume { cwd, path } => {
-                let cwd_buf = if cwd.is_empty() { self.session_cwd.clone() } else { PathBuf::from(cwd) };
-                self.start_session(ctx, cwd_buf, Some(path), None, None, None);
+                self.resume_session_confirmed(ctx, path, cwd);
             }
             ConfirmAction::Approval { mode } => self.restart_with_approval(ctx, mode),
             ConfirmAction::DeleteSession { path, title } => {

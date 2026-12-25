@@ -600,7 +600,7 @@ impl NyxApp {
                     self.spawn_cli_text(
                         ctx,
                         "marketplace_discover",
-                        vec!["plugin".into(), "marketplace".into(), "discover".into()],
+                        vec!["plugin".into(), "discover".into()],
                         40,
                     );
                 }

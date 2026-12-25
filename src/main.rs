@@ -16,6 +16,8 @@ mod protocol;
 mod settings;
 mod syntax;
 mod theme;
+mod tray;
+mod update;
 mod widgets;
 mod window_chrome;
 
@@ -32,7 +34,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("nyx {APP_VERSION}");
+        println!("Nyx {APP_VERSION}");
         return Ok(());
     }
     for arg in &args {
@@ -42,7 +44,7 @@ fn main() -> eframe::Result {
 
     let viewport = egui::ViewportBuilder::default()
         .with_title("Nyx")
-        .with_app_id("nyx")
+        .with_app_id("Nyx")
         .with_decorations(false)
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([1024.0, 700.0])

@@ -535,6 +535,265 @@ impl NyxApp {
         }
     }
 
+    pub fn render_workers_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let pal = self.pal;
+        let lang = self.lang;
+
+        enum WorkerAction {
+            Switch(u64),
+            NewSession(u64),
+            Close(u64),
+            OpenSession { cwd: String, path: String },
+        }
+        let mut action: Option<WorkerAction> = None;
+        let mut new_worker = false;
+
+        struct Card {
+            id: u64,
+            name: String,
+            cwd: String,
+            branch: String,
+            approval: String,
+            active: bool,
+            starting: bool,
+            state: String,
+            state_color: Color32,
+            error: Option<String>,
+            session_name: String,
+            sessions: Vec<(String, String, String, bool)>,
+        }
+
+        let mut cards: Vec<Card> = Vec::new();
+        for w in &self.workers {
+            let active = w.id == self.active_worker;
+            let current_file = if active {
+                self.active_file()
+            } else {
+                w.runtime.active_resume.clone().or_else(|| w.runtime.chat.session_file.clone())
+            };
+            let (streaming, starting, closed, ready, has_session, last_error, session_name, branch, approval) = if active {
+                (
+                    self.chat.streaming,
+                    self.starting,
+                    self.chat.closed,
+                    self.chat.ready,
+                    self.session.is_some(),
+                    self.last_error.clone(),
+                    self.chat
+                        .session_name
+                        .clone()
+                        .or_else(|| self.chat.session_file.clone())
+                        .unwrap_or_default(),
+                    self.branch.clone().unwrap_or_default(),
+                    self.approval_mode.clone(),
+                )
+            } else {
+                let rt = &w.runtime;
+                (
+                    rt.chat.streaming,
+                    rt.starting,
+                    rt.chat.closed,
+                    rt.chat.ready,
+                    rt.session.is_some(),
+                    rt.last_error.clone(),
+                    rt.chat
+                        .session_name
+                        .clone()
+                        .or_else(|| rt.chat.session_file.clone())
+                        .unwrap_or_default(),
+                    rt.branch.clone().unwrap_or_default(),
+                    rt.approval_mode.clone(),
+                )
+            };
+            let (state, state_color) = if starting {
+                (tr(lang, "Starting omp…", "正在启动 omp…", "正在啟動 omp…").to_string(), pal.amber)
+            } else if !has_session || closed {
+                (tr(lang, "Offline", "未运行", "未執行").to_string(), pal.red)
+            } else if streaming {
+                (tr(lang, "Working", "工作中", "工作中").to_string(), pal.accent2)
+            } else if ready {
+                (tr(lang, "Ready", "就绪", "就緒").to_string(), pal.green)
+            } else {
+                (tr(lang, "Connecting…", "连接中…", "連線中…").to_string(), pal.muted)
+            };
+            let cwd_str = w.cwd.to_string_lossy().to_string();
+            let sessions: Vec<(String, String, String, bool)> = self
+                .sessions
+                .items
+                .iter()
+                .filter(|s| !s.cwd.is_empty() && crate::app::same_workspace(std::path::Path::new(&s.cwd), &w.cwd))
+                .take(8)
+                .map(|s| {
+                    let current = current_file.as_deref() == Some(s.path.as_str());
+                    (s.path.clone(), s.title.clone(), s.model.clone(), current)
+                })
+                .collect();
+            cards.push(Card {
+                id: w.id,
+                name: w.name.clone(),
+                cwd: cwd_str,
+                branch,
+                approval,
+                active,
+                starting,
+                state,
+                state_color,
+                error: last_error,
+                session_name,
+                sessions,
+            });
+        }
+
+        ScrollArea::vertical().id_salt("workers-page").auto_shrink([false, false]).show(ui, |ui| {
+            ui.add_space(26.0);
+            crate::pages::page_column(ui, 1140.0, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.add(egui::Label::new(RichText::new(tr(lang, "Workers", "工作进程", "工作程序")).font(pal.display(33.0)).color(pal.text)));
+                        ui.add_space(4.0);
+                        widgets::paragraph(
+                            ui,
+                            tr(
+                                lang,
+                                "Each worker is one omp process bound to a workspace folder. Create separate workers for separate folders, and open as many sessions as you need inside each worker.",
+                                "每个工作进程都是绑定到一个工作区文件夹的 omp 进程。不同文件夹创建不同工作进程，每个工作进程内可以打开多个会话。",
+                                "每個工作程序都是綁定到一個工作區資料夾的 omp 程序。不同資料夾建立不同工作程序，每個工作程序內可以開啟多個工作階段。",
+                            ),
+                            13.2,
+                            pal.muted,
+                            860.0,
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button_icon(ui, Some(Icon::Plus), tr(lang, "New worker", "新建工作进程", "新增工作程序"), ButtonKind::Primary, true).clicked() {
+                            new_worker = true;
+                        }
+                    });
+                });
+                ui.add_space(16.0);
+
+                if cards.is_empty() {
+                    widgets::empty_state(
+                        ui,
+                        Icon::Workers,
+                        tr(lang, "No workers", "没有工作进程", "沒有工作程序"),
+                        tr(lang, "Create a worker and pick its workspace folder.", "创建工作进程并选择其工作区文件夹。", "建立工作程序並選擇其工作區資料夾。"),
+                    );
+                }
+
+                for card in &cards {
+                    egui::Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 225))
+                        .stroke(Stroke::new(1.0, if card.active { alpha(pal.accent, 95) } else { pal.line }))
+                        .corner_radius(CornerRadius::same(13))
+                        .inner_margin(Margin::symmetric(15, 12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.add(egui::Label::new(RichText::new(&card.name).size(15.0).color(pal.text)));
+                                        if card.active {
+                                            badge(ui, tr(lang, "ACTIVE", "当前", "目前"), pal.accent2);
+                                        }
+                                        badge(ui, &card.state, card.state_color);
+                                        if !card.branch.is_empty() {
+                                            badge(ui, &card.branch, pal.dim);
+                                        }
+                                        badge(ui, &card.approval, pal.dim);
+                                    });
+                                    ui.add(egui::Label::new(RichText::new(&card.cwd).font(pal.mono(10.4)).color(pal.muted)).truncate());
+                                    if !card.session_name.is_empty() {
+                                        ui.add(egui::Label::new(RichText::new(format!("{} · {}", tr(lang, "Session", "当前会话", "目前工作階段"), card.session_name)).size(11.2).color(pal.text2)).truncate());
+                                    }
+                                    if let Some(err) = &card.error {
+                                        ui.add(egui::Label::new(RichText::new(err).size(11.2).color(pal.red)).truncate());
+                                    }
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if button(ui, tr(lang, "Close", "关闭", "關閉"), ButtonKind::Danger, true).clicked() {
+                                        action = Some(WorkerAction::Close(card.id));
+                                    }
+                                    if button(ui, tr(lang, "New session", "新建会话", "新增工作階段"), ButtonKind::Secondary, !card.starting).clicked() {
+                                        action = Some(WorkerAction::NewSession(card.id));
+                                    }
+                                    if !card.active {
+                                        if button(ui, tr(lang, "Switch", "切换", "切換"), ButtonKind::Primary, true).clicked() {
+                                            action = Some(WorkerAction::Switch(card.id));
+                                        }
+                                    }
+                                });
+                            });
+                            if !card.sessions.is_empty() {
+                                ui.add_space(8.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::Label::new(RichText::new(format!("{} ({})", tr(lang, "Sessions in this worker", "此工作进程中的会话", "此工作程序中的工作階段"), card.sessions.len())).size(10.8).color(pal.dim)));
+                                });
+                                for (path, title, model, current) in &card.sessions {
+                                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+                                    let hover = ctx.animate_bool_with_time(resp.id.with("wh"), resp.hovered(), 0.1);
+                                    if *current {
+                                        ui.painter().rect_filled(rect, CornerRadius::same(8), alpha(pal.accent, 20));
+                                    } else if hover > 0.0 {
+                                        ui.painter().rect_filled(rect, CornerRadius::same(8), alpha(pal.surface3, (hover * 170.0) as u8));
+                                    }
+                                    let label = if title.trim().is_empty() { path.rsplit(['/', '\\']).next().unwrap_or(path) } else { title.as_str() };
+                                    let mut sub = label.to_string();
+                                    if !model.is_empty() {
+                                        sub.push_str(&format!(" · {model}"));
+                                    }
+                                    let g = ui.painter().layout_no_wrap(sub, FontId::new(11.8, egui::FontFamily::Proportional), if *current { pal.text } else { pal.text2 });
+                                    ui.painter().with_clip_rect(rect).galley(Pos2::new(rect.left() + 9.0, rect.center().y - g.size().y / 2.0), g, pal.text2);
+                                    if resp.clicked() {
+                                        action = Some(WorkerAction::OpenSession { cwd: card.cwd.clone(), path: path.clone() });
+                                    }
+                                    if resp.hovered() {
+                                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                }
+                            }
+                        });
+                    ui.add_space(10.0);
+                }
+
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(RichText::new(tr(
+                    lang,
+                    "Tip: switching workers keeps background turns running. The sidebar session list opens or switches to the worker bound to that session's folder.",
+                    "提示：切换工作进程时后台回合仍在运行；侧栏会话列表会自动打开或切换到该会话所在文件夹的工作进程。",
+                    "提示：切換工作程序時背景回合仍在執行；側邊欄工作階段清單會自動開啟或切換到該工作階段所在資料夾的工作程序。",
+                )).size(11.4).color(pal.dim)));
+                ui.add_space(20.0);
+            });
+        });
+
+        if new_worker {
+            self.open_file_picker(crate::app::PickerMode::NewWorker, self.home.clone());
+        }
+        if let Some(act) = action {
+            match act {
+                WorkerAction::Switch(id) => self.switch_worker(ctx, id),
+                WorkerAction::NewSession(id) => {
+                    if id != self.active_worker {
+                        self.switch_worker(ctx, id);
+                    }
+                    self.view = crate::app::View::Chat;
+                    self.new_session(ctx);
+                }
+                WorkerAction::Close(id) => {
+                    let was_active = id == self.active_worker;
+                    self.close_worker(ctx, id);
+                    if was_active {
+                        self.view = crate::app::View::Workers;
+                    }
+                }
+                WorkerAction::OpenSession { cwd, path } => self.resume_session(ctx, path, cwd),
+            }
+        }
+    }
+
     pub fn render_agents_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let pal = self.pal;
         let lang = self.lang;
@@ -1511,8 +1770,17 @@ impl NyxApp {
                     Ok(text) => {
                         self.usage.reset_text = Some(text);
                         self.usage.reset_error = None;
+                        self.usage.reset_no_accounts = false;
                     }
-                    Err(e) => self.usage.reset_error = Some(e),
+                    Err(e) if e.contains("accounts found") || e.contains("use /login") => {
+                        self.usage.reset_text = None;
+                        self.usage.reset_error = None;
+                        self.usage.reset_no_accounts = true;
+                    }
+                    Err(e) => {
+                        self.usage.reset_error = Some(e);
+                        self.usage.reset_no_accounts = false;
+                    }
                 }
             }
             "usage_reset_action" => {

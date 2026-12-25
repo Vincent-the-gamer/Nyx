@@ -25,6 +25,8 @@ pub struct NyxConfig {
     pub sidebar_collapsed: bool,
     pub sound: bool,
     pub onboarding_done: bool,
+    pub auto_update: bool,
+    pub tray: bool,
 }
 
 impl Default for NyxConfig {
@@ -49,6 +51,8 @@ impl Default for NyxConfig {
             sidebar_collapsed: false,
             sound: false,
             onboarding_done: false,
+            auto_update: false,
+            tray: true,
         }
     }
 }

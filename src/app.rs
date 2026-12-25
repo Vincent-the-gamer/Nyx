@@ -559,6 +559,7 @@ pub struct NyxApp {
     pub tray_error: Option<String>,
     pub tray_lang: Lang,
     pub update: crate::update::UpdateState,
+    pub recording: crate::recording::RecordingController,
     pub quitting: bool,
     pub last_ctx: Option<egui::Context>,
     pub startup_view_pending: bool,
@@ -697,6 +698,7 @@ impl NyxApp {
             tray_error: None,
             tray_lang: lang,
             update: crate::update::UpdateState::new(),
+            recording: crate::recording::RecordingController::default(),
             quitting: false,
             last_ctx: None,
             startup_view_pending: startup.view.is_some(),
@@ -1669,6 +1671,7 @@ impl NyxApp {
                 self.settings.omp_enums = enums;
                 match (all, global) {
                     (Ok(all), Ok(global)) => {
+                        crate::backend::apply_omp_display_usage(&all, &mut self.defaults);
                         self.settings.omp_all = all
                             .as_object()
                             .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
@@ -1744,6 +1747,9 @@ impl NyxApp {
                             format!("{} · {name}", tr(self.lang, "File saved", "文件已保存", "檔案已儲存")),
                             ToastKind::Success,
                         );
+                        // Raw config edits can change display.usage; refresh the values mirrored from omp.
+                        self.settings.omp_loaded = false;
+                        self.spawn_omp_config(ctx);
                     }
                     Err(e) => self.toast(format!("{name}: {e}"), ToastKind::Error),
                 }
@@ -3011,7 +3017,60 @@ impl NyxApp {
         });
     }
 
+    pub fn toggle_recording(&mut self, ctx: &egui::Context) {
+        if self.recording.is_active() {
+            self.stop_recording(ctx);
+        } else {
+            self.recording.start("Nyx".into());
+            self.toast(
+                tr(self.lang, "Screen recording started", "屏幕录制已开始", "螢幕錄製已開始"),
+                ToastKind::Info,
+            );
+        }
+    }
+
+    fn stop_recording(&mut self, ctx: &egui::Context) {
+        match self.recording.stop() {
+            Ok(path) => {
+                let name = path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path.to_string_lossy().to_string());
+                self.toast(
+                    format!(
+                        "{}: {}",
+                        tr(self.lang, "Recording saved", "录制已保存", "錄製已儲存"),
+                        name
+                    ),
+                    ToastKind::Success,
+                );
+                if let Err(e) = self.recording.open_player(ctx, &path) {
+                    self.toast(format!("Could not open recording: {e}"), ToastKind::Error);
+                }
+            }
+            Err(e) => self.toast(format!("Recording failed: {e}"), ToastKind::Error),
+        }
+    }
+
+    fn handle_recording_event(&mut self, ctx: &egui::Context, event: crate::recording::RecordingEvent) {
+        match event {
+            crate::recording::RecordingEvent::None => {}
+            crate::recording::RecordingEvent::Stop => self.stop_recording(ctx),
+            crate::recording::RecordingEvent::OpenRecording(path) => {
+                if let Err(e) = self.recording.open_player(ctx, &path) {
+                    self.toast(format!("Could not open recording: {e}"), ToastKind::Error);
+                }
+            }
+            crate::recording::RecordingEvent::ClosePlayer => self.recording.close_player(),
+            crate::recording::RecordingEvent::CloseLibrary => self.recording.close_library(),
+        }
+    }
+
     pub fn run_slash(&mut self, ctx: &egui::Context, text: &str) {
+        if text.trim() == "/record" {
+            self.toggle_recording(ctx);
+            return;
+        }
         if self.session.is_none() || self.chat.closed {
             self.toast(tr(self.lang, "No active omp session", "没有活动的 omp 会话", "沒有作用中的 omp 工作階段"), ToastKind::Warning);
             return;
@@ -3063,6 +3122,7 @@ impl NyxApp {
             ("goal", "Set, pause or clear the active goal", "omp"),
             ("compact", "Summarize and compact the conversation context", "omp"),
             ("btw", "Add a side note without changing the main task", "omp"),
+            ("record", "Start or stop a native Nyx screen recording", "nyx"),
         ] {
             if seen.insert(name.into()) {
                 all.push((name.into(), desc.into(), source.into()));
@@ -3117,6 +3177,10 @@ impl NyxApp {
         self.composer_cursor = 0;
         self.slash_dismissed = false;
         self.focus_composer = true;
+        if text == "/record" && atts.is_empty() {
+            self.toggle_recording(ctx);
+            return;
+        }
         if self.session.is_none() || self.chat.closed {
             self.toast(tr(self.lang, "No active omp session", "没有活动的 omp 会话", "沒有作用中的 omp 工作階段"), ToastKind::Warning);
             self.composer = text;
@@ -3869,7 +3933,8 @@ impl NyxApp {
         let pal = self.pal;
         let lang = self.lang;
         let show_thinking = self.cfg.show_thinking;
-        let show_time = self.cfg.show_timestamps;
+        let show_time = self.defaults.usage_enabled
+            && self.defaults.usage_items.iter().any(|item| item == "request.stamp");
         let expand_tools = self.cfg.expand_tools;
         let Some(msg_snapshot) = self.chat.messages.get(idx) else { return };
         let role = msg_snapshot.role;
@@ -3930,9 +3995,6 @@ impl NyxApp {
                         ui.set_width(content_w);
                         ui.horizontal(|ui| {
                             ui.add(egui::Label::new(egui::RichText::new(tr(lang, "You", "你", "你")).font(pal.display(13.2)).color(pal.text)));
-                            if show_time && ts > 0 {
-                                ui.add(egui::Label::new(egui::RichText::new(format_clock(ts)).font(pal.mono(10.0)).color(pal.dim)));
-                            }
                             if pending {
                                 ui.add(egui::Label::new(egui::RichText::new(tr(lang, "sending…", "发送中…", "傳送中…")).size(10.5).color(pal.muted)));
                             }
@@ -4011,9 +4073,6 @@ impl NyxApp {
                             if !model_tag.is_empty() {
                                 badge(ui, &model_tag, pal.muted);
                             }
-                            if show_time && ts > 0 {
-                                ui.add(egui::Label::new(egui::RichText::new(format_clock(ts)).font(pal.mono(10.0)).color(pal.dim)));
-                            }
                             if streaming {
                                 widgets::spinner(ui, 13.0);
                             }
@@ -4031,9 +4090,9 @@ impl NyxApp {
                                     ui.add(egui::Label::new(egui::RichText::new(err).size(12.2).color(pal.red)));
                                 });
                         }
-                        if !streaming {
+                        if !streaming && self.defaults.usage_enabled {
+                            let mut parts: Vec<String> = Vec::new();
                             if let Some(u) = &usage {
-                                let mut parts: Vec<String> = Vec::new();
                                 if u.total > 0 || u.input > 0 || u.output > 0 {
                                     parts.push(format!("↑ {} · ↓ {}", format_compact(u.input), format_compact(u.output)));
                                 }
@@ -4057,10 +4116,15 @@ impl NyxApp {
                                         parts.push(format!("ttft {}", format_duration(t / 1000.0)));
                                     }
                                 }
-                                if !parts.is_empty() {
-                                    ui.add_space(5.0);
-                                    ui.add(egui::Label::new(egui::RichText::new(parts.join(" · ")).font(pal.mono(10.8)).color(pal.muted)));
-                                }
+                            }
+                            // omp renders request timestamps as part of the usage line when
+                            // `display.usage.items` includes `request.stamp`; mirror that here.
+                            if show_time && ts > 0 {
+                                parts.push(format_clock(ts));
+                            }
+                            if !parts.is_empty() {
+                                ui.add_space(5.0);
+                                ui.add(egui::Label::new(egui::RichText::new(parts.join(" · ")).font(pal.mono(10.8)).color(pal.muted)));
                             }
                         }
                     });
@@ -5362,6 +5426,7 @@ impl eframe::App for NyxApp {
         self.process_bg(&ctx);
         self.check_timeouts(&ctx);
         self.tick_modal(&ctx);
+        self.recording.tick(&ctx);
         if self.startup_view_pending {
             self.startup_view_pending = false;
             self.on_view_enter(&ctx);
@@ -5451,6 +5516,8 @@ impl eframe::App for NyxApp {
         // Overlays
         self.render_popovers(&ctx);
         self.render_modal(&ctx);
+        let recording_event = self.recording.render(&ctx, &self.pal, self.lang);
+        self.handle_recording_event(&ctx, recording_event);
         self.render_toasts(&ctx);
         crate::window_chrome::window_border(&ctx, &pal);
         crate::window_chrome::resize_handles(&ctx);
@@ -5458,7 +5525,9 @@ impl eframe::App for NyxApp {
         self.tick_screenshot(&ctx);
 
         // Keep painting while anything is alive.
-        if motion && !reduce {
+        if self.recording.is_active() {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        } else if motion && !reduce {
             ctx.request_repaint_after(Duration::from_millis(33));
         } else if self.chat.streaming || self.starting || !self.pending.is_empty() || self.usage.loading || self.models.loading || self.sessions.loading || self.settings.omp_loading {
             ctx.request_repaint_after(Duration::from_millis(33));

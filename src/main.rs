@@ -13,6 +13,7 @@ mod omp_i18n;
 mod overlays;
 mod pages;
 mod protocol;
+mod recording;
 mod settings;
 mod single_instance;
 mod syntax;

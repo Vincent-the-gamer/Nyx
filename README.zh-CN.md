@@ -54,7 +54,7 @@ cargo run --release
 
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
-| 流式对话、思考卡片、工具卡片、用量信息 | 原生界面 | Markdown 标题、列表、引用、表格、链接、行内代码、带复制按钮的代码块；工具输入输出与思考块可展开 |
+| 流式对话、思考卡片、工具卡片、用量信息 | 原生界面 | Markdown 标题、列表、引用、表格、链接、行内代码、带复制按钮的代码块；工具输入输出与思考块可展开；消息时间戳跟随 omp 的 `display.usage.enabled` 与 `display.usage.items`（`request.stamp`），Nyx 不另设时间戳开关 |
 | 输入框控制：模型、推理强度、快速模式、Plan、权限审批 | 原生界面 | 单行紧凑控件；模型按 Provider 显示专属图标；模型芯片底部带上下文窗口指示条，悬停显示已用百分比、Token 总量、上次回复缓存命中、费用与工具调用；模型选择器来自 omp 的 `get_model_picker`；切换权限会重启并恢复当前会话 |
 | 图片、剪贴板图片、`@` 文件提及 | 原生界面 | 单条消息最多 4 张图片；输入 `@` 或点击文件按钮插入相对工作区的 `@路径`；历史图片以缓存、限尺寸缩略图显示 |
 | 排队引导 / 后续消息、停止回合 | 原生界面 | 可移除单条排队消息；可切换忙碌时 Steer / Follow up |
@@ -69,16 +69,16 @@ cargo run --release
 | 厂商登录 / 登出 | 原生界面 | RPC 登录与登出流程；授权链接与提示均以对话框呈现 |
 | 用量与统计 | 原生界面 | 全宽提供商额度卡片（支持嵌套 `amount.usedFraction`/`remainingFraction`、百分比与 token 窗口、重置倒计时、状态标签）；`omp stats --json` 的请求、Token、费用、缓存节省及分模型表格；全宽可展开原始 JSON 查看器 |
 | Nyx 偏好设置 | 原生界面 | 语言（English / 简体中文 / 繁體中文）、强调色、背景、动态效果、字号比例、密度、发送键、排队方式 |
-| omp 设置 | 原生界面 | `omp config list --json` 的全部键（本机 707 项）：分组、搜索、编辑、重置、仅看已修改；说明按 English / 简体中文 / 繁體中文 本地化；枚举项使用来自 omp 合法值的下拉选择；数组/对象值可在内联 JSON 高亮编辑器中修改并校验 |
+| omp 设置 | 原生界面 | `omp config list --json` 的全部键（本机 707 项）：分组、搜索、编辑、重置、仅看已修改；说明按 English / 简体中文 / 繁體中文 本地化；枚举项使用来自 omp 合法值的下拉选择；数组/对象值可在内联 JSON 高亮编辑器中修改并校验。终端/TUI 专属的 omp 配置仍完整可编辑并作用于 omp 本身，Nyx 自身外观由设置 → 通用控制 |
 | 原始配置文件 | 原生界面 | 内置编辑器支持 `config.yml`、`config.yaml`、`models.yml`、`models.yaml`、`AGENTS.md`，带 YAML/Markdown 语法高亮、行号、保存前备份与错误提示 |
 | 窗口外观与布局 | 原生界面 | 无边框圆角窗口（Windows 11 DWM 圆角 / macOS 内容层遮罩）、可拖拽自定义标题栏与平台原生窗口按钮（Windows 标题按钮、macOS 红绿灯、Linux Adwaita 圆形按钮）、边缘缩放手柄、单行紧凑输入框控件、占位文字垂直居中、固定底部的侧栏页脚、窄窗口自适应布局与自动换行工具栏 |
 | 命令面板与快捷键 | 原生界面 | 可搜索操作面板 + 输入框斜杠命令面板 |
 | 旁问（`/btw`） | 斜杠 / 配置 | 输入 `/btw <问题>`；完成的回答会写入对话记录 |
-| 进阶斜杠命令：`/export`、`/share`、`/handoff`、`/tree`、`/fork`、`/branch`、`/retry`、`/todo`、`/jobs`、`/context`、`/mcp`、`/plugins`、`/skills`、`/schedule`、`/loop`、`/advisor`、`/prewalk`、`/collab` 等 | 原生界面 + 斜杠 / 配置 | 命令及输出仍可通过输入框执行；会话树、Fork/Branch 选择器、交接、HTML 导出、`/share` 与 `/record` 已放入会话菜单。其他斜杠命令仍可在输入框运行 |
+| 进阶斜杠命令：`/export`、`/share`、`/handoff`、`/tree`、`/fork`、`/branch`、`/retry`、`/todo`、`/jobs`、`/context`、`/mcp`、`/plugins`、`/skills`、`/schedule`、`/loop`、`/advisor`、`/prewalk`、`/collab` 等 | 原生界面 + 斜杠 / 配置 | 命令及输出仍可通过输入框执行；会话树、Fork/Branch 选择器、交接、HTML 导出与 `/share` 已放入会话菜单。其他斜杠命令仍可在输入框运行 |
 | Slow 模式、缓存预热、自动压缩、自动重试、队列/中断语义、provider 调优 | 原生界面 | 会话菜单可通过 RPC 切换慢速模式、自动压缩、自动重试，循环缓存预热（`off → streaming → idle`），并切换引导投递、后续投递与打断模式；持久化值位于 omp 设置 |
 | 子智能体、后台任务、树 / Fork / Branch 导航 | 原生界面 | 智能体页面列出实时子智能体（查看对话记录、引导、取消）与守护进程后台作业（日志、停止、重启、强杀）及协作宿主；会话树弹窗支持移动、派生与分支 |
 | MCP / 插件 / 市场 / Skills 管理界面 | 原生界面 | 集成页面：列出/添加/移除用户与项目 `mcp.json` 的 MCP 服务器、插件安装/卸载、市场列表/添加/更新/浏览/安装、Skillshare 列表/搜索/安装/卸载，以及桌面控制开关 |
-| 实时语音、听写、屏幕录制、协作托管、桌面控制 | 原生界面 | 输入框提供实时语音与听写按钮（RPC `live_*` / `dictation_*`，显示阶段、音量条、静音与转写条）；协作宿主与链接在智能体页面；桌面控制通过 `computer.enabled`；录制在会话提供时切换 omp 的 `/record` |
+| 实时语音、听写、屏幕录制、协作托管、桌面控制 | 原生界面 | 输入框提供实时语音与听写按钮（RPC `live_*` / `dictation_*`，显示阶段、音量条、静音与转写条）；协作宿主与链接在智能体页面；桌面控制通过 `computer.enabled`；会话菜单或 `/record` 可在 Nyx 中原生录制屏幕到 `~/.nyx/recordings/*.nyxcast`，内置播放器支持暂停、拖动、重新开始与 0.5×/1×/2× 倍速 |
 | Host tool / URI 注册、凭据导入导出、按账号重置用量界面 | 原生界面 | Nyx 注册宿主工具（`nyx_open_url`、`nyx_notify`）与只读 `nyx://config.json|session.json|state.json` 协议；凭据导出/导入位于集成页面；已保存用量重置可在用量页面列出并使用 |
 
 **结论：** Nyx 已覆盖日常 omp 使用的完整流程——对话、模型、审批、会话、登录、用量、扩展 UI、全部 omp 配置、子智能体/后台作业、会话树分支、集成、语音/听写与宿主桥接。剩余边界见下方说明。
@@ -170,11 +170,8 @@ Geist 与 JetBrains Mono 为拉丁静态子集；Noto Sans SC Medium 由官方�
 
 - 每个工作进程是一个绑定到工作区文件夹的 `omp --mode rpc-ui` 进程；一个窗口可同时托管多个工作进程，每个工作进程内可通过 `new_session` / `switch_session` 托管多个会话。工作区列表与当前文件夹在重启后恢复，恢复的工作进程在首次选中时才启动。每个用户配置只允许运行一个 Nyx 实例。
 - 更新下载与安装依赖 `curl`；覆盖正在运行的可执行文件会延迟到 Nyx 退出后由独立辅助进程执行，安装到受保护目录时可能需要写入权限。
-- 屏幕录制在 Nyx 中没有原生捕获管线：当会话提供该命令时，会话菜单会切换 omp 的 `/record`，回放仍由 `omp play` 负责。
 - 扩展 HTML 表单使用轻量解析器（input 含 range/color/hidden、textarea、select、radio/checkbox 组、包裹式与 `label for` 标签、legend、required/disabled/readonly/placeholder 属性）；不执行脚本与 Web Components，复杂表单会退化为可用子集。
-- 终端/TUI 专属的 omp 配置仍可搜索修改，但不会改变 Nyx 外观；Nyx 外观在 设置 → 通用 中控制。
 - 暂无代码签名与公证。
-- 时间戳使用本地时区，可在设置中开关。
 
 ## 许可证
 

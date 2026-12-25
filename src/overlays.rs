@@ -312,10 +312,25 @@ impl NyxApp {
                             {
                                 pick_menu = Some(MenuAction::Share);
                             }
-                            if has && has_command("record")
-                                && pop_option(ui, &pal, Icon::Broadcast, tr(lang, "Toggle session recording (/record)", "切换会话录制（/record）", "切換工作階段錄製（/record）"), "", false, w).clicked()
+                            if pop_option(
+                                ui,
+                                &pal,
+                                Icon::Broadcast,
+                                if self.recording.is_active() {
+                                    tr(lang, "Stop screen recording", "停止屏幕录制", "停止螢幕錄製")
+                                } else {
+                                    tr(lang, "Start screen recording", "开始屏幕录制", "開始螢幕錄製")
+                                },
+                                "/record",
+                                self.recording.is_active(),
+                                w,
+                            )
+                            .clicked()
                             {
                                 pick_menu = Some(MenuAction::Record);
+                            }
+                            if pop_option(ui, &pal, Icon::File, tr(lang, "Recordings…", "录制列表…", "錄製列表…"), tr(lang, "Play saved captures", "播放已保存的录制", "播放已儲存的錄製"), false, w).clicked() {
+                                pick_menu = Some(MenuAction::Recordings);
                             }
                             ui.separator();
                             widgets::eyebrow(ui, tr(lang, "SESSION MODE", "会话模式", "工作階段模式"), pal.dim);
@@ -603,7 +618,11 @@ impl NyxApp {
                 }
                 MenuAction::Record => {
                     close = true;
-                    self.run_slash(ctx, "/record");
+                    self.toggle_recording(ctx);
+                }
+                MenuAction::Recordings => {
+                    close = true;
+                    self.recording.open_library();
                 }
                 MenuAction::SlowToggle => {
                     let want = !self.chat.slow_mode_enabled;
@@ -1247,6 +1266,7 @@ enum MenuAction {
     ExportHtml,
     Share,
     Record,
+    Recordings,
     SlowToggle,
     AutoCompactionToggle,
     AutoRetryToggle,

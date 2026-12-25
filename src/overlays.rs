@@ -60,7 +60,7 @@ impl NyxApp {
             PopoverKind::Thinking => 310.0,
             PopoverKind::Approval => 420.0,
             PopoverKind::Goal => 360.0,
-            PopoverKind::SessionMenu => 260.0,
+            PopoverKind::SessionMenu => 340.0,
             PopoverKind::Workspace => 380.0,
             PopoverKind::Language => 220.0,
         };
@@ -75,7 +75,7 @@ impl NyxApp {
         let mut pick_lang: Option<Lang> = None;
         let mut retry_picker = false;
 
-        let mut area = egui::Area::new(Id::new("nyx-popover"))
+        let mut area = egui::Area::new(Id::unique("nyx-popover"))
             .order(Order::Foreground)
             .interactable(true);
         let margin = 8.0;
@@ -127,7 +127,7 @@ impl NyxApp {
                                         ui.add_space(1.0);
                                         let resp = ui.add(
                                             TextEdit::singleline(&mut self.picker.query)
-                                                .id(Id::new("nyx-model-search"))
+                                                .id(Id::unique("nyx-model-search"))
                                                 .frame(egui::Frame::NONE)
                                                 .desired_width(width - 66.0)
                                                 .font(pal.body(13.4))
@@ -269,21 +269,174 @@ impl NyxApp {
                         }
                     }
                     PopoverKind::SessionMenu => {
-                        ui.add(egui::Label::new(RichText::new(tr(lang, "Session", "会话", "工作階段")).font(pal.display(15.5)).color(pal.text)));
-                        ui.add_space(4.0);
                         let has = self.session.is_some() && !self.chat.closed;
                         let label = self.chat.session_name.clone().unwrap_or_else(|| tr(lang, "Untitled session", "未命名会话", "未命名工作階段").to_string());
-                        ui.add(egui::Label::new(RichText::new(label).size(11.5).color(pal.muted)));
-                        ui.add_space(6.0);
-                        if pop_option(ui, &pal, Icon::Edit, tr(lang, "Rename session", "重命名会话", "重新命名工作階段"), "omp set_session_name", false, width - 12.0).clicked() && has {
-                            pick_menu = Some(MenuAction::Rename);
-                        }
-                        if has && !self.chat.streaming && pop_option(ui, &pal, Icon::Plan, tr(lang, "Compact context", "压缩上下文", "壓縮上下文"), "/compact", false, width - 12.0).clicked() {
-                            pick_menu = Some(MenuAction::Compact);
-                        }
-                        if has && pop_option(ui, &pal, Icon::Stop, tr(lang, "Stop omp worker", "停止 omp 工作进程", "停止 omp 工作程序"), tr(lang, "Ends the live RPC process", "结束当前 RPC 进程", "結束目前 RPC 程序"), false, width - 12.0).clicked() {
-                            pick_menu = Some(MenuAction::Stop);
-                        }
+                        ui.add(egui::Label::new(RichText::new(tr(lang, "Session", "会话", "工作階段")).font(pal.display(15.5)).color(pal.text)));
+                        ui.add(egui::Label::new(RichText::new(label).size(11.5).color(pal.muted)).truncate());
+                        ui.add_space(4.0);
+                        let w = width - 12.0;
+                        let max_h = (screen.bottom() - anchor.bottom() - 90.0).clamp(220.0, 560.0);
+                        ScrollArea::vertical().id_salt("session-menu-scroll").max_height(max_h).auto_shrink([false, false]).show(ui, |ui| {
+                            if pop_option(ui, &pal, Icon::Edit, tr(lang, "Rename session", "重命名会话", "重新命名工作階段"), "omp set_session_name", false, w).clicked() && has {
+                                pick_menu = Some(MenuAction::Rename);
+                            }
+                            if has && pop_option(ui, &pal, Icon::Sessions, tr(lang, "Session tree…", "会话树…", "工作階段樹…"), tr(lang, "Navigate, fork or branch", "移动、派生或分支", "移動、派生或分支"), false, w).clicked() {
+                                pick_menu = Some(MenuAction::Tree);
+                            }
+                            if has && pop_option(ui, &pal, Icon::Sessions, tr(lang, "Fork session…", "派生会话…", "派生工作階段…"), tr(lang, "Copy history into a new session", "将历史复制到新会话", "將歷史複製到新工作階段"), false, w).clicked() {
+                                pick_menu = Some(MenuAction::ForkPicker);
+                            }
+                            if has && pop_option(ui, &pal, Icon::Edit, tr(lang, "Branch at message…", "在消息处分支…", "在訊息處分支…"), tr(lang, "Branch from a past user message", "从历史用户消息分支", "從歷史使用者訊息分支"), false, w).clicked() {
+                                pick_menu = Some(MenuAction::BranchPicker);
+                            }
+                            if has && pop_option(ui, &pal, Icon::Plan, tr(lang, "Compact context", "压缩上下文", "壓縮上下文"), "/compact", false, w).clicked() {
+                                pick_menu = Some(MenuAction::Compact);
+                            }
+                            if has && pop_option(ui, &pal, Icon::ArrowRight, tr(lang, "Handoff conversation", "交接对话", "交接對話"), tr(lang, "Fresh session with a summary", "带摘要的新会话", "帶摘要的新工作階段"), false, w).clicked() {
+                                pick_menu = Some(MenuAction::Handoff);
+                            }
+                            if has && pop_option(ui, &pal, Icon::Save, tr(lang, "Export session to HTML", "导出会话为 HTML", "匯出工作階段為 HTML"), "export_html", false, w).clicked() {
+                                pick_menu = Some(MenuAction::ExportHtml);
+                            }
+                            let has_command = |name: &str| {
+                                self.chat.commands.iter().any(|c| {
+                                    c.get("name")
+                                        .and_then(Value::as_str)
+                                        .map(|n| n.trim_start_matches('/') == name)
+                                        .unwrap_or(false)
+                                })
+                            };
+                            if has && has_command("share")
+                                && pop_option(ui, &pal, Icon::External, tr(lang, "Share session (/share)", "分享会话（/share）", "分享工作階段（/share）"), "", false, w).clicked()
+                            {
+                                pick_menu = Some(MenuAction::Share);
+                            }
+                            if has && has_command("record")
+                                && pop_option(ui, &pal, Icon::Broadcast, tr(lang, "Toggle session recording (/record)", "切换会话录制（/record）", "切換工作階段錄製（/record）"), "", false, w).clicked()
+                            {
+                                pick_menu = Some(MenuAction::Record);
+                            }
+                            ui.separator();
+                            widgets::eyebrow(ui, tr(lang, "SESSION MODE", "会话模式", "工作階段模式"), pal.dim);
+                            if has {
+                                if pop_option(
+                                    ui,
+                                    &pal,
+                                    if self.chat.auto_compaction { Icon::Check } else { Icon::Plan },
+                                    tr(lang, "Auto-compaction", "自动压缩", "自動壓縮"),
+                                    if self.chat.auto_compaction { tr(lang, "On", "开", "開") } else { tr(lang, "Off", "关", "關") },
+                                    self.chat.auto_compaction,
+                                    w,
+                                )
+                                .clicked()
+                                {
+                                    pick_menu = Some(MenuAction::AutoCompactionToggle);
+                                }
+                                if pop_option(
+                                    ui,
+                                    &pal,
+                                    if self.chat.auto_retry { Icon::Check } else { Icon::Refresh },
+                                    tr(lang, "Auto-retry", "自动重试", "自動重試"),
+                                    if self.chat.auto_retry { tr(lang, "On", "开", "開") } else { tr(lang, "Off", "关", "關") },
+                                    self.chat.auto_retry,
+                                    w,
+                                )
+                                .clicked()
+                                {
+                                    pick_menu = Some(MenuAction::AutoRetryToggle);
+                                }
+                                if self.chat.slow_mode_supported
+                                    && pop_option(
+                                        ui,
+                                        &pal,
+                                        if self.chat.slow_mode_enabled { Icon::Check } else { Icon::Bolt },
+                                        tr(lang, "Slow mode", "慢速模式", "慢速模式"),
+                                        if self.chat.slow_mode_enabled {
+                                            tr(lang, "On (cheaper, lower priority)", "开（更便宜、低优先级）", "開（更便宜、低優先順序）")
+                                        } else {
+                                            tr(lang, "Off", "关", "關")
+                                        },
+                                        self.chat.slow_mode_enabled,
+                                        w,
+                                    )
+                                    .clicked()
+                                {
+                                    pick_menu = Some(MenuAction::SlowToggle);
+                                }
+                                let cw = self.chat.cache_warming.as_str();
+                                if pop_option(
+                                    ui,
+                                    &pal,
+                                    Icon::Bolt,
+                                    tr(lang, "Cache warming", "缓存预热", "快取預熱"),
+                                    match cw {
+                                        "streaming" => tr(lang, "Streaming · press to cycle", "流式 · 点击切换", "串流 · 點擊切換"),
+                                        "idle" => tr(lang, "Idle · press to cycle", "空闲 · 点击切换", "閒置 · 點擊切換"),
+                                        _ => tr(lang, "Off · press to cycle", "关 · 点击切换", "關 · 點擊切換"),
+                                    },
+                                    cw != "off",
+                                    w,
+                                )
+                                .clicked()
+                                {
+                                    pick_menu = Some(MenuAction::CacheWarmingCycle);
+                                }
+                                if pop_option(
+                                    ui,
+                                    &pal,
+                                    Icon::ArrowDown,
+                                    tr(lang, "Steering delivery", "引导投递方式", "引導傳遞方式"),
+                                    if self.chat.steering_mode == "all" {
+                                        tr(lang, "All at once", "全部一次", "全部一次")
+                                    } else {
+                                        tr(lang, "One at a time", "逐个处理", "逐個處理")
+                                    },
+                                    self.chat.steering_mode == "one-at-a-time",
+                                    w,
+                                )
+                                .clicked()
+                                {
+                                    pick_menu = Some(MenuAction::SteeringCycle);
+                                }
+                                if pop_option(
+                                    ui,
+                                    &pal,
+                                    Icon::ArrowDown,
+                                    tr(lang, "Follow-up delivery", "后续投递方式", "後續傳遞方式"),
+                                    if self.chat.follow_up_mode == "all" {
+                                        tr(lang, "All at once", "全部一次", "全部一次")
+                                    } else {
+                                        tr(lang, "One at a time", "逐个处理", "逐個處理")
+                                    },
+                                    self.chat.follow_up_mode == "one-at-a-time",
+                                    w,
+                                )
+                                .clicked()
+                                {
+                                    pick_menu = Some(MenuAction::FollowUpCycle);
+                                }
+                                if pop_option(
+                                    ui,
+                                    &pal,
+                                    Icon::Stop,
+                                    tr(lang, "Interrupt steering", "打断引导", "打斷引導"),
+                                    if self.chat.interrupt_mode == "immediate" {
+                                        tr(lang, "Immediate", "立即", "立即")
+                                    } else {
+                                        tr(lang, "Wait for tools", "等待工具完成", "等待工具完成")
+                                    },
+                                    self.chat.interrupt_mode == "wait",
+                                    w,
+                                )
+                                .clicked()
+                                {
+                                    pick_menu = Some(MenuAction::InterruptCycle);
+                                }
+                            }
+                            if pop_option(ui, &pal, Icon::Stop, tr(lang, "Stop omp worker", "停止 omp 工作进程", "停止 omp 工作程序"), tr(lang, "Ends the live RPC process", "结束当前 RPC 进程", "結束目前 RPC 程序"), false, w).clicked() {
+                                pick_menu = Some(MenuAction::Stop);
+                            }
+                        });
                     }
                     PopoverKind::Workspace => {
                         ui.add(egui::Label::new(RichText::new(tr(lang, "Workspace", "工作区", "工作區")).font(pal.display(15.5)).color(pal.text)));
@@ -389,11 +542,77 @@ impl NyxApp {
             }
         }
         if let Some(menu) = pick_menu {
-            close = true;
             match menu {
-                MenuAction::Rename => self.open_rename_modal(),
-                MenuAction::Compact => self.run_slash(ctx, "/compact"),
-                MenuAction::Stop => self.stop_worker(),
+                MenuAction::Rename => {
+                    close = true;
+                    self.open_rename_modal();
+                }
+                MenuAction::Compact => {
+                    close = true;
+                    self.run_slash(ctx, "/compact");
+                }
+                MenuAction::Stop => {
+                    close = true;
+                    self.stop_worker();
+                }
+                MenuAction::Tree => {
+                    close = true;
+                    self.open_session_tree(ctx);
+                }
+                MenuAction::ForkPicker => {
+                    close = true;
+                    self.open_branch_picker(ctx, crate::extras::BranchMode::Fork);
+                }
+                MenuAction::BranchPicker => {
+                    close = true;
+                    self.open_branch_picker(ctx, crate::extras::BranchMode::Branch);
+                }
+                MenuAction::Handoff => {
+                    self.send_rpc(ctx, json!({"type": "handoff"}), crate::app::RpcKind::Handoff, 0);
+                }
+                MenuAction::ExportHtml => {
+                    self.send_rpc(ctx, json!({"type": "export_html"}), crate::app::RpcKind::ExportHtml, 30000);
+                }
+                MenuAction::Share => {
+                    close = true;
+                    self.run_slash(ctx, "/share");
+                }
+                MenuAction::Record => {
+                    close = true;
+                    self.run_slash(ctx, "/record");
+                }
+                MenuAction::SlowToggle => {
+                    let want = !self.chat.slow_mode_enabled;
+                    self.send_rpc(ctx, json!({"type": "set_slow_mode", "enabled": want}), crate::app::RpcKind::SetSlow, 15000);
+                }
+                MenuAction::AutoCompactionToggle => {
+                    let want = !self.chat.auto_compaction;
+                    self.send_rpc(ctx, json!({"type": "set_auto_compaction", "enabled": want}), crate::app::RpcKind::SetAutoCompaction, 15000);
+                }
+                MenuAction::AutoRetryToggle => {
+                    let want = !self.chat.auto_retry;
+                    self.send_rpc(ctx, json!({"type": "set_auto_retry", "enabled": want}), crate::app::RpcKind::SetAutoRetry, 15000);
+                }
+                MenuAction::CacheWarmingCycle => {
+                    let next = match self.chat.cache_warming.as_str() {
+                        "off" => "streaming",
+                        "streaming" => "idle",
+                        _ => "off",
+                    };
+                    self.send_rpc(ctx, json!({"type": "set_cache_warming", "mode": next}), crate::app::RpcKind::SetCacheWarming, 15000);
+                }
+                MenuAction::SteeringCycle => {
+                    let next = if self.chat.steering_mode == "all" { "one-at-a-time" } else { "all" };
+                    self.send_rpc(ctx, json!({"type": "set_steering_mode", "mode": next}), crate::app::RpcKind::SetSteeringMode, 15000);
+                }
+                MenuAction::FollowUpCycle => {
+                    let next = if self.chat.follow_up_mode == "all" { "one-at-a-time" } else { "all" };
+                    self.send_rpc(ctx, json!({"type": "set_follow_up_mode", "mode": next}), crate::app::RpcKind::SetFollowUpMode, 15000);
+                }
+                MenuAction::InterruptCycle => {
+                    let next = if self.chat.interrupt_mode == "immediate" { "wait" } else { "immediate" };
+                    self.send_rpc(ctx, json!({"type": "set_interrupt_mode", "mode": next}), crate::app::RpcKind::SetInterruptMode, 15000);
+                }
             }
         }
         if let Some(ws) = pick_ws {
@@ -476,7 +695,7 @@ impl NyxApp {
                 spread: 0,
                 color: Color32::from_black_alpha(170),
             });
-        let modal_resp = egui::Modal::new(Id::new("nyx-modal"))
+        let modal_resp = egui::Modal::new(Id::unique("nyx-modal"))
             .backdrop_color(Color32::from_black_alpha(160))
             .frame(frame)
             .show(ctx, |ui| {
@@ -520,9 +739,9 @@ impl NyxApp {
                             .show(ui, |ui| {
                                 ui.set_width(modal_w - 46.0);
                                 if m.multiline {
-                                    ui.add(TextEdit::multiline(&mut m.value).id(Id::new("nyx-prompt-input")).frame(egui::Frame::NONE).desired_rows(4).desired_width(f32::INFINITY).hint_text(RichText::new(&m.placeholder).color(pal.dim)).text_color(pal.text));
+                                    ui.add(TextEdit::multiline(&mut m.value).id(Id::unique("nyx-prompt-input")).frame(egui::Frame::NONE).desired_rows(4).desired_width(f32::INFINITY).hint_text(RichText::new(&m.placeholder).color(pal.dim)).text_color(pal.text));
                                 } else {
-                                    let resp = ui.add(TextEdit::singleline(&mut m.value).id(Id::new("nyx-prompt-input")).frame(egui::Frame::NONE).desired_width(f32::INFINITY).hint_text(RichText::new(&m.placeholder).color(pal.dim)).text_color(pal.text));
+                                    let resp = ui.add(TextEdit::singleline(&mut m.value).id(Id::unique("nyx-prompt-input")).frame(egui::Frame::NONE).desired_width(f32::INFINITY).hint_text(RichText::new(&m.placeholder).color(pal.dim)).text_color(pal.text));
                                     if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                                         let v = m.value.trim().to_string();
                                         if v.is_empty() {
@@ -770,7 +989,7 @@ impl NyxApp {
             let new_pos = pos + token.chars().count();
             self.composer_cursor = new_pos;
             self.focus_composer = true;
-            let id = Id::new("nyx-composer-input");
+            let id = Id::unique("nyx-composer-input");
             if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
                 state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(new_pos))));
                 state.store(ctx, id);
@@ -792,14 +1011,16 @@ impl NyxApp {
                 let cwd_buf = if cwd.is_empty() { self.session_cwd.clone() } else { PathBuf::from(cwd) };
                 self.start_session(ctx, cwd_buf, Some(path), None, None, None);
             }
-            ConfirmAction::Workspace { path } => self.switch_workspace(ctx, path),
             ConfirmAction::Approval { mode } => self.restart_with_approval(ctx, mode),
             ConfirmAction::DeleteSession { path, title } => {
-                if let Some(active) = self.active_file() {
-                    if active == path {
-                        self.toast(tr(self.lang, "Stop the active session before deleting it", "请先停止当前会话再删除", "請先停止目前工作階段再刪除"), ToastKind::Warning);
-                        return;
-                    }
+                let active = self.active_file().as_deref() == Some(path.as_str());
+                if active {
+                    // Detach the worker first so omp cannot rewrite or keep appending to the
+                    // deleted transcript. A fresh session opens once the file is gone.
+                    self.halt_worker();
+                    self.chat.reset();
+                    self.history_raw.clear();
+                    self.active_resume = None;
                 }
                 let agent = self.agent_dir.clone();
                 let tx = self.bg_tx.clone();
@@ -807,7 +1028,7 @@ impl NyxApp {
                 self.toast(format!("{} · {title}", tr(self.lang, "Deleting session", "正在删除会话", "正在刪除工作階段")), ToastKind::Info);
                 std::thread::spawn(move || {
                     let result = backend::delete_session(&agent, &path);
-                    let _ = tx.send(crate::app::BgEvent::DeleteSession { path, result });
+                    let _ = tx.send(crate::app::BgEvent::DeleteSession { path, result, active });
                     ctx.request_repaint();
                 });
             }
@@ -861,7 +1082,7 @@ impl NyxApp {
                 ui.add_space(22.0);
                 let resp = ui.add(
                     TextEdit::singleline(&mut m.query)
-                        .id(Id::new("nyx-palette-input"))
+                        .id(Id::unique("nyx-palette-input"))
                         .frame(egui::Frame::NONE)
                         .desired_width(modal_w - 70.0)
                         .font(FontId::new(16.0, egui::FontFamily::Proportional))
@@ -872,7 +1093,7 @@ impl NyxApp {
                     m.index = 0;
                 }
                 if m.query.is_empty() {
-                    ui.memory_mut(|mem| mem.request_focus(Id::new("nyx-palette-input")));
+                    ui.memory_mut(|mem| mem.request_focus(Id::unique("nyx-palette-input")));
                 }
             });
         });
@@ -925,9 +1146,9 @@ impl NyxApp {
                 created: t.created,
             })
             .collect();
-        egui::Area::new(Id::new("nyx-toasts"))
+        egui::Area::new(Id::unique("nyx-toasts"))
             .order(Order::Tooltip)
-            .anchor(Align2::RIGHT_TOP, Vec2::new(-16.0, 58.0))
+            .anchor(Align2::RIGHT_TOP, Vec2::new(-16.0, crate::window_chrome::TITLEBAR_H + 60.0))
             .interactable(false)
             .show(ctx, |ui| {
                 ui.vertical(|ui| {
@@ -989,6 +1210,20 @@ enum MenuAction {
     Rename,
     Compact,
     Stop,
+    Tree,
+    ForkPicker,
+    BranchPicker,
+    Handoff,
+    ExportHtml,
+    Share,
+    Record,
+    SlowToggle,
+    AutoCompactionToggle,
+    AutoRetryToggle,
+    CacheWarmingCycle,
+    SteeringCycle,
+    FollowUpCycle,
+    InterruptCycle,
 }
 
 fn pop_group_label(ui: &mut Ui, pal: &Palette, text: &str) {
@@ -1300,7 +1535,7 @@ fn render_ui_modal(
             submit_now = false;
         }
         "input" => {
-            ui.memory_mut(|mem| mem.request_focus(Id::new("nyx-ui-input")));
+            ui.memory_mut(|mem| mem.request_focus(Id::unique("nyx-ui-input")));
             egui::Frame::new()
                 .fill(Color32::from_rgb(10, 9, 16))
                 .stroke(Stroke::new(1.0, pal.line))
@@ -1310,7 +1545,7 @@ fn render_ui_modal(
                     ui.set_width(modal_w - 44.0);
                     ui.add(
                         TextEdit::singleline(&mut m.value)
-                            .id(Id::new("nyx-ui-input"))
+                            .id(Id::unique("nyx-ui-input"))
                             .frame(egui::Frame::NONE)
                             .password(m.secret)
                             .font(if m.secret { pal.mono(12.6) } else { pal.body(13.4) })
@@ -1321,7 +1556,7 @@ fn render_ui_modal(
                 });
         }
         "editor" => {
-            ui.memory_mut(|mem| mem.request_focus(Id::new("nyx-ui-editor")));
+            ui.memory_mut(|mem| mem.request_focus(Id::unique("nyx-ui-editor")));
             egui::Frame::new()
                 .fill(Color32::from_rgb(10, 9, 16))
                 .stroke(Stroke::new(1.0, pal.line))
@@ -1331,7 +1566,7 @@ fn render_ui_modal(
                     ui.set_width(modal_w - 44.0);
                     ui.add(
                         TextEdit::multiline(&mut m.value)
-                            .id(Id::new("nyx-ui-editor"))
+                            .id(Id::unique("nyx-ui-editor"))
                             .frame(egui::Frame::NONE)
                             .font(pal.mono(12.4))
                             .desired_rows(11)
@@ -1438,7 +1673,7 @@ fn render_ui_modal(
                         .inner_margin(Margin::symmetric(9, 5))
                         .show(ui, |ui| {
                             ui.set_width(modal_w - 60.0);
-                            let custom_id = Id::new(("nyx-ask-custom", qi));
+                            let custom_id = Id::unique(("nyx-ask-custom", qi));
                             ui.add(
                                 TextEdit::singleline(&mut q.custom)
                                     .id(custom_id)

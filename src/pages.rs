@@ -51,6 +51,10 @@ pub struct UsageState {
     pub fetched_at: u64,
     pub loading: bool,
     pub loaded: bool,
+    /// Plain-text listing from `omp usage reset` (saved Codex/Claude rate-limit resets).
+    pub reset_text: Option<String>,
+    pub reset_loading: bool,
+    pub reset_error: Option<String>,
 }
 
 pub fn page_column(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui)) {
@@ -248,7 +252,7 @@ impl NyxApp {
         let mut account_logout: Option<(String, Value)> = None;
         let mut refresh_catalog = false;
         let mut edit_roles = false;
-        let mut query = self.models.query.clone();
+        let query = self.models.query.clone();
         let mut new_query = query.clone();
         let provider_filter = self.models.provider_filter.clone();
         let catalog = self.models.catalog.clone();
@@ -310,9 +314,17 @@ impl NyxApp {
                     ui.add_space(10.0);
                 }
 
-                let right_w = 328.0;
-                let left_w = (avail - right_w - 14.0).max(420.0);
-                ui.horizontal_top(|ui| {
+                // Side-by-side needs room; stack the two panels in narrow windows.
+                let stacked = avail < 820.0;
+                let right_w = if stacked { avail } else { 328.0 };
+                let left_w = if stacked { avail } else { (avail - right_w - 14.0).max(420.0) };
+                ui.with_layout(
+                    if stacked {
+                        egui::Layout::top_down(Align::Min)
+                    } else {
+                        egui::Layout::left_to_right(Align::Min)
+                    },
+                    |ui| {
                     // Catalog panel (explicit vertical layout: Frame inherits its parent's layout).
                     ui.allocate_ui_with_layout(
                         Vec2::new(left_w, 0.0),
@@ -561,7 +573,6 @@ impl NyxApp {
         });
 
         if new_query != query {
-            query = new_query.clone();
             self.models.query = new_query;
         }
         if let Some(f) = provider_pick {
@@ -611,6 +622,7 @@ impl NyxApp {
             self.spawn_usage(ctx);
         }
         let mut refresh = false;
+        let mut refresh_resets = false;
         let usage = self.usage.usage.clone();
         let stats = self.usage.stats.clone();
         let errors = self.usage.errors.clone();
@@ -780,6 +792,74 @@ impl NyxApp {
                     ui.add_space(4.0);
                     ui.add(egui::Label::new(RichText::new(format!("{} · {}", tr(lang, "Fetched", "获取于", "取得於"), backend::rel_time(fetched_at, lang))).size(10.8).color(pal.dim)));
                 }
+                ui.add_space(16.0);
+                // Per-account saved usage resets (`omp usage reset`).
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(RichText::new(tr(lang, "Saved usage resets", "已保存的用量重置", "已儲存的用量重設")).font(pal.display(18.0)).color(pal.text)));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if button_icon(ui, Some(Icon::Refresh), tr(lang, "List resets", "刷新重置", "重新整理重設"), ButtonKind::Secondary, !self.usage.reset_loading).clicked() {
+                            refresh_resets = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                widgets::paragraph(
+                    ui,
+                    tr(
+                        lang,
+                        "Codex and Claude accounts can bank rate-limit resets. Spend one from here with `omp usage reset`.",
+                        "Codex 与 Claude 账号可以储备限流重置。在这里通过 `omp usage reset` 使用。",
+                        "Codex 與 Claude 帳號可以儲備限流重設。在這裡透過 `omp usage reset` 使用。",
+                    ),
+                    11.8,
+                    pal.muted,
+                    ui.available_width(),
+                );
+                ui.add_space(6.0);
+                if self.usage.reset_loading {
+                    ui.horizontal(|ui| {
+                        widgets::spinner(ui, 14.0);
+                        ui.add(egui::Label::new(RichText::new(tr(lang, "Listing saved resets…", "正在列出已保存的重置…", "正在列出已儲存的重設…")).size(11.8).color(pal.muted)));
+                    });
+                }
+                if let Some(err) = self.usage.reset_error.clone() {
+                    ui.add(egui::Label::new(RichText::new(err).size(11.8).color(pal.red)));
+                }
+                if let Some(text) = self.usage.reset_text.clone() {
+                    let accounts = parse_reset_accounts(&text);
+                    if accounts.is_empty() {
+                        let msg = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+                        let shown = if msg.is_empty() {
+                            tr(lang, "No saved resets reported.", "没有报告已保存的重置。", "沒有回報已儲存的重設。").to_string()
+                        } else {
+                            msg.to_string()
+                        };
+                        ui.add(egui::Label::new(RichText::new(shown).size(12.0).color(pal.muted)));
+                    }
+                    for (label, target, detail, spendable) in accounts {
+                        egui::Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 225))
+                            .stroke(Stroke::new(1.0, pal.line))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(Margin::symmetric(14, 10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.add(egui::Label::new(RichText::new(format!("{label} · {target}")).size(12.8).color(pal.text)).truncate());
+                                        ui.add(egui::Label::new(RichText::new(detail).size(11.2).color(pal.muted)).truncate());
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                        if button(ui, tr(lang, "Spend reset", "使用重置", "使用重設"), ButtonKind::Secondary, spendable).clicked() {
+                                            self.usage.reset_error = None;
+                                            self.spawn_cli_action(ctx, "usage_reset_action", vec!["usage".into(), "reset".into(), target.clone()]);
+                                        }
+                                    });
+                                });
+                            });
+                        ui.add_space(6.0);
+                    }
+                }
                 ui.add_space(20.0);
             });
         });
@@ -787,7 +867,34 @@ impl NyxApp {
             self.usage.loaded = false;
             self.spawn_usage(ctx);
         }
+        if refresh_resets {
+            self.usage.reset_loading = true;
+            self.usage.reset_error = None;
+            self.spawn_cli_text(ctx, "usage_resets", vec!["usage".into(), "reset".into()], 30);
+        }
     }
+}
+
+/// Parse `omp usage reset` listing lines into (label, target, detail, spendable).
+fn parse_reset_accounts(text: &str) -> Vec<(String, String, String, bool)> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        let Some(rest) = t.strip_prefix("- ") else { continue };
+        let Some(open) = rest.find('[') else { continue };
+        let Some(close_rel) = rest[open..].find(']') else { continue };
+        let close = open + close_rel;
+        let inside = &rest[open + 1..close];
+        let Some(target) = inside.rsplit('·').next().map(str::trim) else { continue };
+        if !target.contains('/') {
+            continue;
+        }
+        let label = rest[..open].trim().trim_end_matches(" (active)").trim().to_string();
+        let detail = rest[close + 1..].trim().trim_start_matches(':').trim().to_string();
+        let spendable = detail.contains("usable now") && !detail.contains("0 usable now");
+        out.push((label, target.to_string(), detail, spendable));
+    }
+    out
 }
 
 fn session_matches(s: &SessionInfo, query: &str) -> bool {
@@ -827,14 +934,17 @@ fn session_card(
                 ui.vertical(|ui| {
                     ui.set_width(w - 220.0);
                     ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(RichText::new(&s.title).size(14.0).color(pal.text)));
+                        ui.add(
+                            egui::Label::new(RichText::new(truncate(&s.title, 54)).size(14.0).color(pal.text))
+                                .truncate(),
+                        );
                         if active {
                             badge(ui, tr(lang, "CURRENT", "当前", "目前"), pal.accent2);
                         }
                     });
                     if !s.preview.is_empty() {
                         ui.add_space(2.0);
-                        ui.add(egui::Label::new(RichText::new(truncate(&s.preview, 150)).size(11.8).color(pal.muted)));
+                        ui.add(egui::Label::new(RichText::new(truncate(&s.preview, 150)).size(11.8).color(pal.muted)).truncate());
                     }
                     ui.add_space(5.0);
                     let meta = format!(
@@ -844,10 +954,10 @@ fn session_card(
                         backend::rel_time(s.updated, lang),
                         format_size(s.size)
                     );
-                    ui.add(egui::Label::new(RichText::new(meta).size(10.8).color(pal.dim)));
+                    ui.add(egui::Label::new(RichText::new(meta).size(10.8).color(pal.dim)).truncate());
                 });
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if icon_button(ui, Icon::Trash, false, !active && !busy, tr(lang, "Delete session", "删除会话", "刪除工作階段")).clicked() {
+                    if icon_button(ui, Icon::Trash, false, !busy, tr(lang, "Delete session", "删除会话", "刪除工作階段")).clicked() {
                         act = Some(SessionAction::Delete(s.clone()));
                     }
                     if button_icon(ui, Some(Icon::ChevronRight), tr(lang, "Open", "打开", "開啟"), if active { ButtonKind::Secondary } else { ButtonKind::Secondary }, !busy).clicked() {

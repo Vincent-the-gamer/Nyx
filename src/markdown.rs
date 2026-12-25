@@ -110,7 +110,7 @@ fn inline_job(
 
 fn render_code_block(ui: &mut Ui, lang: &str, code: &str) {
     let pal = ui.palette();
-    let copy_id = egui::Id::new(("nyx-code-copy", code.len(), code.as_ptr() as usize));
+    let copy_id = egui::Id::unique(("nyx-code-copy", code.len(), code.as_ptr() as usize));
     let frame = egui::Frame::new()
         .fill(Color32::from_rgb(10, 9, 17))
         .stroke(Stroke::new(1.0, pal.line))
@@ -398,30 +398,6 @@ fn heading_level(trimmed: &str) -> Option<usize> {
         let _ = rest;
     }
     None
-}
-
-pub fn plain_preview(text: &str, max_chars: usize) -> String {
-    let mut out = String::new();
-    for line in text.lines() {
-        let t = line.trim();
-        if t.is_empty() || t.starts_with("```") {
-            continue;
-        }
-        let cleaned = t
-            .trim_start_matches('#')
-            .trim_start_matches('>')
-            .trim_start_matches("- ")
-            .trim_start_matches("* ")
-            .replace(['`', '*'], "");
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(cleaned.trim());
-        if out.chars().count() >= max_chars {
-            break;
-        }
-    }
-    out.chars().take(max_chars).collect()
 }
 
 #[allow(dead_code)]

@@ -53,27 +53,28 @@ cargo run --release
 | --- | --- | --- |
 | 流式对话、思考卡片、工具卡片、用量信息 | 原生界面 | Markdown 标题、列表、引用、表格、链接、行内代码、带复制按钮的代码块；工具输入输出与思考块可展开 |
 | 输入框控制：模型、推理强度、快速模式、Plan、权限审批 | 原生界面 | 模型选择器来自 omp 的 `get_model_picker`；切换权限会重启并恢复当前会话 |
-| 图片、剪贴板图片、`@` 文件提及 | 原生界面 | 单条消息最多 4 张图片；输入 `@` 或点击文件按钮插入相对工作区的 `@路径` |
+| 图片、剪贴板图片、`@` 文件提及 | 原生界面 | 单条消息最多 4 张图片；输入 `@` 或点击文件按钮插入相对工作区的 `@路径`；历史图片以缓存、限尺寸缩略图显示 |
 | 排队引导 / 后续消息、停止回合 | 原生界面 | 可移除单条排队消息；可切换忙碌时 Steer / Follow up |
 | Goal 目标模式 | 原生界面 | 查看、新建、暂停、继续、移除；目标文案读取自 omp 状态 |
 | 扩展 UI 请求 | 原生界面 | `confirm`、`select`、`input`、`editor`、`ask`、`form`（HTML 子集解析），以及通知、状态、标题、编辑器文本、URL 与超时处理 |
-| 会话与工作区 | 原生界面 | 扫描 `~/.omp/agent/sessions`，搜索、打开/恢复、新建、删除、重命名、压缩上下文；工作区弹层与原生文件夹浏览器 |
+| 会话与工作区 | 原生界面 | 扫描 `~/.omp/agent/sessions`，搜索、打开/恢复（重开当前会话只返回对话，不重启进程）、新建、删除（当前会话也可删除，随后启动新进程）、重命名、压缩上下文；工作区弹层与原生文件夹浏览器 |
 | 模型目录与模型角色 | 原生界面 | 实时 `omp models --json` 目录、按 provider 筛选，以及 `smol`、`slow`、`plan`、`default`、`vision`、`commit`、`title`、`memory`、`advisor`、`task` 角色快捷入口 |
 | 厂商登录 / 登出 | 原生界面 | RPC 登录与登出流程；授权链接与提示均以对话框呈现 |
 | 用量与统计 | 原生界面 | `omp usage --json` 的额度报告；`omp stats --json` 的请求、Token、费用、缓存节省及分模型统计 |
 | Nyx 偏好设置 | 原生界面 | 语言（English / 简体中文 / 繁體中文）、强调色、背景、动态效果、字号比例、密度、发送键、排队方式 |
-| omp 设置 | 原生界面 | `omp config list --json` 的全部键（本机 707 项）：分组、搜索、编辑、重置、仅看已修改 |
-| 原始配置文件 | 原生界面 | 内置编辑器支持 `config.yml`、`config.yaml`、`models.yml`、`models.yaml`、`AGENTS.md`，带行号、保存前备份与错误提示 |
+| omp 设置 | 原生界面 | `omp config list --json` 的全部键（本机 707 项）：分组、搜索、编辑、重置、仅看已修改；说明按 English / 简体中文 / 繁體中文 本地化；数组/对象值可在内联 JSON 高亮编辑器中修改并校验 |
+| 原始配置文件 | 原生界面 | 内置编辑器支持 `config.yml`、`config.yaml`、`models.yml`、`models.yaml`、`AGENTS.md`，带 YAML/Markdown 语法高亮、行号、保存前备份与错误提示 |
+| 窗口外观与布局 | 原生界面 | 无边框窗口、可拖拽自定义标题栏与平台原生窗口按钮（Windows 标题按钮、macOS 红绿灯、Linux Adwaita 圆形按钮）、边缘缩放手柄、窄窗口自适应布局与自动换行工具栏 |
 | 命令面板与快捷键 | 原生界面 | 可搜索操作面板 + 输入框斜杠命令面板 |
 | 旁问（`/btw`） | 斜杠 / 配置 | 输入 `/btw <问题>`；完成的回答会写入对话记录 |
-| 进阶斜杠命令：`/export`、`/share`、`/handoff`、`/tree`、`/fork`、`/branch`、`/retry`、`/todo`、`/jobs`、`/context`、`/mcp`、`/plugins`、`/skills`、`/schedule`、`/loop`、`/advisor`、`/prewalk`、`/collab` 等 | 斜杠 / 配置 | 通过输入框执行，输出进入对话流；暂不模拟交互式 TUI 选择器 |
-| Slow 模式、Ultrafast、缓存预热、自动压缩、自动重试、队列/中断语义、provider 调优 | 斜杠 / 配置 | 会话级开关用对应斜杠命令或 omp RPC；持久设置通过 omp 设置修改 |
-| 子智能体、后台任务、树 / Fork / Branch 导航 | 规划中 | RPC 协议已提供，Nyx 尚无专属面板；目前仅渲染 `/btw` 旁问 |
-| MCP / 插件 / 市场 / Skills 管理界面 | 规划中 | 暂时通过 omp 设置、配置文件或斜杠命令管理 |
-| 实时语音、听写、屏幕录制、协作托管、桌面控制 | 规划中 | 属于 TUI / CLI 优先的能力，暂无专属界面 |
-| Host tool / URI 注册、凭据导入导出、按账号重置用量界面 | 规划中 | 尚未提供一等控件 |
+| 进阶斜杠命令：`/export`、`/share`、`/handoff`、`/tree`、`/fork`、`/branch`、`/retry`、`/todo`、`/jobs`、`/context`、`/mcp`、`/plugins`、`/skills`、`/schedule`、`/loop`、`/advisor`、`/prewalk`、`/collab` 等 | 原生界面 + 斜杠 / 配置 | 命令及输出仍可通过输入框执行；会话树、Fork/Branch 选择器、交接、HTML 导出、`/share` 与 `/record` 已放入会话菜单。其他斜杠命令仍可在输入框运行 |
+| Slow 模式、缓存预热、自动压缩、自动重试、队列/中断语义、provider 调优 | 原生界面 | 会话菜单可通过 RPC 切换慢速模式、自动压缩、自动重试，循环缓存预热（`off → streaming → idle`），并切换引导投递、后续投递与打断模式；持久化值位于 omp 设置 |
+| 子智能体、后台任务、树 / Fork / Branch 导航 | 原生界面 | 智能体页面列出实时子智能体（查看对话记录、引导、取消）与守护进程后台作业（日志、停止、重启、强杀）及协作宿主；会话树弹窗支持移动、派生与分支 |
+| MCP / 插件 / 市场 / Skills 管理界面 | 原生界面 | 集成页面：列出/添加/移除用户与项目 `mcp.json` 的 MCP 服务器、插件安装/卸载、市场列表/添加/更新/浏览/安装、Skillshare 列表/搜索/安装/卸载，以及桌面控制开关 |
+| 实时语音、听写、屏幕录制、协作托管、桌面控制 | 原生界面 | 输入框提供实时语音与听写按钮（RPC `live_*` / `dictation_*`，显示阶段、音量条、静音与转写条）；协作宿主与链接在智能体页面；桌面控制通过 `computer.enabled`；录制在会话提供时切换 omp 的 `/record` |
+| Host tool / URI 注册、凭据导入导出、按账号重置用量界面 | 原生界面 | Nyx 注册宿主工具（`nyx_open_url`、`nyx_notify`）与只读 `nyx://config.json|session.json|state.json` 协议；凭据导出/导入位于集成页面；已保存用量重置可在用量页面列出并使用 |
 
-**结论：** Nyx 已达到初版可用：日常 omp 使用所需的对话、模型、审批、会话、登录、用量、扩展 UI 与全部 omp 配置都已覆盖。它还不是每个交互式 TUI 界面的像素级替代品，上述差距已明确列出。
+**结论：** Nyx 已覆盖日常 omp 使用的完整流程——对话、模型、审批、会话、登录、用量、扩展 UI、全部 omp 配置、子智能体/后台作业、会话树分支、集成、语音/听写与宿主桥接。剩余边界见下方说明。
 
 ## 快捷键
 
@@ -117,15 +118,21 @@ nyx/
     icon.png                    窗口图标
     logo-preview.png
     fonts/                      内置 OFL 字体与许可证
+    i18n/omp-descriptions.tsv   omp 配置项的多语言说明
   shots/                        应用内 framebuffer 截图
   src/
+    window_chrome.rs            无边框标题栏、平台原生窗口按钮与缩放手柄
+    syntax.rs                   YAML / Markdown / JSON 编辑器语法高亮
+    extras.rs                   会话树、子智能体/作业/协作、实时语音、听写、宿主桥接
+    integrations.rs             MCP / 插件 / 市场 / Skills / 凭据页面
+    omp_i18n.rs                 omp 配置说明本地化
     main.rs                     窗口启动、视口、图标、CLI
     app.rs                      应用状态、事件循环、omp RPC 接线、壳层、对话、输入框
     backend.rs                  omp CLI 封装、会话扫描、模型目录、用量、文件读写
     omp.rs                      omp --mode rpc-ui 工作进程、分片重组、事件环
     protocol.rs                 消息模型、历史恢复、RPC 帧归约
     overlays.rs                 弹层、模态框、扩展 UI 请求、文件提及选择器
-    pages.rs                    Sessions / Models / Usage 页面
+    pages.rs                    Sessions / Models / Usage 页面（含已保存用量重置）
     settings.rs                 Nyx 偏好、omp 设置、文件编辑器、快捷键
     markdown.rs                 转义安全的 Markdown 渲染器
     theme.rs                    调色板、内置字体、星图 / 极光背景
@@ -151,9 +158,8 @@ Geist 与 JetBrains Mono 为拉丁静态子集；Noto Sans SC Medium 由官方�
 ## 已知边界
 
 - 单个 Nyx 窗口只驱动一个活动 `omp --mode rpc-ui` 工作进程；切换会话或工作区会结束旧进程。
-- 尚未模拟交互式 TUI 选择器（会话树、fork/branch 选择、插件市场、实时语音、听写、录制）；非交互式斜杠命令仍可在输入框执行。
+- 屏幕录制在 Nyx 中没有原生捕获管线：当会话提供该命令时，会话菜单会切换 omp 的 `/record`，回放仍由 `omp play` 负责。
 - 扩展 HTML 表单使用轻量解析器（input、textarea、select、radio、checkbox、legend、label）；不执行脚本与 Web Components，复杂表单会退化为可用子集。
-- 图片以数据和名称保存/显示；历史图片仅显示标签，不渲染缩略图。
 - 终端/TUI 专属的 omp 配置仍可搜索修改，但不会改变 Nyx 外观；Nyx 外观在 设置 → 通用 中控制。
 - 暂无自动更新、托盘图标、代码签名与公证。
 - 时间戳使用本地时区，可在设置中开关。

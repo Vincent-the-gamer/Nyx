@@ -16,17 +16,6 @@ pub enum ToolStatus {
     Error,
 }
 
-impl ToolStatus {
-    pub fn label(self) -> &'static str {
-        match self {
-            ToolStatus::Pending => "Queued",
-            ToolStatus::Running => "Running",
-            ToolStatus::Done => "Done",
-            ToolStatus::Error => "Error",
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct ModelRef {
     pub provider: String,
@@ -255,7 +244,6 @@ impl Message {
 pub struct Notice {
     pub text: String,
     pub level: String,
-    pub ttl_ms: u64,
 }
 
 pub fn now_ms() -> u64 {
@@ -624,6 +612,18 @@ pub struct ChatState {
     pub fast_enabled: bool,
     pub fast_active: bool,
     pub fast_supported: Option<bool>,
+    pub slow_mode_enabled: bool,
+    pub slow_mode_supported: bool,
+    pub slow_mode_scope: String,
+    pub auto_compaction: bool,
+    pub auto_retry: bool,
+    pub cache_warming: String,
+    pub steering_mode: String,
+    pub follow_up_mode: String,
+    pub interrupt_mode: String,
+    pub dictation_available: bool,
+    pub computer_active: bool,
+    pub extended_context: bool,
     pub plan_mode: bool,
     pub goal: Option<Value>,
     pub queued_steering: Vec<String>,
@@ -639,7 +639,6 @@ pub struct ChatState {
     pub commands_loaded: bool,
     pub history_loaded: bool,
     pub ui_status: String,
-    pub ui_title: String,
     pub editor_text: Option<String>,
     pub turn_started_at: Option<std::time::Instant>,
     pub stream_started_at: Option<u64>,
@@ -663,6 +662,18 @@ impl Default for ChatState {
             fast_enabled: false,
             fast_active: false,
             fast_supported: None,
+            slow_mode_enabled: false,
+            slow_mode_supported: false,
+            slow_mode_scope: String::new(),
+            auto_compaction: true,
+            auto_retry: true,
+            cache_warming: "off".into(),
+            steering_mode: "all".into(),
+            follow_up_mode: "all".into(),
+            interrupt_mode: "immediate".into(),
+            dictation_available: false,
+            computer_active: false,
+            extended_context: false,
             plan_mode: false,
             goal: None,
             queued_steering: Vec::new(),
@@ -678,7 +689,6 @@ impl Default for ChatState {
             commands_loaded: false,
             history_loaded: false,
             ui_status: String::new(),
-            ui_title: String::new(),
             editor_text: None,
             turn_started_at: None,
             stream_started_at: None,
@@ -720,6 +730,42 @@ impl ChatState {
         }
         if let Some(v) = data.get("planModeEnabled").and_then(Value::as_bool) {
             self.plan_mode = v;
+        }
+        if let Some(v) = data.get("slowModeEnabled").and_then(Value::as_bool) {
+            self.slow_mode_enabled = v;
+        }
+        if let Some(v) = data.get("slowModeSupported").and_then(Value::as_bool) {
+            self.slow_mode_supported = v;
+        }
+        if let Some(v) = data.get("slowModeScope").and_then(Value::as_str) {
+            self.slow_mode_scope = v.to_string();
+        }
+        if let Some(v) = data.get("autoCompactionEnabled").and_then(Value::as_bool) {
+            self.auto_compaction = v;
+        }
+        if let Some(v) = data.get("autoRetryEnabled").and_then(Value::as_bool) {
+            self.auto_retry = v;
+        }
+        if let Some(v) = data.get("cacheWarmingMode").and_then(Value::as_str) {
+            self.cache_warming = v.to_string();
+        }
+        if let Some(v) = data.get("steeringMode").and_then(Value::as_str) {
+            self.steering_mode = v.to_string();
+        }
+        if let Some(v) = data.get("followUpMode").and_then(Value::as_str) {
+            self.follow_up_mode = v.to_string();
+        }
+        if let Some(v) = data.get("interruptMode").and_then(Value::as_str) {
+            self.interrupt_mode = v.to_string();
+        }
+        if let Some(v) = data.get("dictationAvailable").and_then(Value::as_bool) {
+            self.dictation_available = v;
+        }
+        if let Some(v) = data.get("computerActive").and_then(Value::as_bool) {
+            self.computer_active = v;
+        }
+        if let Some(v) = data.get("extendedContextEnabled").and_then(Value::as_bool) {
+            self.extended_context = v;
         }
         if data.get("goal").is_some() {
             self.goal = data.get("goal").cloned().filter(|g| !g.is_null());
@@ -774,7 +820,8 @@ impl ChatState {
         if clean.is_empty() {
             return;
         }
-        self.notices.push(Notice { text: clean.to_string(), level: level.to_string(), ttl_ms });
+        let _ = ttl_ms;
+        self.notices.push(Notice { text: clean.to_string(), level: level.to_string() });
     }
 
     pub fn find_message(&self, id: &str) -> Option<usize> {

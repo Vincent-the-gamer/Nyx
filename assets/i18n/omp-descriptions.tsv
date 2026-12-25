@@ -1,0 +1,535 @@
+# key<TAB>zh-CN<TAB>zh-TW — localized descriptions for omp config keys
+act.enabled	在浏览器使用中启用 tab.act/tab.expect，在桌面控制中启用 win.act/win.expect：评审模型角色会选中意图指定的元素或检查屏幕。当第一个可用的评审模型是原生模型时自动启用	在瀏覽器使用中啟用 tab.act/tab.expect，在桌面控制中啟用 win.act/win.expect：評審模型角色會選中意圖指定的元素或檢查螢幕。當第一個可用的評審模型是原生模型時自動啟用
+advisor.continueSeverity	顾问备注在 agent 给出最终回答后仍能唤醒它的最低严重级别。较低级别的备注会留在对话末尾的卡片中，并在收到你的下一条消息时传给 agent。	顧問備註在 agent 給出最終回答後仍能喚醒它的最低嚴重級別。較低階別的備註會留在對話末尾的卡片中，並在收到你的下一條訊息時傳給 agent。
+advisor.enabled	配对第二个模型（分配为 'advisor' 角色），被动审查每一轮并注入备注。	配對第二個模型（分配為 'advisor' 角色），被動審查每一輪並注入備註。
+advisor.evictStaleResults	每次审查前，把旧审查中顾问的 read/grep/glob 输出替换为简短占位符。最新一次审查会保留。	每次審查前，把舊審查中顧問的 read/grep/glob 輸出替換為簡短佔位符。最新一次審查會保留。
+advisor.immuneTurns	在顾问的关注或阻塞项打断后，在接下来的这么多主回合内把后续关注作为非打断性的旁注传递。阻塞项不受冷却限制。	在顧問的關注或阻塞項打斷後，在接下來的這麼多主回合內把後續關注作為非打斷性的旁註傳遞。阻塞項不受冷卻限制。
+advisor.maxNotesPerUpdate	每次顾问提示更新最多接受的非常规阻塞建议条数（1–32；界面提供 1–5 快捷选项）。阻塞项不受限制。	每次顧問提示更新最多接受的非常規阻塞建議條數（1–32；介面提供 1–5 快捷選項）。阻塞項不受限制。
+advisor.reviewInterval	没有 WATCHDOG.yml 名册时的默认顾问节奏：每第 N 次可用的主更新审查一次。1 表示每次更新都审查。被跳过的更新会随下一次计划审查一起发送。	沒有 WATCHDOG.yml 名冊時的預設顧問節奏：每第 N 次可用的主更新審查一次。1 表示每次更新都審查。被跳過的更新會隨下一次計劃審查一起傳送。
+advisor.reviewMode	没有 WATCHDOG.yml 名册时的默认顾问节奏。turn 审查每一主回合；agent-end 仅在最终让出时审查。	沒有 WATCHDOG.yml 名冊時的預設顧問節奏。turn 審查每一主回合；agent-end 僅在最終讓出時審查。
+advisor.syncBacklog	暂停主 agent，直到顾问积压低于阈值。数字值把等待限制在 30 秒内；strict 等待所有计划审查完成且没有时间上限。off 禁用追赶延迟。中止、失败和销毁会解除等待。	暫停主 agent，直到顧問積壓低於閾值。數字值把等待限制在 30 秒內；strict 等待所有計劃審查完成且沒有時間上限。off 禁用追趕延遲。中止、失敗和銷燬會解除等待。
+archive.enabled	启用只读归档 eval 前奏：提示历史、最近项目、过去会话和回顾	啟用只讀歸檔 eval 前奏：提示歷史、最近專案、過去會話和回顧
+ask.enabled	启用 ask 工具向用户提出交互式问题	啟用 ask 工具向使用者提出互動式問題
+ask.notify	当 ask 工具正在等待输入时通知	當 ask 工具正在等待輸入時通知
+ask.timeout	在这么多秒后提交 ask 表单的当前值（你预选的答案）（0 禁用）。同时限制 cfg:// 审批提示；未应答的审批会拒绝写入，而不是自动提交	在這麼多秒後提交 ask 表單的當前值（你預選的答案）（0 禁用）。同時限制 cfg:// 審批提示；未應答的審批會拒絕寫入，而不是自動提交
+astEdit.enabled	启用 ast_edit 工具进行结构化 AST 重写	啟用 ast_edit 工具進行結構化 AST 重寫
+astGrep.enabled	启用 ast_grep 工具进行结构化 AST 搜索	啟用 ast_grep 工具進行結構化 AST 搜尋
+async.printWake	在打印模式（-p、--mode json）下，最后一个提示结束后继续运行以等待托管作业结果，并唤醒会话处理它们。用 & 留在后台的 shell 子进程不会阻止最终回答。off 时打印模式在提示后退出，慢速 bash/eval 调用保持在前台	在列印模式（-p、--mode json）下，最後一個提示結束後繼續執行以等待託管作業結果，並喚醒會話處理它們。用 & 留在後臺的 shell 子程序不會阻止最終回答。off 時列印模式在提示後退出，慢速 bash/eval 呼叫保持在前臺
+async.widgets	为每个运行中的后台作业绘制实时组件（根据其输出生成的图表、进度条、状态网格），显示在等待卡片、作业胶囊和作业面板中，并用一行文字说明较长的 shell 命令。`widget` 模型角色（默认 `smol`）为每个作业编写一份规格和至多一句说明；更新无需再调用模型	為每個執行中的後臺作業繪製實時元件（根據其輸出生成的圖表、進度條、狀態網格），顯示在等待卡片、作業膠囊和作業面板中，並用一行文字說明較長的 shell 命令。`widget` 模型角色（預設 `smol`）為每個作業編寫一份規格和至多一句說明；更新無需再呼叫模型
+auth.unpausedProviders	重新启用我们已暂停的提供商：登录、令牌刷新和已存凭据恢复工作。每次暂停都会注明你接受的账号风险。项目设置无法设置此项	重新啟用我們已暫停的提供商：登入、令牌重新整理和已存憑據恢復工作。每次暫停都會註明你接受的賬號風險。專案設定無法設定此項
+autoResume	自动恢复当前目录中最近的会话。如果其模型无法恢复且禁用了模型回退，交互式启动会发出警告并启动不含已保存历史的新会话	自動恢復當前目錄中最近的會話。如果其模型無法恢復且禁用了模型回退，互動式啟動會發出警告並啟動不含已儲存歷史的新會話
+autocompleteMaxVisible	自动补全下拉菜单中最多可见的条目数（3–20）	自動補全下拉選單中最多可見的條目數（3–20）
+autolearn.autoContinue	开启时，在停止时自动运行一次私有捕获回合（消耗额外 token）。关闭时只保留常驻的自动学习指导。	開啟時，在停止時自動執行一次私有捕獲回合（消耗額外 token）。關閉時只保留常駐的自動學習指導。
+autolearn.enabled	agent 停止后，提示它把经验教训记录到记忆中，并创建/增强隔离的托管技能	agent 停止後，提示它把經驗教訓記錄到記憶中，並建立/增強隔離的託管技能
+bash.allowCompoundCommands	按命令评估字面量 && 链；未匹配的命令使用普通 bash 审批策略和模式	按命令評估字面量 && 鏈；未匹配的命令使用普通 bash 審批策略和模式
+bash.allowedEnvVars	匹配 bash.patterns 允许规则时允许作为前导 KEY=VALUE 前缀的确切环境变量名（不支持通配符）。任何值都会被接受，所以只应列出无害的构建/测试变量；改变执行行为的变量（PATH、LD_PRELOAD、BASH_ENV、*_RUNNER、*_WRAPPER）会导致可执行任意命令。	匹配 bash.patterns 允許規則時允許作為前導 KEY=VALUE 字首的確切環境變數名（不支援萬用字元）。任何值都會被接受，所以只應列出無害的構建/測試變數；改變執行行為的變數（PATH、LD_PRELOAD、BASH_ENV、*_RUNNER、*_WRAPPER）會導致可執行任意命令。
+bash.direnv	使用内嵌的 direnv 内建功能加载项目环境变量，遵守 direnv 的允许和拒绝规则	使用內嵌的 direnv 內建功能載入專案環境變數，遵守 direnv 的允許和拒絕規則
+bash.direnvLoadTimeoutMs	等待内嵌 .envrc 求值的最长时间（冷启动的 devenv shell 可能很慢）；超时后会话不带这些导出变量运行	等待內嵌 .envrc 求值的最長時間（冷啟動的 devenv shell 可能很慢）；超時後會話不帶這些匯出變數執行
+bash.enabled	启用 bash 工具执行 shell 命令	啟用 bash 工具執行 shell 命令
+bash.gitGuard	拒绝在仓库主检出中丢弃或移动共享工作的 git 命令：stash、reset --hard 或重置到其他提交、rebase/merge/pull/cherry-pick/revert（继续或中止正在进行的操作除外）、commit --amend、非 dry-run 的 clean，以及合并没有冲突时的 checkout/switch/restore。在非裸链接工作树中允许这些操作，但会先保存 reset/checkout/switch/restore 丢弃的未提交改动	拒絕在倉庫主檢出中丟棄或移動共享工作的 git 命令：stash、reset --hard 或重置到其他提交、rebase/merge/pull/cherry-pick/revert（繼續或中止正在進行的操作除外）、commit --amend、非 dry-run 的 clean，以及合並沒有衝突時的 checkout/switch/restore。在非裸連結工作樹中允許這些操作，但會先儲存 reset/checkout/switch/restore 丟棄的未提交改動
+bash.patterns	有序的 bash 命令审批规则。每项包含 match 和 approval 字段；仅支持 '*' 通配符。	有序的 bash 命令審批規則。每項包含 match 和 approval 欄位；僅支援 '*' 萬用字元。
+bashInterceptor.enabled	阻止已有专用工具的 shell 命令	阻止已有專用工具的 shell 命令
+binja.installDir	包含 Binary Ninja 核心库的目录，或 macOS 的 .app 包；留空时依次使用 $BN_INSTALL_DIR、Binary Ninja 用户文件夹中的 lastrun 文件，以及默认安装位置	包含 Binary Ninja 核心庫的目錄，或 macOS 的 .app 包；留空時依次使用 $BN_INSTALL_DIR、Binary Ninja 使用者資料夾中的 lastrun 檔案，以及預設安裝位置
+binja.python	能从安装目录的 python 子目录加载 Binary Ninja API 的 Python 3 解释器；留空时自动检测	能從安裝目錄的 python 子目錄載入 Binary Ninja API 的 Python 3 直譯器；留空時自動檢測
+branchSummary.enabled	离开分支时提示生成摘要	離開分支時提示生成摘要
+browser.cdpUrl	默认的 HTTP CDP 发现端点（例如 http://127.0.0.1:9222），用于附加而不是启动浏览器。工具调用中显式指定的 app 优先。	預設的 HTTP CDP 發現端點（例如 http://127.0.0.1:9222），用於附加而不是啟動瀏覽器。工具呼叫中顯式指定的 app 優先。
+browser.cmux	有 cmux socket 可用时使用 cmux WKWebView 表面进行浏览器自动化（子 agent 不使用）。设置 PI_BROWSER_CMUX=0 或 1 可覆盖。	有 cmux socket 可用時使用 cmux WKWebView 表面進行瀏覽器自動化（子 agent 不使用）。設定 PI_BROWSER_CMUX=0 或 1 可覆蓋。
+browser.enabled	启用浏览器 eval 前奏以及 URL 读取时的无头浏览器回退	啟用瀏覽器 eval 前奏以及 URL 讀取時的無頭瀏覽器回退
+browser.freezeOnTurnEnd	回合结束时冻结 OMP 拥有的无头 Chromium 标签页，避免动画页面在空闲时消耗 CPU/GPU。WebKit 标签页不会冻结：其页面会持续动画，直到关闭或被 browser.idleCloseSec 回收。标签页在下次使用时自动解冻；打开时传 persist:true 可让某个标签页退出冻结。	回合結束時凍結 OMP 擁有的無頭 Chromium 標籤頁，避免動畫頁面在空閒時消耗 CPU/GPU。WebKit 標籤頁不會凍結：其頁面會持續動畫，直到關閉或被 browser.idleCloseSec 回收。標籤頁在下次使用時自動解凍；開啟時傳 persist:true 可讓某個標籤頁退出凍結。
+browser.headless	无窗口运行浏览器（禁用则显示）。在引擎自带查看器的平台（macOS）上，omp 的 WebKit 标签页会一次性创建或移除窗口；其他平台上的可见浏览器为 Chromium，由下一次打开时以新模式启动。	無視窗執行瀏覽器（禁用則顯示）。在引擎自帶檢視器的平臺（macOS）上，omp 的 WebKit 標籤頁會一次性建立或移除視窗；其他平臺上的可見瀏覽器為 Chromium，由下一次開啟時以新模式啟動。
+browser.idleCloseSec	关闭空闲超过这么多秒的 OMP 无头浏览器标签页和 Tern 浏览器画中画（0 表示从不；会话销毁时仍会回收）。不会触碰 relay/CDP/外部启动的浏览器或其他会话的标签页。	關閉空閒超過這麼多秒的 OMP 無頭瀏覽器標籤頁和 Tern 瀏覽器畫中畫（0 表示從不；會話銷燬時仍會回收）。不會觸碰 relay/CDP/外部啟動的瀏覽器或其他會話的標籤頁。
+browser.relay	通过 omp 浏览器 relay 驱动你自己的 Chrome 标签页。先安装一次扩展（`omp browser-relay install`）；Chrome 运行时其原生宿主提供 relay。优先于 Browser CDP URL；设置 PI_BROWSER_RELAY=0 或 1 覆盖，PI_BROWSER_RELAY=only 使其成为唯一浏览器（从扩展侧边栏启动的会话）。子 agent 默认跳过，除非打开时传 app: "relay" 或 relay 是唯一浏览器。	透過 omp 瀏覽器 relay 驅動你自己的 Chrome 標籤頁。先安裝一次擴充套件（`omp browser-relay install`）；Chrome 執行時其原生宿主提供 relay。優先於 Browser CDP URL；設定 PI_BROWSER_RELAY=0 或 1 覆蓋，PI_BROWSER_RELAY=only 使其成為唯一瀏覽器（從擴充套件側邊欄啟動的會話）。子 agent 預設跳過，除非開啟時傳 app: "relay" 或 relay 是唯一瀏覽器。
+browser.relayBrowser	`omp browser-relay install` 在其中注册扩展并由 `omp browser-relay chill` 重启的浏览器。auto 会在已安装时选择 Google Chrome，否则选找到的第一个受支持浏览器；指定了未安装的浏览器时会报错，不会替换为其他浏览器。	`omp browser-relay install` 在其中註冊擴充套件並由 `omp browser-relay chill` 重啟的瀏覽器。auto 會在已安裝時選擇 Google Chrome，否則選找到的第一個受支援瀏覽器；指定了未安裝的瀏覽器時會報錯，不會替換為其他瀏覽器。
+browser.relayUrl	覆盖本地浏览器 relay 发现地址，例如访问从另一台机器转发的 relay。	覆蓋本地瀏覽器 relay 發現地址，例如訪問從另一臺機器轉發的 relay。
+browser.screenshotDir	保存截图的目录。未设置时截图写入临时文件。支持 ~。示例：~/Downloads、~/Desktop、/sdcard/Download（Android）	儲存截圖的目錄。未設定時截圖寫入臨時檔案。支援 ~。示例：~/Downloads、~/Desktop、/sdcard/Download（Android）
+browser.tern	在 Tern 面板内时，将浏览器标签页作为 omp 面板上的画中画（原生 web 视图）打开，而不是使用 omp 自己的无头浏览器；没有 Tern 窗口可宿主时回退到该浏览器。子 agent 默认跳过，除非打开时传 app: "tern"。显式 app、relay 和 Browser CDP URL 优先；app "own" 可让单次打开退出。设置 PI_BROWSER_TERN=0 或 1 可覆盖。	在 Tern 面板內時，將瀏覽器標籤頁作為 omp 面板上的畫中畫（原生 web 檢視）開啟，而不是使用 omp 自己的無頭瀏覽器；沒有 Tern 視窗可宿主時回退到該瀏覽器。子 agent 預設跳過，除非開啟時傳 app: "tern"。顯式 app、relay 和 Browser CDP URL 優先；app "own" 可讓單次開啟退出。設定 PI_BROWSER_TERN=0 或 1 可覆蓋。
+browser.webkit	安装引擎后，在 omp 自己的无头 WebKit 引擎中打开浏览器标签页，而不是托管 Chromium（未安装浏览器时，omp 下载引擎到 ~/.o2/lib/abkit 优先于 Chrome for Testing；见 Browser WebKit Path）。在引擎无查看器的平台上 Chromium 仍打开可见浏览器，引擎启动失败的标签页也回退。显式 app、relay、Browser CDP URL、Tern 和 cmux 优先；app "chromium" 可让单次打开退出。设置 PI_BROWSER_WEBKIT=0 或 1 可覆盖。	安裝引擎後，在 omp 自己的無頭 WebKit 引擎中開啟瀏覽器標籤頁，而不是託管 Chromium（未安裝瀏覽器時，omp 下載引擎到 ~/.o2/lib/abkit 優先於 Chrome for Testing；見 Browser WebKit Path）。在引擎無檢視器的平臺上 Chromium 仍開啟可見瀏覽器，引擎啟動失敗的標籤頁也回退。顯式 app、relay、Browser CDP URL、Tern 和 cmux 優先；app "chromium" 可讓單次開啟退出。設定 PI_BROWSER_WEBKIT=0 或 1 可覆蓋。
+browser.webkitPath	omp 的 WebKit 引擎：其宿主可执行文件，或 ABKit 引擎目录（其中以 ABHost 形式存放，Windows 为 ABHost.exe）。未设置时使用已安装的引擎、~/.o2/lib/abkit/ABHost（Windows 为 ABHost.exe）。支持 ~。PI_BROWSER_WEBKIT_PATH 可覆盖。	omp 的 WebKit 引擎：其宿主可執行檔案，或 ABKit 引擎目錄（其中以 ABHost 形式存放，Windows 為 ABHost.exe）。未設定時使用已安裝的引擎、~/.o2/lib/abkit/ABHost（Windows 為 ABHost.exe）。支援 ~。PI_BROWSER_WEBKIT_PATH 可覆蓋。
+btw.inject	当你向 /btw 请求引导提示时，它会在 <inject> 标签内起草一份并在回答中高亮显示；Alt+I（app.btw.inject）会将其发送到主会话	當你向 /btw 請求引導提示時，它會在 <inject> 標籤內起草一份並在回答中高亮顯示；Alt+I（app.btw.inject）會將其傳送到主會話
+checkpoint.enabled	启用 checkpoint 和 rewind 工具进行上下文检查点	啟用 checkpoint 和 rewind 工具進行上下文檢查點
+claudeResets.autoRedeem5h	把 Claude Cedar 或 Juniper 重置用于仅 5 小时的限制块，以及覆盖范围最满的限制为 5h 的即将过期配额。unset 会在花费前询问且绝不会无提示花费；yes 无需询问直接花费；no 从不花费。	把 Claude Cedar 或 Juniper 重置用於僅 5 小時的限制塊，以及覆蓋範圍最滿的限制為 5h 的即將過期配額。unset 會在花費前詢問且絕不會無提示花費；yes 無需詢問直接花費；no 從不花費。
+claudeResets.autoRedeemFable	花费 Claude Fable 发布重置，它恢复 Fable 每周用量和 5h 窗口。只有此项控制它们。unset 会在花费前询问且绝不会无提示花费；yes 无需询问直接花费；no 从不花费。	花費 Claude Fable 釋出重置，它恢復 Fable 每週用量和 5h 視窗。只有此項控制它們。unset 會在花費前詢問且絕不會無提示花費；yes 無需詢問直接花費；no 從不花費。
+claudeResets.autoRedeemWeekly	花费 Claude Cedar 重置用于每周或按模型限定的限制块，以及覆盖范围最满的限制为周度的即将过期配额。unset 会在花费前询问且绝不会无提示花费；yes 无需询问直接花费；no 从不花费。	花費 Claude Cedar 重置用於每週或按模型限定的限制塊，以及覆蓋範圍最滿的限制為周度的即將過期配額。unset 會在花費前詢問且絕不會無提示花費；yes 無需詢問直接花費；no 從不花費。
+claudeResets.keepCredits	至少保留这么多 Claude 重置储备（0 允许自动花掉最后一个可用重置）。储备适用于提前挽救，但不适用于 5 分钟内即将过期的可用重置。	至少保留這麼多 Claude 重置儲備（0 允許自動花掉最後一個可用重置）。儲備適用於提前挽救，但不適用於 5 分鐘內即將過期的可用重置。
+claudeResets.minBlockedMinutes	仅当自然解除锁定（已耗尽覆盖窗口中最晚的重置）至少还有这么多分钟时才自动兑换。仅 5 小时的重置绝不会用于周度或按模型限定的限制块。	僅當自然解除鎖定（已耗盡覆蓋視窗中最晚的重置）至少還有這麼多分鐘時才自動兌換。僅 5 小時的重置絕不會用於周度或按模型限定的限制塊。
+claudeResets.salvageHorizonHours	启用自动兑换时，在其覆盖窗口有实质用量且距离过期还有这么多小时内，使用服务器选择的 Cedar 重置。0 禁用提前挽救；5 分钟内即将过期的可用 Cedar 或 Juniper 重置仍会尝试，无论用量或储备如何。提供商的限额要求仍然适用。	啟用自動兌換時，在其覆蓋視窗有實質用量且距離過期還有這麼多小時內，使用伺服器選擇的 Cedar 重置。0 禁用提前挽救；5 分鐘內即將過期的可用 Cedar 或 Juniper 重置仍會嘗試，無論用量或儲備如何。提供商的限額要求仍然適用。
+codexResets.autoRedeem5h	把保存的 Codex 重置用于仅 5 小时的限制块以及最满聊天窗口为 5h 的即将过期点数。unset 会在花费前询问且绝不会无提示花费；yes 无需询问直接花费；no 从不花费。	把儲存的 Codex 重置用於僅 5 小時的限制塊以及最滿聊天視窗為 5h 的即將過期點數。unset 會在花費前詢問且絕不會無提示花費；yes 無需詢問直接花費；no 從不花費。
+codexResets.autoRedeemWeekly	把保存的 Codex 重置用于每周限制块以及最满聊天窗口为周度的即将过期点数。仅凭短暂的 429 等待得知的限制块需要两个 Codex 窗口都存在。unset 会在花费前询问且绝不会无提示花费；yes 无需询问直接花费；no 从不花费。	把儲存的 Codex 重置用於每週限制塊以及最滿聊天視窗為周度的即將過期點數。僅憑短暫的 429 等待得知的限制塊需要兩個 Codex 視窗都存在。unset 會在花費前詢問且絕不會無提示花費；yes 無需詢問直接花費；no 從不花費。
+codexResets.expirySalvage	即使没有聊天窗口耗尽，也花费即将过期的已保存 Codex 重置（完整重置会放弃剩余每周额度并重启窗口）。关闭时自动兑换只恢复已耗尽且被阻塞的账号，即将过期的点数会被放弃，包括最后 5 分钟的机会。	即使沒有聊天視窗耗盡，也花費即將過期的已儲存 Codex 重置（完整重置會放棄剩餘每週額度並重啟視窗）。關閉時自動兌換隻恢復已耗盡且被阻塞的賬號，即將過期的點數會被放棄，包括最後 5 分鐘的機會。
+codexResets.keepCredits	绝不在低于这么多已保存重置时自动花费（0 表示可以自动花费最后一个点数）。即将过期的点数不受此限——保留的点数过期后什么也不会留下。	絕不在低於這麼多已儲存重置時自動花費（0 表示可以自動花費最後一個點數）。即將過期的點數不受此限——保留的點數過期後什麼也不會留下。
+codexResets.minBlockedMinutes	仅当自然解除锁定（已耗尽的 5h/每周窗口中最晚的重置）至少还有这么多分钟时才自动兑换（不要为省短暂等待而花掉稀缺点数）。可调高（例如 360）以忽略仅 5h 的限制块。	僅當自然解除鎖定（已耗盡的 5h/每週視窗中最晚的重置）至少還有這麼多分鐘時才自動兌換（不要為省短暫等待而花掉稀缺點數）。可調高（例如 360）以忽略僅 5h 的限制塊。
+codexResets.salvageHorizonHours	启用自动兑换时，在距离过期还有这么多小时内且任一聊天窗口有实质用量时，花费已保存的 Codex 重置。0 禁用提前挽救；5 分钟内即将过期的点数仍会尝试，无论用量如何。	啟用自動兌換時，在距離過期還有這麼多小時內且任一聊天視窗有實質用量時，花費已儲存的 Codex 重置。0 禁用提前挽救；5 分鐘內即將過期的點數仍會嘗試，無論用量如何。
+collab.autoStart	会话启动时通过 collab.relayUrl 托管每个交互式会话，并发布到本地注册表（omp collab list）；切换会话时轮换房间	會話啟動時透過 collab.relayUrl 託管每個互動式會話，併發布到本地登錄檔（omp collab list）；切換會話時輪換房間
+collab.displayName	显示给其他协作者的名字（默认：操作系统用户名）	顯示給其他協作者的名字（預設：作業系統使用者名稱）
+collab.relayUrl	/collab 使用的 relay（wss://host[:port]）	/collab 使用的 relay（wss://host[:port]）
+collab.webUrl	/collab 链接使用的浏览器界面；留空时从 collab.relayUrl 推导；显式 http:// 仅限本机	/collab 連結使用的瀏覽器介面；留空時從 collab.relayUrl 推導；顯式 http:// 僅限本機
+colorBlindMode	差异新增内容使用蓝色而不是绿色	差異新增內容使用藍色而不是綠色
+commands.enableClaudeProject	从 .claude/commands/ 加载命令	從 .claude/commands/ 載入命令
+commands.enableOpencodeProject	从 .opencode/commands/ 加载命令	從 .opencode/commands/ 載入命令
+commit.enabled	启用 commit eval 前奏和 /commit：只提交此 agent 及其子 agent 写入的行	啟用 commit eval 前奏和 /commit：只提交此 agent 及其子 agent 寫入的行
+compaction.asyncEnabled	当上下文接近压缩阈值时在后台推测性总结，越过阈值后拼接已就绪的结果	當上下文接近壓縮閾值時在後臺推測性總結，越過閾值後拼接已就緒的結果
+compaction.dropUseless	在消费后清理被标记为上下文无用（无匹配、超时等待）的工具结果（缓存感知）	在消費後清理被標記為上下文無用（無匹配、超時等待）的工具結果（快取感知）
+compaction.enabled	上下文过大时自动压缩	上下文過大時自動壓縮
+compaction.experimentalContextManagement	在多个上下文窗口之间保留持久笔记和可搜索的原始历史。	在多個上下文視窗之間保留持久筆記和可搜尋的原始歷史。
+compaction.handoffSaveToDisk	将生成的交接文档保存为 Markdown 文件供自动交接流程使用	將生成的交接文件儲存為 Markdown 檔案供自動交接流程使用
+compaction.handoffTimeoutSeconds	交接文档生成允许花费的秒数，超时则失败并由自动压缩尝试下一种方法；0 禁用限制	交接文件生成允許花費的秒數，超時則失敗並由自動壓縮嘗試下一種方法；0 禁用限制
+compaction.idleEnabled	空闲超过阈值时压缩上下文（热前缀方法按空闲计时器运行；无前缀方法在冷恢复时运行）	空閒超過閾值時壓縮上下文（熱字首方法按空閒計時器執行；無字首方法在冷恢復時執行）
+compaction.idleMethodOrder	空闲压缩的首选回退顺序；无前缀方法（spotlight、shake、smolscan、snapcompact）推迟到冷恢复，而热前缀方法（remote、handoff、soft）按空闲计时器运行	空閒壓縮的首選回退順序；無字首方法（spotlight、shake、smolscan、snapcompact）推遲到冷恢復，而熱字首方法（remote、handoff、soft）按空閒計時器執行
+compaction.idleThresholdTokens	超过此 token 数量时触发空闲压缩	超過此 token 數量時觸發空閒壓縮
+compaction.idleTimeoutSeconds	空闲后等待多少秒再压缩；有 1 小时提示缓存时，会在缓存即将过期前压缩	空閒後等待多少秒再壓縮；有 1 小時提示快取時，會在快取即將過期前壓縮
+compaction.methodOrder	自动上下文维护的首选回退顺序；不可用或失败的方法会推进到下一个选项	自動上下文維護的首選回退順序；不可用或失敗的方法會推進到下一個選項
+compaction.midTurnEnabled	在下一次提供商请求前的安全回合中段工具循环边界检查阈值；子 agent 始终检查，因为它们的整个任务只有一个回合	在下一次提供商請求前的安全回合中段工具迴圈邊界檢查閾值；子 agent 始終檢查，因為它們的整個任務只有一個回合
+compaction.remoteStreamingV2Enabled	为兼容的远程压缩模型使用 Responses 流式压缩	為相容的遠端壓縮模型使用 Responses 流式壓縮
+compaction.spotlightTargetTokens	Spotlight 上下文压缩和渐进裁剪的目标 token 预算	Spotlight 上下文壓縮和漸進裁剪的目標 token 預算
+compaction.supersedeReads	同一文件再次读取时清理较早的读取结果（缓存感知，每回合运行）	同一檔案再次讀取時清理較早的讀取結果（快取感知，每回合執行）
+compaction.thresholdPercent	上下文维护的百分比阈值；设为 Default 以使用基于保留量的旧行为	上下文維護的百分比閾值；設為 Default 以使用基於保留量的舊行為
+compaction.thresholdTokens	上下文维护的固定 token 上限；设置后覆盖百分比	上下文維護的固定 token 上限；設定後覆蓋百分比
+completion.notify	agent 完成回合或计划等待批准时通知	agent 完成回合或計劃等待批准時通知
+composer.bar	原生输入栏（Tern 的）在模型、推理强度和发送按钮旁显示的内容。文件夹、分支和拉取请求保留在最前，费用保留在它们之后；其余按此顺序从左到右显示，栏太窄时先从末尾隐藏	原生輸入欄（Tern 的）在模型、推理強度和傳送按鈕旁顯示的內容。資料夾、分支和拉取請求保留在最前，費用保留在它們之後；其餘按此順序從左到右顯示，欄太窄時先從末尾隱藏
+composer.predictionAlternatives	最多索要四个不同预测而不是一个，最可能的在前。幽灵文本显示与你的草稿匹配的第一个；插入一个后再次按 ⇥ 可选择其他预测。同一次请求会多返回几个输出 token	最多索要四個不同預測而不是一個，最可能的在前。幽靈文字顯示與你的草稿匹配的第一個；插入一個後再次按 ⇥ 可選擇其他預測。同一次請求會多返回幾個輸出 token
+composer.predictionTimeoutMs	等待预测的时间；超时仍未到达的预测不再显示。对预测经常超时的慢速提供商可调高	等待預測的時間；超時仍未到達的預測不再顯示。對預測經常超時的慢速提供商可調高
+composer.predictions	回合完成后，让当前模型预测你的下一条消息，并作为幽灵文本显示在空输入框中；按 ⇥ 或 → 插入但不发送。额外用量：每个完成回合都会对整个对话多发一次计费请求（计入 /stats）	回合完成後，讓當前模型預測你的下一條訊息，並作為幽靈文字顯示在空輸入框中；按 ⇥ 或 → 插入但不傳送。額外用量：每個完成回合都會對整個對話多發一次計費請求（計入 /stats）
+composer.providerIcon	在原生输入栏中，在模型名前显示提供商图标：优先使用 /model 中心设置（models.yml 中的 `providerIcons`），否则使用 Tern 为其提供的 logo。	在原生輸入欄中，在模型名前顯示提供商圖示：優先使用 /model 中心設定（models.yml 中的 `providerIcons`），否則使用 Tern 為其提供的 logo。
+composer.recallClearedDrafts	保留用 Ctrl+C 清除的草稿到本地 ↑/↓ 历史中直至退出；禁用只影响之后的清除	保留用 Ctrl+C 清除的草稿到本地 ↑/↓ 歷史中直至退出；禁用隻影響之後的清除
+composer.shape	输入编辑器和状态栏的视觉布局	輸入編輯器和狀態列的視覺佈局
+composer.tokenRate	显示实时生成 tok/s：显示在工作行会话标题旁，或原生输入栏思考强度之后（回合之间保留上次读数）。根据流式增量估算，并在每条消息完成时按提供商计费输出数修正。	顯示實時生成 tok/s：顯示在工作行會話標題旁，或原生輸入欄思考強度之後（回合之間保留上次讀數）。根據流式增量估算，並在每條訊息完成時按提供商計費輸出數修正。
+computer.agentCursor	在 agent 指向、点击和拖动处显示独立的动画光标（绝不移动你的指针；截图时隐藏）。应用于下一次桌面会话	在 agent 指向、點選和拖動處顯示獨立的動畫游標（絕不移動你的指標；截圖時隱藏）。應用於下一次桌面會話
+computer.display	活动窗口的显示器（active）、所有显示器（all）或原生显示器 id	活動視窗的顯示器（active）、所有顯示器（all）或原生顯示器 id
+computer.enabled	启用可脚本化的宿主桌面 eval 前奏（截图、输入、辅助功能）	啟用可指令碼化的宿主桌面 eval 前奏（截圖、輸入、輔助功能）
+computer.maxHeight	截图的最大高度（像素）	截圖的最大高度（畫素）
+computer.maxWidth	截图的最大宽度（像素）	截圖的最大寬度（畫素）
+computer.takeover	窗口输入接管（真实指针和键盘；按 Escape 可停止）还是后台运行	視窗輸入接管（真實指標和鍵盤；按 Escape 可停止）還是後臺執行
+context.applyToolChangesImmediately	启用、禁用或连接工具与 MCP 服务器立即对模型生效。每次变更都会重写缓存的提示前缀，因此下一次请求需支付完整输入费用（提示缓存失效）。关闭时在缓存温热期间暂存变更并告知模型改了什么；它们会在下一次刷新、压缩或 /refresh 时生效。提示缓存不过期的模型无论此设置都立即生效。	啟用、禁用或連線工具與 MCP 伺服器立即對模型生效。每次變更都會重寫快取的提示字首，因此下一次請求需支付完整輸入費用（提示快取失效）。關閉時在快取溫熱期間暫存變更並告知模型改了什麼；它們會在下一次重新整理、壓縮或 /refresh 時生效。提示快取不過期的模型無論此設定都立即生效。
+contextFiles.extra	与 AGENTS.md 一起加载的额外指令文件名。使用名称的 JSON 列表而非路径，例如 ["AGENTS.local.md"]；[] 禁用额外文件。启动新会话后加载。	與 AGENTS.md 一起載入的額外指令檔名。使用名稱的 JSON 列表而非路徑，例如 ["AGENTS.local.md"]；[] 禁用額外檔案。啟動新會話後載入。
+contextPromotion.enabled	上下文溢出时切换到模型的 contextPromotionTarget 而不是压缩。重试回退切换由「重试模型回退」控制	上下文溢位時切換到模型的 contextPromotionTarget 而不是壓縮。重試回退切換由「重試模型回退」控制
+debug.enabled	启用 debug 工具进行基于 DAP 的调试	啟用 debug 工具進行基於 DAP 的除錯
+defaultThinkingLevel	支持思考的模型的推理深度或模式	支援思考的模型的推理深度或模式
+dev.autoqa	自动工具问题报告（`report_issue`）。默认开启；第一次报告会征求同意，拒绝后禁用报告，直到显式重新启用	自動工具問題報告（`report_issue`）。預設開啟；第一次報告會徵求同意，拒絕後禁用報告，直到顯式重新啟用
+dev.autoqaPush.endpoint	接收 Auto QA JSON 报告的完整 URL（默认 https://qa.omp.sh/v1/grievances）	接收 Auto QA JSON 報告的完整 URL（預設 https://qa.omp.sh/v1/grievances）
+dev.perfSampling	agent 运行期间，每 5-20 秒随机对每个线程做一次 CPU 采样；守护进程将 CPU 热点和事件循环卡顿汇总到 agent 目录下的 perf/perf.db	agent 執行期間，每 5-20 秒隨機對每個執行緒做一次 CPU 取樣；守護程序將 CPU 熱點和事件迴圈卡頓彙總到 agent 目錄下的 perf/perf.db
+disassembler.backend	read 和 eval 的 dsm 命名空间中分析选择器使用的后端；裸可执行文件读取只显示元数据。Auto 在已安装 IDA Pro 时使用 IDA，否则使用 Ghidra（首次分析时下载）；仅在选择时使用 Binary Ninja	read 和 eval 的 dsm 名稱空間中分析選擇器使用的後端；裸可執行檔案讀取只顯示後設資料。Auto 在已安裝 IDA Pro 時使用 IDA，否則使用 Ghidra（首次分析時下載）；僅在選擇時使用 Binary Ninja
+disassembler.idleCloseSec	保存并关闭空闲超过这么多秒的未引用数据库（0 表示从不）；保留的 dsm 句柄保持打开。重新打开时 exec 命名空间会重置	儲存並關閉空閒超過這麼多秒的未引用資料庫（0 表示從不）；保留的 dsm 控制代碼保持開啟。重新開啟時 exec 名稱空間會重置
+disassembler.maxOpen	每个项目同时打开的最多数据库数（每个在 omp ps 中是一个反汇编单元，标注其后端和二进制）；打开另一个会淘汰未引用的空闲数据库。用完后关闭保留的 dsm 句柄	每個專案同時開啟的最多資料庫數（每個在 omp ps 中是一個反彙編單元，標註其後端和二進位制）；開啟另一個會淘汰未引用的空閒資料庫。用完後關閉保留的 dsm 控制代碼
+display.advisorCollapsedLines	折叠的顾问卡片在其标题下最多显示的备注行数（0 保留完整预览；用工具输出开关展开）	摺疊的顧問卡片在其標題下最多顯示的備註行數（0 保留完整預覽；用工具輸出開關展開）
+display.cacheMissMarker	在请求未命中提示缓存的助手回合后显示分隔线	在請求未命中提示快取的助手回合後顯示分隔線
+display.collapseCompacted	在实时对话中把压缩前的历史折叠到摘要分隔线之后；禁用则保持完整对话内联，并在每个压缩点显示分隔线	在實時對話中把壓縮前的歷史摺疊到摘要分隔線之後；禁用則保持完整對話內聯，並在每個壓縮點顯示分隔線
+display.pinnedAgents	编辑器上方固定的活动 agent 快速跳转列表（off 隐藏；collapsed 显示少量行并带展开器；full 全部列出）	編輯器上方固定的活動 agent 快速跳轉列表（off 隱藏；collapsed 顯示少量行並帶展開器；full 全部列出）
+display.shellVisualization	将 bash 命令显示为可交互的执行可视化而不是普通 shell 命令	將 bash 命令顯示為可互動的執行視覺化而不是普通 shell 命令
+display.shimmer	工作/加载消息的动画样式；在“减少动态效果”或“无动效”下关闭	工作/載入訊息的動畫樣式；在“減少動態效果”或“無動效”下關閉
+display.smoothStreaming	在分块到达时平滑显示助手文本和流式工具输入（Tern 自行逐字输出助手文本）	在分塊到達時平滑顯示助手文字和流式工具輸入（Tern 自行逐字輸出助手文字）
+display.stepSummaries	在每个工具调用步骤的用量行上方用通俗英语写说明；折叠进读取组的读取步骤没有独立行，也就没有说明。每条说明会向 tiny 角色模型发送小请求，除非开启 models.offline，否则可以是另一家提供商。请求携带该步骤的文本及其工具调用和结果，但不包含你的请求或模型的思考。	在每個工具呼叫步驟的用量行上方用通俗英語寫說明；摺疊進讀取組的讀取步驟沒有獨立行，也就沒有說明。每條說明會向 tiny 角色模型傳送小請求，除非開啟 models.offline，否則可以是另一家提供商。請求攜帶該步驟的文字及其工具呼叫和結果，但不包含你的請求或模型的思考。
+display.subagentLivePreview	在每个固定的子 agent 行下方显示其当前（或最近一次）工具调用	在每個固定的子 agent 行下方顯示其當前（或最近一次）工具呼叫
+display.toolActivity	模型发起的工具调用在对话中的显示方式（concise 为每次调用绘制一行状态；工具输出开关可打开完整卡片）	模型發起的工具呼叫在對話中的顯示方式（concise 為每次呼叫繪製一行狀態；工具輸出開關可開啟完整卡片）
+display.usage.enabled	在助手回复下方显示用量；「用量项目」决定显示哪些内容	在助手回覆下方顯示用量；「用量專案」決定顯示哪些內容
+display.usage.items	回合项目在结束回合的回答下方画一行；请求项目在每个请求下方画一行	回合專案在結束回合的回答下方畫一行；請求專案在每個請求下方畫一行
+doubleEscapeAction	在编辑器为空时连按两次 ⎋ 的行为：打开对话回溯选择器、打开会话树，或不做任何事	在編輯器為空時連按兩次 ⎋ 的行為：開啟對話回溯選擇器、開啟會話樹，或不做任何事
+edit.autoRepair.enabled	编辑破坏文件的 AST 解析时，让 smol 模型修复损坏区域（通过重新解析验证；失败则回退为警告）	編輯破壞檔案的 AST 解析時，讓 smol 模型修復損壞區域（透過重新解析驗證；失敗則回退為警告）
+edit.blackbox.enabled	编辑引入 AST 解析失败时附加完整的修改前后源码	編輯引入 AST 解析失敗時附加完整的修改前後原始碼
+edit.blockAutoGenerated	禁止编辑看起来是自动生成的文件（protoc、sqlc、swagger 等）	禁止編輯看起來是自動生成的檔案（protoc、sqlc、swagger 等）
+edit.enforceSeenLines	拒绝锚定在之前读取/搜索从未完整显示过的行上的编辑	拒絕錨定在之前讀取/搜尋從未完整顯示過的行上的編輯
+edit.fuzzyMatch	接受因空白差异而产生的高置信度模糊匹配	接受因空白差異而產生的高置信度模糊匹配
+edit.fuzzyThreshold	接受模糊匹配的相似度阈值（0-1）	接受模糊匹配的相似度閾值（0-1）
+edit.magic.model	执行 magic 模式修改的模型选择器或角色别名（@slow），留空表示 smol 角色	執行 magic 模式修改的模型選擇器或角色別名（@slow），留空表示 smol 角色
+edit.mode	选择 edit 工具变体（sloppy、replace、patch、hashline 或 apply_patch）；magic 接受由快速模型编写的描述性修改；none 移除 edit 工具并保留 bash 可用	選擇 edit 工具變體（sloppy、replace、patch、hashline 或 apply_patch）；magic 接受由快速模型編寫的描述性修改；none 移除 edit 工具並保留 bash 可用
+edit.recoverInlineEdits	把模型以纯文本输出的编辑载荷转换为 edit 工具调用来执行	把模型以純文字輸出的編輯載荷轉換為 edit 工具呼叫來執行
+edit.streamingAbort	补丁预览失败时中止流式 edit 工具调用	補丁預覽失敗時中止流式 edit 工具呼叫
+emojiAutocomplete	根据 `:name:` 短代码提示表情符号，并展开 `:D` 或 `:-)` 等文本表情	根據 `:name:` 短程式碼提示表情符號，並展開 `:D` 或 `:-)` 等文字表情
+error.notify	agent 因错误停止时通知	agent 因錯誤停止時通知
+eval.autoProvision	首次安装时自动创建托管的 JavaScript eval 包环境	首次安裝時自動建立託管的 JavaScript eval 包環境
+eval.js	允许 eval 工具把 JavaScript 单元分派到进程内运行时	允許 eval 工具把 JavaScript 單元分派到程序內執行時
+eval.py	允许 eval 工具把 Python 单元分派到 IPython 内核	允許 eval 工具把 Python 單元分派到 IPython 核心
+eval.tools.enabled	允许 eval 单元定义工具（Python 的 @tool、JS 的 tool(fn)），供 task、agent() 和 workpool() 子 agent 调用	允許 eval 單元定義工具（Python 的 @tool、JS 的 tool(fn)），供 task、agent() 和 workpool() 子 agent 呼叫
+eval.workpool.freshAgents	为每个 workpool 项目新建子 agent，而不是复用工作节点或批量处理排队项目	為每個 workpool 專案新建子 agent，而不是複用工作節點或批次處理排隊專案
+exa.enabled	启用 Exa 网页搜索提供商	啟用 Exa 網頁搜尋提供商
+exa.searchDelayMs	Exa 网页搜索请求之间的最小间隔（毫秒）；设为 0 禁用节流	Exa 網頁搜尋請求之間的最小間隔（毫秒）；設為 0 禁用節流
+exa.searchMode	使用 API 密钥时 Exa 的搜索方式	使用 API 金鑰時 Exa 的搜尋方式
+expandThinkingBlocks	回合结束后保持已完成的思考块展开，而不是折叠	回合結束後保持已完成的思考塊展開，而不是摺疊
+extendedContext	在支持时使用更大的上下文窗口；可能产生溢价。关闭则保持默认或标准价格的窗口	在支援時使用更大的上下文視窗；可能產生溢價。關閉則保持預設或標準價格的視窗
+extensionHandlers.modeControl	允许扩展通过 ctx.sessionModes.set() 进入和退出 plan、vibe、precise、goal 和 loop 模式；读取模式状态始终可用	允許擴充套件透過 ctx.sessionModes.set() 進入和退出 plan、vibe、precise、goal 和 loop 模式；讀取模式狀態始終可用
+extensionHandlers.toolCallTimeoutMs	扩展 tool_call 处理器的活动工作超时（正有限毫秒数）；无效值使用 30000ms，等待 OMP 拥有的对话框的时间不计入	擴充套件 tool_call 處理器的活動工作超時（正有限毫秒數）；無效值使用 30000ms，等待 OMP 擁有的對話方塊的時間不計入
+extensionRenderers.assistantText	允许扩展更改助手回复的绘制方式、就地重绘回复并接收对其链接的点击；会话、导出和模型上下文仍保留原始回复	允許擴充套件更改助手回覆的繪製方式、就地重繪回覆並接收對其連結的點選；會話、匯出和模型上下文仍保留原始回覆
+extensionRenderers.transcriptPresenters	允许扩展以完整、单行紧凑或隐藏方式绘制工具调用等对话块；会话、导出和模型上下文不变	允許擴充套件以完整、單行緊湊或隱藏方式繪製工具呼叫等對話塊；會話、匯出和模型上下文不變
+externalThinking	私有草稿区；不向用户显示。禁用受支持的 GPT、Claude 和 Gemini 推理	私有草稿區；不向使用者顯示。禁用受支援的 GPT、Claude 和 Gemini 推理
+features.unexpectedStopDetection	当助手在未显示消息的情况下停止时自动恢复。smart 还会用小模型对纯文本停止进行分类。	當助手在未顯示訊息的情況下停止時自動恢復。smart 還會用小模型對純文字停止進行分類。
+fetch.enabled	允许 read 工具抓取并处理 URL	允許 read 工具抓取並處理 URL
+find.enabled	启用 find 工具：按自然语言搜索文件和行范围，由 judge 模型角色评判。当第一个可用的 judge 是原生模型时自动启用	啟用 find 工具：按自然語言搜尋檔案和行範圍，由 judge 模型角色評判。當第一個可用的 judge 是原生模型時自動啟用
+find.timeoutMs	一次 find 工具调用的墙钟预算（毫秒，1000 到 600000）。对慢速或串行 judge 可调高；超时后 find 返回已确认的命中	一次 find 工具呼叫的牆鍾預算（毫秒，1000 到 600000）。對慢速或序列 judge 可調高；超時後 find 返回已確認的命中
+find.verifyModel	用于 find 段落校验的模型选择器（如 openrouter/liquid/d1-ultra），优先于 judge 角色；文件名和草图排名仍由 judge 角色负责。未设置：judge 角色也负责校验	用於 find 段落校驗的模型選擇器（如 openrouter/liquid/d1-ultra），優先於 judge 角色；檔名和草圖排名仍由 judge 角色負責。未設定：judge 角色也負責校驗
+followUpMode	回合完成后如何排空后续消息	回合完成後如何排空後續訊息
+generate_image.enabled	启用 generate_image 工具（文生图生成与编辑）。当 tools.commands 开启时作为工具命令挂载。	啟用 generate_image 工具（文生圖生成與編輯）。當 tools.commands 開啟時作為工具命令掛載。
+ghidra.installDir	Ghidra 12+ 安装目录（包含 Ghidra/application.properties）；留空时使用 $GHIDRA_INSTALL_DIR、Homebrew，否则使用 ~/.omp/ghidra 下的托管下载	Ghidra 12+ 安裝目錄（包含 Ghidra/application.properties）；留空時使用 $GHIDRA_INSTALL_DIR、Homebrew，否則使用 ~/.omp/ghidra 下的託管下載
+ghidra.python	能导入 pyghidra 的 Python 解释器；留空时使用由安装自带 wheel 构建的托管 venv	能匯入 pyghidra 的 Python 直譯器；留空時使用由安裝自帶 wheel 構建的託管 venv
+git.childRepoDiscovery	在仓库外时，扫描直接子目录并采用单个子检出，用于状态栏、git/PR 查询和提示上下文。	在倉庫外時，掃描直接子目錄並採用單個子檢出，用於狀態列、git/PR 查詢和提示上下文。
+git.enabled	在 TUI 中显示 git 分支、状态和 PR 信息，并监视仓库元数据。	在 TUI 中顯示 git 分支、狀態和 PR 資訊，並監視倉庫後設資料。
+github.cache.enabled	在 ~/.omp/cache/github-cache.db 中缓存 forge 概览和差异	在 ~/.omp/cache/github-cache.db 中快取 forge 概覽和差異
+github.cache.hardTtlSec	缓存 forge 行和保留差异快照的最长存活时间（秒；默认 7 天）	快取 forge 行和保留差異快照的最長存活時間（秒；預設 7 天）
+github.cache.softTtlSec	经过这么多秒后重新验证缓存的 forge 概览；差异在每次实时读取时检查修订	經過這麼多秒後重新驗證快取的 forge 概覽；差異在每次實時讀取時檢查修訂
+github.enabled	启用 github 工具（基于 op 的分派，支持仓库、issue、pull request、diff、search、checkout、push 和 Actions 监视工作流）	啟用 github 工具（基於 op 的分派，支援倉庫、issue、pull request、diff、search、checkout、push 和 Actions 監視工作流）
+gitlab.enabled	启用 gitlab 工具（基于 op 的分派，支持项目、文件、issue、merge request、discussion、search、checkout、push 和 CI 流水线工作流）	啟用 gitlab 工具（基於 op 的分派，支援專案、檔案、issue、merge request、discussion、search、checkout、push 和 CI 流水線工作流）
+glob.enabled	启用 glob 工具进行基于通配符的文件查找	啟用 glob 工具進行基於萬用字元的檔案查詢
+goal.continuationModes	允许活动目标在回合间自动继续的运行模式（"interactive"、"rpc"）	允許活動目標在回合間自動繼續的執行模式（"interactive"、"rpc"）
+goal.enabled	启用按会话的目标模式和隐藏的 goal 工具	啟用按會話的目標模式和隱藏的 goal 工具
+goal.statusInFooter	在状态栏的目标指示器旁显示 token 预算	在狀態列的目標指示器旁顯示 token 預算
+grep.contextAfter	每个 grep 匹配之后的上下文行数	每個 grep 匹配之後的上下文行數
+grep.contextBefore	每个 grep 匹配之前的上下文行数	每個 grep 匹配之前的上下文行數
+grep.enabled	启用 grep 工具进行正则内容搜索	啟用 grep 工具進行正則內容搜尋
+hideThinkingBlock	在助手响应中隐藏思考块	在助手響應中隱藏思考塊
+hindsight.apiToken	用于认证 Hindsight 服务器的 Bearer 令牌	用於認證 Hindsight 伺服器的 Bearer 令牌
+hindsight.apiUrl	Hindsight 服务器 URL（云端或自托管）	Hindsight 伺服器 URL（雲端或自託管）
+hindsight.autoRecall	在每个会话的第一回合回忆记忆	在每個會話的第一回合回憶記憶
+hindsight.autoRetain	每 N 个回合以及会话边界时保留对话记录	每 N 個回合以及會話邊界時保留對話記錄
+hindsight.bankId	记忆库标识符（默认：项目名称）	記憶庫識別符號（預設：專案名稱）
+hindsight.globalScope	允许 retain 和 learn 接受 scope: global，使记忆不带项目标签存储，从而每个项目都能回忆它。需要 global 或带项目标签的作用域	允許 retain 和 learn 接受 scope: global，使記憶不帶專案標籤儲存，從而每個專案都能回憶它。需要 global 或帶專案標籤的作用域
+hindsight.mentalModelAutoSeed	会话开始时，在记忆库上创建任何尚不存在的内置心理模型（project-conventions、project-decisions、user-preferences）。	會話開始時，在記憶庫上建立任何尚不存在的內建心理模型（project-conventions、project-decisions、user-preferences）。
+hindsight.mentalModelsEnabled	启动时将整理好的反思摘要（心理模型）读取到开发者指令中。只加载记忆库中已有的模型——不写入。与 hindsight.mentalModelAutoSeed 配合还可自动创建内置种子集。	啟動時將整理好的反思摘要（心理模型）讀取到開發者指令中。只載入記憶庫中已有的模型——不寫入。與 hindsight.mentalModelAutoSeed 配合還可自動建立內建種子集。
+hindsight.retainMode	full-session = 每个会话 upsert 一个文档，last-turn = 分块	full-session = 每個會話 upsert 一個文件，last-turn = 分塊
+hindsight.scoping	global = 一个共享记忆库；per-project = 每个 cwd 独立记忆库；per-project-tagged = 共享记忆库带项目标签，使全局与项目记忆在回忆时合并	global = 一個共享記憶庫；per-project = 每個 cwd 獨立記憶庫；per-project-tagged = 共享記憶庫帶專案標籤，使全域性與專案記憶在回憶時合併
+ida.installDir	包含 libidalib 的目录，导出为 IDADIR；留空时自动检测（$IDADIR、ida-config.json、标准安装路径）	包含 libidalib 的目錄，匯出為 IDADIR；留空時自動檢測（$IDADIR、ida-config.json、標準安裝路徑）
+ida.python	能导入 ida_domain 和 idapro 的 Python 解释器；留空时自动检测	能匯入 ida_domain 和 idapro 的 Python 直譯器；留空時自動檢測
+images.blockImages	阻止向 LLM 提供商发送图片	阻止向 LLM 提供商傳送圖片
+images.describeForTextModels	当图片附加到不支持视觉的模型时，将其保存到 local:// 并注入视觉模型生成的描述，而不是丢弃	當圖片附加到不支援視覺的模型時，將其儲存到 local:// 並注入視覺模型生成的描述，而不是丟棄
+images.evictionStep	当对话持有的图片（或图片字节）超过提供商接受量时，按此百分比（占上限）逐批丢弃最旧的图片。步长越大一次丢弃越多，但重写缓存提示的次数更少；0 只丢弃超出部分，导致每次新增超限图片都破坏提示缓存。	當對話持有的圖片（或圖片位元組）超過提供商接受量時，按此百分比（占上限）逐批丟棄最舊的圖片。步長越大一次丟棄越多，但重寫快取提示的次數更少；0 只丟棄超出部分，導致每次新增超限圖片都破壞提示快取。
+images.noAutoResize	停止为兼容模型把大图缩放到最大 1568px：附加图片和 @file 图片保持原始尺寸，提供商可能拒绝。来自扩展 before_agent_start 载荷和自定义消息的图片无论此设置都保持上限。扩展上下文钩子添加的图片不缩放，除非是模型无法解码的 WebP，此时开启会按原始尺寸重新编码。	停止為相容模型把大圖縮放到最大 1568px：附加圖片和 @file 圖片保持原始尺寸，提供商可能拒絕。來自擴充套件 before_agent_start 載荷和自定義訊息的圖片無論此設定都保持上限。擴充套件上下文鉤子新增的圖片不縮放，除非是模型無法解碼的 WebP，此時開啟會按原始尺寸重新編碼。
+images.questionRouting	哪个模型回答 read 的 ?q= 图片问题。auto 依次尝试 vision 角色、default 角色和当前模型，然后尝试任何可用的视觉模型（可能来自其他提供商）。active 只使用当前模型，若其不能读图则失败。	哪個模型回答 read 的 ?q= 圖片問題。auto 依次嘗試 vision 角色、default 角色和當前模型，然後嘗試任何可用的視覺模型（可能來自其他提供商）。active 只使用當前模型，若其不能讀圖則失敗。
+images.questionTimeoutMs	read 的 ?q= 图片问题背后视觉模型调用的单次请求超时（毫秒）。卡住的提供商会快速返回超时错误，而不是阻塞到手动中止。设为 0 禁用超时。	read 的 ?q= 圖片問題背後視覺模型呼叫的單次請求超時（毫秒）。卡住的提供商會快速返回超時錯誤，而不是阻塞到手動中止。設為 0 禁用超時。
+images.urls.backends	为提供商访问发布图片时依次尝试的目标	為提供商訪問釋出圖片時依次嘗試的目標
+images.urls.bindHost	blob 服务器绑定的主机；隧道使用回环地址，直接服务使用 0.0.0.0	blob 伺服器繫結的主機；隧道使用迴環地址，直接服務使用 0.0.0.0
+images.urls.command	command 后端的 argv 模板；{file} 为图片路径，{mime}/{ext} 可选。使用 stdout 打印的最后一个 URL（例如 pasta -b -f {file}）	command 後端的 argv 模板；{file} 為圖片路徑，{mime}/{ext} 可選。使用 stdout 列印的最後一個 URL（例如 pasta -b -f {file}）
+images.urls.enabled	通过配置的后端链发布 outgoing 图片，并向能抓取 URL 的提供商发送短链接而不是内联 base64。当所有后端或提供商抓取失败时自动回退到内联	透過配置的後端鏈釋出 outgoing 圖片，並向能抓取 URL 的提供商傳送短連結而不是內聯 base64。當所有後端或提供商抓取失敗時自動回退到內聯
+images.urls.publicBaseUrl	在 blob 服务器前端的公网可达基础 URL（ssh 必需，direct 可选）	在 blob 伺服器前端的公網可達基礎 URL（ssh 必需，direct 可選）
+images.urls.sshRemotePort	ssh 反向转发的远程监听端口，由你的 Web 服务器代理到它	ssh 反向轉發的遠端監聽埠，由你的 Web 伺服器代理到它
+images.urls.sshTarget	ssh 反向转发的 user@host 目标	ssh 反向轉發的 user@host 目標
+images.urls.ttlHours	本地托管图片 URL 的服务窗口，从上次对话发送它们时开始计时；恢复对话会在同一链接上重新计时。0 表示 broker 运行期间链接一直有效	本地託管圖片 URL 的服務視窗，從上次對話傳送它們時開始計時；恢復對話會在同一連結上重新計時。0 表示 broker 執行期間連結一直有效
+includeModelInPrompt	在系统提示中显示当前模型标识符，让 agent 知道自己是哪个模型	在系統提示中顯示當前模型識別符號，讓 agent 知道自己是哪個模型
+includeWorkspaceTree	在系统提示中渲染工作区目录树。警告：文件修改时这会破坏跨会话的提示缓存。	在系統提示中渲染工作區目錄樹。警告：檔案修改時這會破壞跨會話的提示快取。
+inlineToolDescriptors	在系统提示中渲染完整工具描述符，并从提供商工具 schema 中移除顶层/嵌套描述，使描述符文本只发送一次。auto 时为 Gemini 模型启用，其他情况禁用	在系統提示中渲染完整工具描述符，並從提供商工具 schema 中移除頂層/巢狀描述，使描述符文字只傳送一次。auto 時為 Gemini 模型啟用，其他情況禁用
+input.bareExitOnEmptySession	在第一条消息之前提交恰好 `exit`、`quit` 或 `q`（任意大小写）时退出，而不是提示模型	在第一條訊息之前提交恰好 `exit`、`quit` 或 `q`（任意大小寫）時退出，而不是提示模型
+input.bareSlashCommands	提交恰好不带前导 `/` 的命令名（例如 `model`、`compact`）会运行该斜杠命令；会话有消息后，按两次 Enter 确认	提交恰好不帶前導 `/` 的命令名（例如 `model`、`compact`）會執行該斜槓命令；會話有訊息後，按兩次 Enter 確認
+input.confirmClear	在清空非空提示前按 Ctrl+C 的行为：nothing（立即清空）、要求片刻内再按一次、或询问确认	在清空非空提示前按 Ctrl+C 的行為：nothing（立即清空）、要求片刻內再按一次、或詢問確認
+input.confirmExit	在空编辑器按 Ctrl+D 退出前的行为：nothing（立即退出）、要求片刻内再按一次、或询问确认	在空編輯器按 Ctrl+D 退出前的行為：nothing（立即退出）、要求片刻內再按一次、或詢問確認
+input.confirmInterrupt	运行中的主 agent 回合按 ⎋ 时先询问再停止；停止按钮仍然立即停止	執行中的主 agent 回合按 ⎋ 時先詢問再停止；停止按鈕仍然立即停止
+input.continueShortcuts	提交其中任意一个会恢复 agent 而不发送消息，并打断运行中的回合；未选中的按普通消息发送	提交其中任意一個會恢復 agent 而不傳送訊息，並打斷執行中的回合；未選中的按普通訊息傳送
+interruptMode	引导消息何时打断工具执行	引導訊息何時打斷工具執行
+isolation.backend	用于子 agent 隔离和工作树克隆的后端	用於子 agent 隔離和工作樹克隆的後端
+launch.enabled	启用命名 bash 服务和 proc:// 监管，用于共享的长期项目进程	啟用命名 bash 服務和 proc:// 監管，用於共享的長期專案程序
+live.apiKey	仅发送到 live 端点的 Bearer 密钥：字面值、环境变量名或 !command	僅傳送到 live 端點的 Bearer 金鑰：字面值、環境變數名或 !command
+live.autoGain	实时通话期间自动调整本机麦克风音量	實時通話期間自動調整本機麥克風音量
+live.echoCancellation	从本机麦克风中移除通话自身的声音，使外放扬声器无需耳机	從本機麥克風中移除通話自身的聲音，使外放揚聲器無需耳機
+live.endpoint	用于实时语音的 OpenAI Realtime WebRTC 兼容服务器基础 URL（如 http://127.0.0.1:8080/v1），代替 Codex；留空使用 Codex	用於實時語音的 OpenAI Realtime WebRTC 相容伺服器基礎 URL（如 http://127.0.0.1:8080/v1），代替 Codex；留空使用 Codex
+live.inputDevice	本机实时语音会话的麦克风，按设备 id；留空使用系统默认	本機實時語音會話的麥克風，按裝置 id；留空使用系統預設
+live.noiseSuppression	实时通话期间抑制本机麦克风中的恒定背景噪声	實時通話期間抑制本機麥克風中的恆定背景噪聲
+live.outputDevice	本机实时语音会话的扬声器，按设备 id；留空使用系统默认	本機實時語音會話的揚聲器，按裝置 id；留空使用系統預設
+live.sleepPrevention	整个已连接的实时通话期间（包括聆听和回合间）保持机器唤醒；手动锁定仍有效	整個已連線的實時通話期間（包括聆聽和回合間）保持機器喚醒；手動鎖定仍有效
+live.voice	实时语音会话的声音，按 id 或名称；留空使用 ChatGPT 账号中选择的声音。自定义 live 端点可能接受其他名称（在配置中设置）	實時語音會話的聲音，按 id 或名稱；留空使用 ChatGPT 賬號中選擇的聲音。自定義 live 端點可能接受其他名稱（在配置中設定）
+loop.conditionTimeoutMs	等待 `/loop --while` / `--until` 条件命令的最长时间，超时视为条件失效并停止循环。设为 0 无限等待	等待 `/loop --while` / `--until` 條件命令的最長時間，超時視為條件失效並停止迴圈。設為 0 無限等待
+loop.mode	/loop 各次迭代之间在重新提交提示前发生什么	/loop 各次迭代之間在重新提交提示前發生什麼
+lsp.diagnosticsDeduplicate	抑制已针对文件显示过的编辑后 LSP 诊断；只显示新的或变化的诊断	抑制已針對檔案顯示過的編輯後 LSP 診斷；只顯示新的或變化的診斷
+lsp.diagnosticsOnEdit	编辑代码文件后返回 LSP 诊断	編輯程式碼檔案後返回 LSP 診斷
+lsp.diagnosticsOnWrite	写入代码文件后返回 LSP 诊断	寫入程式碼檔案後返回 LSP 診斷
+lsp.enabled	语言服务器集成：lsp 工具、写入/编辑时诊断以及写入时格式化（--no-lsp 可对本次运行禁用）	語言伺服器整合：lsp 工具、寫入/編輯時診斷以及寫入時格式化（--no-lsp 可對本次執行禁用）
+lsp.formatOnWrite	写入后自动使用 LSP 格式化代码文件	寫入後自動使用 LSP 格式化程式碼檔案
+lsp.lazy	首次使用时（lsp 工具或编辑匹配的文件类型）启动语言服务器，而不是在会话启动时	首次使用時（lsp 工具或編輯匹配的檔案型別）啟動語言伺服器，而不是在會話啟動時
+lsp.localBinaries	优先使用项目目录（node_modules/.bin、.venv/bin、venv/bin、vendor/bundle/bin、bin 等）中的语言服务器二进制，而不是 PATH。关闭：仅从 PATH 解析服务器。项目设置无法设置此项	優先使用專案目錄（node_modules/.bin、.venv/bin、venv/bin、vendor/bundle/bin、bin 等）中的語言伺服器二進位制，而不是 PATH。關閉：僅從 PATH 解析伺服器。專案設定無法設定此項
+lsp.projectConfig	从项目加载语言服务器定义（工作目录下的 lsp.json/.lsp.*，.omp/、.claude/ 等下的 lsp.*，项目级插件）。关闭：仅应用用户级配置。项目设置无法设置此项	從專案載入語言伺服器定義（工作目錄下的 lsp.json/.lsp.*，.omp/、.claude/ 等下的 lsp.*，專案級外掛）。關閉：僅應用使用者級配置。專案設定無法設定此項
+lsp.requestTimeout	当 agent 未设置超时时，等待语言服务器诊断、悬停及其他回答的秒数；迟到的编辑后诊断至少等待这么长时间。对冷启动较慢的服务器可调高。lsp 工具的 timeout 参数每次调用仍可调高或调低	當 agent 未設定超時時，等待語言伺服器診斷、懸停及其他回答的秒數；遲到的編輯後診斷至少等待這麼長時間。對冷啟動較慢的伺服器可調高。lsp 工具的 timeout 引數每次呼叫仍可調高或調低
+lsp.shared	通过按项目的守护进程 broker 启动语言服务器。每个连接获得自己的服务器。当项目中另一个 omp 实例运行时，已释放的服务器保持温热，下一次连接复用它而不是冷启动（不可用时回退到私有服务器）	透過按專案的守護程序 broker 啟動語言伺服器。每個連線獲得自己的伺服器。當專案中另一個 omp 例項執行時，已釋放的伺服器保持溫熱，下一次連線複用它而不是冷啟動（不可用時回退到私有伺服器）
+lsp.workspaceDiagnostics	允许文件为 "*" 的 lsp 诊断运行项目的检查器（cargo check、npx tsc --noEmit、go build、pyright），它们会执行项目控制的代码和配置。项目设置无法设置此项	允許檔案為 "*" 的 lsp 診斷執行專案的檢查器（cargo check、npx tsc --noEmit、go build、pyright），它們會執行專案控制的程式碼和配置。專案設定無法設定此項
+magicKeywords.chillax	允许独立的 chillax 把思考降到模型的最低强度（支持逐消息强度的模型，即使回合中段也可）并附加其隐藏提示	允許獨立的 chillax 把思考降到模型的最低強度（支援逐訊息強度的模型，即使回合中段也可）並附加其隱藏提示
+magicKeywords.enabled	为独立的 ultrathink、chillax、orchestrate、workflowz、jevify 关键词启用隐藏提示	為獨立的 ultrathink、chillax、orchestrate、workflowz、jevify 關鍵詞啟用隱藏提示
+magicKeywords.jevify	允许独立的 jevify 附加其隐藏的批量评判分类提示	允許獨立的 jevify 附加其隱藏的批次評判分類提示
+magicKeywords.orchestrate	允许独立的 orchestrate 附加其隐藏的多 agent 编排提示	允許獨立的 orchestrate 附加其隱藏的多 agent 編排提示
+magicKeywords.ultrathink	允许独立的 ultrathink 请求最大自动思考并附加其隐藏提示	允許獨立的 ultrathink 請求最大自動思考並附加其隱藏提示
+magicKeywords.workflow	允许独立的 workflowz 附加其隐藏的 eval 工作流提示	允許獨立的 workflowz 附加其隱藏的 eval 工作流提示
+marketplace.autoUpdate	启动时检查插件更新	啟動時檢查外掛更新
+mcp.builtinTransforms	跳过 omp 自身工具已替代的已知 MCP 服务器（例如 eval 运行 JavaScript 时的 Codex node_repl）	跳過 omp 自身工具已替代的已知 MCP 伺服器（例如 eval 執行 JavaScript 時的 Codex node_repl）
+mcp.enableProjectConfig	从项目根加载 .mcp.json/mcp.json	從專案根載入 .mcp.json/mcp.json
+mcp.evalNamespaces	将每个 MCP 服务器暴露为 eval 全局对象（github.create_issue(...)），而不是顶层工具或工具命令	將每個 MCP 伺服器暴露為 eval 全域性物件（github.create_issue(...)），而不是頂層工具或工具命令
+mcp.idleStopMinutes	共享 MCP 服务器闲置这么多分钟后停止；下一次请求时重启	共享 MCP 伺服器閒置這麼多分鐘後停止；下一次請求時重啟
+mcp.notificationDebounceMs	MCP 资源更新注入对话前的防抖窗口（毫秒）	MCP 資源更新注入對話前的防抖視窗（毫秒）
+mcp.notifications	将 MCP 资源更新注入 agent 对话	將 MCP 資源更新注入 agent 對話
+mcp.renderMarkdownResults	将非 JSON 的 MCP 文本结果作为 Markdown 渲染到对话中	將非 JSON 的 MCP 文字結果作為 Markdown 渲染到對話中
+mcp.shared	通过守护进程运行 MCP 服务器，使每个 omp 实例为每个服务器共享一个进程和缓存的工具目录。持有会话的服务器保持每实例一个进程（不可用时回退到私有服务器）	透過守護程序執行 MCP 伺服器，使每個 omp 例項為每個伺服器共享一個程序和快取的工具目錄。持有會話的伺服器保持每例項一個程序（不可用時回退到私有伺服器）
+mcp.startupTimeoutMs	等待初始 MCP 工具发现的最长毫秒数；0 等待连接稳定	等待初始 MCP 工具發現的最長毫秒數；0 等待連線穩定
+memory.backend	off、本地摘要流水线、Mnemopi SQLite、Hindsight 远程记忆或 Sharpshooter	off、本地摘要流水線、Mnemopi SQLite、Hindsight 遠端記憶或 Sharpshooter
+minP	最小概率阈值（0-1，-1 表示提供商默认）	最小機率閾值（0-1，-1 表示提供商預設）
+mnemopi.autoRecall	在每个会话的第一回合回忆本地记忆	在每個會話的第一回合回憶本地記憶
+mnemopi.autoRetain	将已完成的对话回合保留到本地 Mnemopi 记忆	將已完成的對話回合保留到本地 Mnemopi 記憶
+mnemopi.bank	可选的共享记忆库基础名称。按项目模式会据此派生项目本地库。	可選的共享記憶庫基礎名稱。按專案模式會據此派生專案本地庫。
+mnemopi.dbPath	可选的 SQLite 数据库路径；前导 ~ 表示主目录。默认使用 agent memories 目录。	可選的 SQLite 資料庫路徑；前導 ~ 表示主目錄。預設使用 agent memories 目錄。
+mnemopi.embeddingApiKey	传给 Mnemopi 的可选嵌入 API 密钥	傳給 Mnemopi 的可選嵌入 API 金鑰
+mnemopi.embeddingApiUrl	传给 Mnemopi 的可选 OpenAI 兼容嵌入端点	傳給 Mnemopi 的可選 OpenAI 相容嵌入端點
+mnemopi.embeddingInputType	随嵌入 API 请求发送 input_type（回忆用 query，存储的记忆用 passage）；NVIDIA NIM 非对称嵌入器需要此项	隨嵌入 API 請求傳送 input_type（回憶用 query，儲存的記憶用 passage）；NVIDIA NIM 非對稱嵌入器需要此項
+mnemopi.embeddingModel	高级：显式嵌入模型 id，覆盖变体。留空使用 mnemopi.embeddingVariant。	高階：顯式嵌入模型 id，覆蓋變體。留空使用 mnemopi.embeddingVariant。
+mnemopi.embeddingQueryPrefix	嵌入前加到回忆查询前的前缀，用于指令微调嵌入器（Qwen3-Embedding、E5）；存储的记忆嵌入不变	嵌入前加到回憶查詢前的字首，用於指令微調嵌入器（Qwen3-Embedding、E5）；儲存的記憶嵌入不變
+mnemopi.embeddingVariant	本地嵌入模型系列。en = 更强的英文模型；multilingual = 跨语言模型。更改后会在下次启动时重建现有记忆嵌入。	本地嵌入模型系列。en = 更強的英文模型；multilingual = 跨語言模型。更改後會在下次啟動時重建現有記憶嵌入。
+mnemopi.enhancedRecall	为重复及相似查询（选项相同）缓存回忆结果；任何记忆写入都会清空缓存	為重複及相似查詢（選項相同）快取回憶結果；任何記憶寫入都會清空快取
+mnemopi.llmApiKey	Mnemopi 远程模式的可选 LLM API 密钥	Mnemopi 遠端模式的可選 LLM API 金鑰
+mnemopi.llmBaseUrl	Mnemopi 远程模式的可选 OpenAI 兼容 LLM 端点	Mnemopi 遠端模式的可選 OpenAI 相容 LLM 端點
+mnemopi.llmMode	不使用 LLM、使用在线模型（/models 中的 MEMORY 角色，否则 TINY，否则 @smol），或远程 OpenAI 兼容端点	不使用 LLM、使用線上模型（/models 中的 MEMORY 角色，否則 TINY，否則 @smol），或遠端 OpenAI 相容端點
+mnemopi.llmModel	Mnemopi 远程模式的可选 LLM 模型名称	Mnemopi 遠端模式的可選 LLM 模型名稱
+mnemopi.noEmbeddings	强制确定性的纯 FTS 回忆，而不是向量嵌入	強制確定性的純 FTS 回憶，而不是向量嵌入
+mnemopi.polyphonicRecall	用图、事实、向量和时间视角融合回忆，使关联记忆即使没有关键词匹配也能浮现	用圖、事實、向量和時間視角融合回憶，使關聯記憶即使沒有關鍵詞匹配也能浮現
+mnemopi.proactiveLinking	存储新记忆时将其摄取到情节图中，并链接到相关实体和记忆	儲存新記憶時將其攝取到情節圖中，並連結到相關實體和記憶
+mnemopi.recallRelevance	注入前询问 judge 模型角色，每条自动回忆的记忆是否与任务相关	注入前詢問 judge 模型角色，每條自動回憶的記憶是否與任務相關
+mnemopi.scoping	global = 一个共享记忆库；per-project = 每个 cwd 独立记忆库；per-project-tagged = 项目本地写入并全局可见回忆	global = 一個共享記憶庫；per-project = 每個 cwd 獨立記憶庫；per-project-tagged = 專案本地寫入並全域性可見回憶
+model.loopGuard.checkAssistantContent	除思考日志外，也对助手正文消息应用循环防护	除思考日誌外，也對助手正文訊息應用迴圈防護
+model.loopGuard.enabled	对模型推理和正文启用自动流式循环检测	對模型推理和正文啟用自動流式迴圈檢測
+model.loopGuard.toolCallReminder	当 Gemini 推理流输出许多连续规划标题却没有调用工具时，截断推理并继续，提醒发出工具调用（需要循环防护）	當 Gemini 推理流輸出許多連續規劃標題卻沒有呼叫工具時，截斷推理並繼續，提醒發出工具呼叫（需要迴圈防護）
+model.toolCallLoopGuard.enabled	检测跨回合重复的工具调用模式并注入纠正性引导	檢測跨回合重複的工具呼叫模式並注入糾正性引導
+model.toolCallLoopGuard.exemptTools	允许连续重复而不触发跨回合循环防护的工具名，包括通过 bash 作为命令运行的工具（例如 mcp__peers_wait）	允許連續重複而不觸發跨回合迴圈防護的工具名，包括透過 bash 作為命令執行的工具（例如 mcp__peers_wait）
+model.toolCallLoopGuard.threshold	注入纠正性引导前需要的连续重复工具调用模式次数	注入糾正性引導前需要的連續重複工具呼叫模式次數
+modelRoleStorage	模型选择器角色分配的保存位置	模型選擇器角色分配的儲存位置
+omitThinking	指示上游提供商在响应中完全省略思考摘要（如支持）	指示上游提供商在響應中完全省略思考摘要（如支援）
+ovnfs.path	ovnfs 可执行文件；未设置时在 PATH 中查找 `ovnfs`。找到后，ovnfs 检出（文件夹的写时复制视图，任何大小约一秒就绪）会服务每一份独立副本：系统提示会告诉 agent 打开检出而不是 git 工作树或副本；当 `isolation.backend` 为 auto 时，隔离的子 agent（在允许时）在检出中运行而不是原生克隆，`/wt` 会把会话移入检出而不是链接工作树	ovnfs 可執行檔案；未設定時在 PATH 中查詢 `ovnfs`。找到後，ovnfs 檢出（資料夾的寫時複製檢視，任何大小約一秒就緒）會服務每一份獨立副本：系統提示會告訴 agent 開啟檢出而不是 git 工作樹或副本；當 `isolation.backend` 為 auto 時，隔離的子 agent（在允許時）在檢出中執行而不是原生克隆，`/wt` 會把會話移入檢出而不是連結工作樹
+paste.largeMenuThreshold	粘贴达到这么多行时，提供菜单将其包装为代码块、XML 标签或保存为文件。0 禁用菜单（大段粘贴仍会折叠为胶囊）。	貼上達到這麼多行時，提供選單將其包裝為程式碼塊、XML 標籤或儲存為檔案。0 禁用選單（大段貼上仍會摺疊為膠囊）。
+personality	渲染到系统提示人格块中的沟通风格	渲染到系統提示人格塊中的溝通風格
+plan.autosave	计划模式完成时自动将批准的计划保存到磁盘	計劃模式完成時自動將批准的計劃儲存到磁碟
+plan.autosaveDir	自动保存计划的目录。支持 ~、绝对路径和相对 cwd 的路径。留空使用 <project>/.omp/plans/。	自動儲存計劃的目錄。支援 ~、絕對路徑和相對 cwd 的路徑。留空使用 <project>/.omp/plans/。
+plan.defaultOnStartup	在每个新会话开始时自动进入计划模式	在每個新會話開始時自動進入計劃模式
+plan.enabled	启用计划模式，在执行前进行只读探索和规划	啟用計劃模式，在執行前進行只讀探索和規劃
+power.sleepPrevention	在 agent 运行回合时阻止系统睡眠；空闲会话（包括等待后台作业的）不保持阻止。每个级别是累积的——会加上所有较低级别的标志。	在 agent 執行回合時阻止系統睡眠；空閒會話（包括等待後臺作業的）不保持阻止。每個級別是累積的——會加上所有較低階別的標誌。
+presencePenalty	对引入已存在 token 的惩罚（-1 表示提供商默认）	對引入已存在 token 的懲罰（-1 表示提供商預設）
+prewalk.auto	询问通过 'judge' 角色解析的原生评审模型，每个新的顶层用户任务是否前置了困难推理。需要原生评审模型；没有则不做分类。独立于“启用 Prewalk”。	詢問透過 'judge' 角色解析的原生評審模型，每個新的頂層使用者任務是否前置了困難推理。需要原生評審模型；沒有則不做分類。獨立於“啟用 Prewalk”。
+prewalk.autoTarget	自动 prewalk 在首次编辑/写入时交接给的模型或角色（默认 '@smol'）。'@initial'（仅 Escalate）交还给任务启动时的模型和思考强度。	自動 prewalk 在首次編輯/寫入時交接給的模型或角色（預設 '@smol'）。'@initial'（僅 Escalate）交還給任務啟動時的模型和思考強度。
+prewalk.enabled	先用当前模型，在计划提示的待办列表出现后首次编辑/写入时切换到快速/廉价模型（默认 'smol' 角色）——强模型负责规划、提交待办并开始实现，然后再交接。每次会话可用 --prewalk / --no-prewalk 覆盖。	先用當前模型，在計劃提示的待辦列表出現後首次編輯/寫入時切換到快速/廉價模型（預設 'smol' 角色）——強模型負責規劃、提交待辦並開始實現，然後再交接。每次會話可用 --prewalk / --no-prewalk 覆蓋。
+prewalk.escalateTimeoutMs	自动 Prewalk 的 Escalate 模式在设置前等待评审模型的毫秒数（默认 1000）；更慢的回答会让任务留在当前模型。对经常超过一秒才回答的评审模型可调高。	自動 Prewalk 的 Escalate 模式在設定前等待評審模型的毫秒數（預設 1000）；更慢的回答會讓任務留在當前模型。對經常超過一秒才回答的評審模型可調高。
+prewalk.from	用于规划的模型或角色（默认 '@default'）：/prewalk restart 会回到它，自动 Prewalk 的 Escalate 模式也会在规划前把前置任务移到它。	用於規劃的模型或角色（預設 '@default'）：/prewalk restart 會回到它，自動 Prewalk 的 Escalate 模式也會在規劃前把前置任務移到它。
+prewalk.into	prewalk 在首次编辑/写入时交接给的模型或角色（默认 '@smol'）：/prewalk、/prewalk restart、启用 Prewalk 和 --prewalk 都使用它。自动 prewalk 使用自己的目标。	prewalk 在首次編輯/寫入時交接給的模型或角色（預設 '@smol'）：/prewalk、/prewalk restart、啟用 Prewalk 和 --prewalk 都使用它。自動 prewalk 使用自己的目標。
+proseOnlyThinking	从思考摘要中省略代码块并用省略号替代	從思考摘要中省略程式碼塊並用省略號替代
+providers.anthropic.cacheKeepalive	在你活跃时保持 Claude 订阅会话的 1 小时提示缓存温热，每 30 秒续期一次（Anthropic `cache-keepalive-2026-09-03` beta，需账号支持）。续期期间，缓存会在最后一次续期后约 5 分钟过期，而不是最后一次请求后 1 小时。	在你活躍時保持 Claude 訂閱會話的 1 小時提示快取溫熱，每 30 秒續期一次（Anthropic `cache-keepalive-2026-09-03` beta，需賬號支援）。續期期間，快取會在最後一次續期後約 5 分鐘過期，而不是最後一次請求後 1 小時。
+providers.anthropic.dumpRefusals	当 Claude 拒绝请求时，把请求和拒绝前流式输出的回复保存到 ~/.omp/logs/http-400-requests/（保留 7 天，总计 64 MB）；错误信息会指出文件名	當 Claude 拒絕請求時，把請求和拒絕前流式輸出的回覆儲存到 ~/.omp/logs/http-400-requests/（保留 7 天，總計 64 MB）；錯誤資訊會指出檔名
+providers.anthropic.serverSideFallback	当 Claude Fable 5 / Mythos 5 请求被 Anthropic 安全分类器拦截时，在服务端改用 Claude Opus 5 重试（Anthropic `server-side-fallback-2026-06-01` beta）。需主动开启——保持关闭会为每个请求保留回退前的行为。	當 Claude Fable 5 / Mythos 5 請求被 Anthropic 安全分類器攔截時，在服務端改用 Claude Opus 5 重試（Anthropic `server-side-fallback-2026-06-01` beta）。需主動開啟——保持關閉會為每個請求保留回退前的行為。
+providers.autoThinkingMaxEffort	`auto` 分类器可解析到的最高强度。`xhigh` 让分类器停在最高下一级，只有显式 `ultrathink` 才能达到 `max`；`max` 允许分类器判为卓越的回合在支持顶级强度的模型上按顶级计费。	`auto` 分類器可解析到的最高強度。`xhigh` 讓分類器停在最高下一級，只有顯式 `ultrathink` 才能達到 `max`；`max` 允許分類器判為卓越的回合在支援頂級強度的模型上按頂級計費。
+providers.cacheRetention	转发给支持它的提供商（Anthropic、Bedrock、OpenRouter、OpenAI）的提示缓存保留设置	轉發給支援它的提供商（Anthropic、Bedrock、OpenRouter、OpenAI）的提示快取保留設定
+providers.cacheWarming	在最后一次请求的提示缓存条目即将过期前刷新它（Anthropic 使用 max_tokens 0 预热，否则重放一个 token）	在最後一次請求的提示快取條目即將過期前重新整理它（Anthropic 使用 max_tokens 0 預熱，否則重放一個 token）
+providers.cacheWarmingCompactPercent	长工具调用可用压缩桥接前提示必须达到的上下文窗口占比；取此项与 token 上限的较小值	長工具呼叫可用壓縮橋接前提示必須達到的上下文視窗占比；取此項與 token 上限的較小值
+providers.cacheWarmingCompactTokens	从此 token 数起长工具调用可用压缩桥接；取此项与窗口百分比的较小值	從此 token 數起長工具呼叫可用壓縮橋接；取此項與視窗百分比的較小值
+providers.cacheWarmingStrategy	当刷新不再划算时如何桥接长工具调用：在缓存过期前压缩历史，或任其过期	當重新整理不再划算時如何橋接長工具呼叫：在快取過期前壓縮歷史，或任其過期
+providers.fetch	fetch/read URL 工具的读取后端优先级	fetch/read URL 工具的讀取後端優先順序
+providers.fireworksTier	Fireworks 请求的服务路径。priority 会发送 `service_tier: "priority"`，在高峰流量时以更高价格获得更高可靠性；standard 省略它。Fast（`-fast`）模型忽略此项——Fast 是自己的服务路径。	Fireworks 請求的服務路徑。priority 會傳送 `service_tier: "priority"`，在高峰流量時以更高價格獲得更高可靠性；standard 省略它。Fast（`-fast`）模型忽略此項——Fast 是自己的服務路徑。
+providers.geminiStreamToolArguments	在 Gemini 3+ 生成工具调用参数时流式传输（Vertex AI、Google AI Ultra）。长调用会显示进度而不是静默流，但更常因格式错误而失败	在 Gemini 3+ 生成工具呼叫引數時流式傳輸（Vertex AI、Google AI Ultra）。長呼叫會顯示進度而不是靜默流，但更常因格式錯誤而失敗
+providers.kimiApiFormat	Kimi Code 提供商的 API 格式（auto 跟随实时模型元数据）	Kimi Code 提供商的 API 格式（auto 跟隨實時模型後設資料）
+providers.maxInFlightRequests	每个提供商 id（例如 "openai" 或 "anthropic"）的最大并发 LLM 请求数，使用此配置根目录的本地 OMP 进程共享。未列出的提供商使用其认证规则的上限（若有），否则不限制；某项可以降低该上限但绝不能提高。	每個提供商 id（例如 "openai" 或 "anthropic"）的最大併發 LLM 請求數，使用此配置根目錄的本地 OMP 程序共享。未列出的提供商使用其認證規則的上限（若有），否則不限制；某項可以降低該上限但絕不能提高。
+providers.muse-code.storeResponses	将 Muse Code 结果存储在 Meta 服务器上，使连接中断的回合可以恢复而不是重跑。存储的运行会在 Meta 侧保留提示和输出。	將 Muse Code 結果儲存在 Meta 伺服器上，使連線中斷的回合可以恢復而不是重跑。儲存的執行會在 Meta 側保留提示和輸出。
+providers.ollama-cloud.maxConcurrency	每进程最大并发 Ollama Cloud 子 agent 运行数；0 禁用该提供商专用限制	每程序最大併發 Ollama Cloud 子 agent 執行數；0 禁用該提供商專用限制
+providers.openai-codex.daybreak	在符合条件的 ChatGPT 账号上自动请求 Daybreak Blue 网络访问计划。OpenAI 可能使用 Daybreak Blue 会话内容来改进模型。不适用于专用的 Daybreak Blue 模型（gpt-daybreak-blue-*），它们仍可能作为 Daybreak 会话运行。	在符合條件的 ChatGPT 賬號上自動請求 Daybreak Blue 網路訪問計劃。OpenAI 可能使用 Daybreak Blue 會話內容來改進模型。不適用於專用的 Daybreak Blue 模型（gpt-daybreak-blue-*），它們仍可能作為 Daybreak 會話執行。
+providers.openaiExternalWebAccess	允许 OpenAI API 网页搜索抓取实时页面。关闭时只搜索 OpenAI 的缓存索引；医疗模型只搜索其临床索引。	允許 OpenAI API 網頁搜尋抓取實時頁面。關閉時只搜尋 OpenAI 的快取索引；醫療模型只搜尋其臨床索引。
+providers.openaiLiveSteering	把 GPT-6 响应流式传输期间输入的消息通过 Codex WebSocket 直接送入该响应，而不是等待下一个工具边界	把 GPT-6 響應流式傳輸期間輸入的訊息透過 Codex WebSocket 直接送入該響應，而不是等待下一個工具邊界
+providers.openaiResponsesWebsockets	为目录支持的标准 Responses 模型启用；模型或请求设为 false 则禁用	為目錄支援的標準 Responses 模型啟用；模型或請求設為 false 則禁用
+providers.openaiWebsockets	仅用于 OpenAI Codex 模型的 WebSocket 策略	僅用於 OpenAI Codex 模型的 WebSocket 策略
+providers.openrouterVariant	追加到 OpenRouter 模型 id 的默认路由变体后缀（选择器已指定变体时被覆盖）	追加到 OpenRouter 模型 id 的預設路由變體字尾（選擇器已指定變體時被覆蓋）
+providers.streamFirstEventTimeoutSeconds	等待首个模型流事件的秒数；-1 使用提供商/环境默认，0 禁用看门狗	等待首個模型流事件的秒數；-1 使用提供商/環境預設，0 禁用看門狗
+providers.streamIdleTimeoutSeconds	模型流在事件之间允许静默的秒数；-1 使用提供商/环境默认，0 禁用看门狗	模型流在事件之間允許靜默的秒數；-1 使用提供商/環境預設，0 禁用看門狗
+providers.tinyModelDevice	本地小模型（标题 + 记忆）的推理后端：ONNX 执行提供程序，或 `mlx` 以下载 MLX 权重并在 Apple Silicon 上通过 mlx-lm 运行。默认使用仅 CPU 的 ONNX。PI_TINY_DEVICE 环境变量可覆盖。	本地小模型（標題 + 記憶）的推理後端：ONNX 執行提供程式，或 `mlx` 以下載 MLX 權重並在 Apple Silicon 上透過 mlx-lm 執行。預設使用僅 CPU 的 ONNX。PI_TINY_DEVICE 環境變數可覆蓋。
+providers.tinyModelDtype	本地小模型的 ONNX 量化/精度。默认使用各模型自带的 dtype（q4）；更低精度更快，更高更忠实。MLX 后端忽略此项（其仓库已预量化 4-bit）。PI_TINY_DTYPE 环境变量可覆盖。	本地小模型的 ONNX 量化/精度。預設使用各模型自帶的 dtype（q4）；更低精度更快，更高更忠實。MLX 後端忽略此項（其倉庫已預量化 4-bit）。PI_TINY_DTYPE 環境變數可覆蓋。
+providers.webKeyless	允许网页搜索和 URL 读取使用无需你凭据的第三方服务：keyless Parallel、Exa、Firecrawl、Keenable 和 Perplexity，Jina reader，以及抓取的搜索引擎（Startpage、DuckDuckGo、Ecosia、Google、Mojeek、Hacker News）。关闭后只运行你配置的服务。	允許網頁搜尋和 URL 讀取使用無需你憑據的第三方服務：keyless Parallel、Exa、Firecrawl、Keenable 和 Perplexity，Jina reader，以及抓取的搜尋引擎（Startpage、DuckDuckGo、Ecosia、Google、Mojeek、Hacker News）。關閉後只執行你配置的服務。
+providers.webSearchProviderChoice	让模型每次请求从你的网页搜索链中选择一个引擎。选中的引擎不会回退到链中其余引擎。	讓模型每次請求從你的網頁搜尋鏈中選擇一個引擎。選中的引擎不會回退到鏈中其餘引擎。
+providers.webSearchTimeoutSeconds	每个提供商搜索传输的硬超时（秒，最大 300），超时后 web_search 推进到下一个回退	每個提供商搜尋傳輸的硬超時（秒，最大 300），超時後 web_search 推進到下一個回退
+pty.notify	交互式控制台（bash `pty`）等待你输入时通知	互動式控制檯（bash `pty`）等待你輸入時通知
+python.interpreter	可选的确切 Python 可执行文件路径。设置后会跳过自动 Python 运行时发现。	可選的確切 Python 可執行檔案路徑。設定後會跳過自動 Python 執行時發現。
+python.kernelMode	在 eval 调用之间保持 IPython 内核存活，或每次启动新的	在 eval 呼叫之間保持 IPython 核心存活，或每次啟動新的
+ratchet.enabled	启用 ratchet eval/hillclimb 前奏；/ratchet 会为当前会话开启	啟用 ratchet eval/hillclimb 前奏；/ratchet 會為當前會話開啟
+read.defaultLimit	agent 调用 read 未指定限制时默认返回的行数	agent 呼叫 read 未指定限制時預設返回的行數
+read.renderMarkdown	将 Markdown 读取结果渲染为格式化终端 Markdown 预览而不是原始源码	將 Markdown 讀取結果渲染為格式化終端 Markdown 預覽而不是原始原始碼
+read.summarize.enabled	read 未显式指定选择器时返回结构化代码摘要	read 未顯式指定選擇器時返回結構化程式碼摘要
+read.summarize.minBodyLines	read 摘要折叠前多行正文或字面量的最小长度	read 摘要摺疊前多行正文或字面量的最小長度
+read.summarize.minCommentLines	read 摘要折叠前多行块注释的最小长度	read 摘要摺疊前多行塊註釋的最小長度
+read.summarize.minTotalLines	总行数少于该值的文件逐字读取，而不是做结构化摘要	總行數少於該值的檔案逐字讀取，而不是做結構化摘要
+read.summarize.prose	为 Markdown 和纯文本读取返回结构化摘要	為 Markdown 和純文字讀取返回結構化摘要
+read.summarize.unfoldLimit	BFS 展开期间摘要大小的硬上限。若某次展开揭示的行数会超过此值则跳过（该段保持折叠），并用剩余片段继续展开。	BFS 展開期間摘要大小的硬上限。若某次展開揭示的行數會超過此值則跳過（該段保持摺疊），並用剩餘片段繼續展開。
+read.summarize.unfoldUntil	按 BFS 展开可省略片段，直到摘要至少包含这么多可见行。0 只保留最外层省略。	按 BFS 展開可省略片段，直到摘要至少包含這麼多可見行。0 只保留最外層省略。
+read.toolResultPreview	在对话中内联渲染 read 工具结果，而不是摘要行	在對話中內聯渲染 read 工具結果，而不是摘要行
+readLineNumbers	默认在 read 工具输出前添加行号	預設在 read 工具輸出前新增行號
+recap.enabled	终端空闲后生成 LLM 简要回顾当前进展	終端空閒後生成 LLM 簡要回顧當前進展
+recap.idleSeconds	显示回顾前空闲等待的秒数	顯示回顧前空閒等待的秒數
+repetitionPenalty	对重复 token 的惩罚（-1 表示提供商默认）	對重複 token 的懲罰（-1 表示提供商預設）
+retry.fallbackChains	JSON 对象，把模型角色、模型选择器（"provider/model-id"）或提供商通配符（"provider/*"）映射到有序的回退选择器，例如 {"default":["openai/gpt-4o-mini"],"google/*":["google-vertex/*"]}。模型导向的键在该模型/提供商处于活动状态时生效，与角色无关；"provider/*" 条目保留失败模型的 id 并替换提供商。带 id 前缀的通配符（"openrouter/google/*"）会给失败模型的裸 id 重新加前缀（google/gemini-x -> openrouter/google/gemini-x），作为键时只匹配该前缀下该提供商的 id。回退条目可带显式思考后缀（"provider/model:low"、":high"、":max"、":off"）；裸条目继承失败回合的强度，"provider/*" 条目总是继承。	JSON 物件，把模型角色、模型選擇器（"provider/model-id"）或提供商萬用字元（"provider/*"）對映到有序的回退選擇器，例如 {"default":["openai/gpt-4o-mini"],"google/*":["google-vertex/*"]}。模型導向的鍵在該模型/提供商處於活動狀態時生效，與角色無關；"provider/*" 條目保留失敗模型的 id 並替換提供商。帶 id 字首的萬用字元（"openrouter/google/*"）會給失敗模型的裸 id 重新加字首（google/gemini-x -> openrouter/google/gemini-x），作為鍵時只匹配該字首下該提供商的 id。回退條目可帶顯式思考字尾（"provider/model:low"、":high"、":max"、":off"）；裸條目繼承失敗回合的強度，"provider/*" 條目總是繼承。
+retry.fallbackOn	哪些失败请求可以切换到配置的回退模型	哪些失敗請求可以切換到配置的回退模型
+retry.fallbackRevertPolicy	回退后何时回到主模型	回退後何時回到主模型
+retry.maxDelayMs	重试之间的最大等待毫秒数。若重试需要等待更久且没有凭据或模型回退成功，请求快速失败而不是睡眠（例如 3 小时的 Anthropic 限流窗口）。0 禁用上限。	重試之間的最大等待毫秒數。若重試需要等待更久且沒有憑據或模型回退成功，請求快速失敗而不是睡眠（例如 3 小時的 Anthropic 限流視窗）。0 禁用上限。
+retry.maxRetries	API 错误时的最大重试次数	API 錯誤時的最大重試次數
+retry.modelFallback	允许重试恢复在提供商错误后切换到 retry.fallbackChains 中的模型。独立于自动提升上下文	允許重試恢復在提供商錯誤後切換到 retry.fallbackChains 中的模型。獨立於自動提升上下文
+retry.rateLimitWalksChain	遇到限流时，不要为思考内容由失败模型签名的回合暂停遍历 retry.fallbackChains。关闭（默认）时，这类回合会一直重试被限流的模型，直到 retry.maxRetries 用完才走到回退链。	遇到限流時，不要為思考內容由失敗模型簽名的回合暫停遍歷 retry.fallbackChains。關閉（預設）時，這類回合會一直重試被限流的模型，直到 retry.maxRetries 用完才走到回退鏈。
+retry.usageAwareFallback	利用可靠的编码套餐配额报告，在硬性用量限制前优先选择同提供商账号，然后是配置的回退模型。普通配置的 API 密钥不参与。	利用可靠的編碼套餐配額報告，在硬性用量限制前優先選擇同提供商賬號，然後是配置的回退模型。普通配置的 API 金鑰不參與。
+retry.usageReservePct	编码套餐模型剩余百分比低于此值时视为接近上限。未知或未映射的用量保持主模型。	編碼套餐模型剩餘百分比低於此值時視為接近上限。未知或未對映的用量保持主模型。
+retry.usageReservePolicy	当所有同提供商编码套餐账号都进入储备余量范围时怎么做。	當所有同提供商編碼套餐賬號都進入儲備餘量範圍時怎麼做。
+retry.waitForUsageReset	retry.maxDelayMs 内的用量限制等待本来就允许。启用此项后，若提供商报告了重置时间（如 5 小时或每周配额窗口），还会等待超过该上限。等待可中止（⎋）但也会挂起子 agent，所以无人值守运行请保持关闭。	retry.maxDelayMs 內的用量限制等待本來就允許。啟用此項後，若提供商報告了重置時間（如 5 小時或每週配額視窗），還會等待超過該上限。等待可中止（⎋）但也會掛起子 agent，所以無人值守執行請保持關閉。
+searxng.endpoint	用于网页搜索的自托管 SearXNG 实例基础 URL	用於網頁搜尋的自託管 SearXNG 例項基礎 URL
+secrets.enabled	auto：混淆粘贴和 @s: 秘密；on：还扫描环境变量、secrets.yml 和内置凭据模式；off：禁用	auto：混淆貼上和 @s: 秘密；on：還掃描環境變數、secrets.yml 和內建憑據模式；off：禁用
+security.enabled	启用 OMP 原生安全扫描规划、执行以及只读 security:// 资源命名空间	啟用 OMP 原生安全掃描規劃、執行以及只讀 security:// 資源名稱空間
+session.worktreeScope	选择恢复选择器的当前文件夹是否包含其他仓库工作树的会话	選擇恢復選擇器的當前資料夾是否包含其他倉庫工作樹的會話
+share.redactSecrets	上传前对 /share 快照运行秘密混淆器（使用 secrets.* 配置）	上傳前對 /share 快照執行秘密混淆器（使用 secrets.* 配置）
+share.serverUrl	/share 使用的查看/上传基础地址（加密 blob 上传 + 查看器；链接为 <base>/<id>#<key>）	/share 使用的檢視/上傳基礎地址（加密 blob 上傳 + 檢視器；連結為 <base>/<id>#<key>）
+share.store	/share 加密会话 blob 的上传位置	/share 加密會話 blob 的上傳位置
+sharpshooter.model	用于提取/合并的模型选择器，留空表示 smol 角色	用於提取/合併的模型選擇器，留空表示 smol 角色
+shellMinimizer.enabled	在返回给 agent 前压缩啰嗦的 shell 输出（git、npm、cargo 等）	在返回給 agent 前壓縮囉嗦的 shell 輸出（git、npm、cargo 等）
+shellMinimizer.sourceOutlineLevel	cat/read 源文件的源码大纲模式：default 或 aggressive	cat/read 原始檔的原始碼大綱模式：default 或 aggressive
+showHardwareCursor	显示终端光标以支持输入法	顯示終端游標以支援輸入法
+skillful	在系统提示中列出可用技能；禁用以节省上下文，并可按会话用 /skillful 切换	在系統提示中列出可用技能；禁用以節省上下文，並可按會話用 /skillful 切換
+skills.enableSkillCommands	将技能注册为 /skill:name 命令	將技能註冊為 /skill:name 命令
+skills.registryUrl	`omp skill` 用于安装、搜索和发布技能的 Skillshare 注册表（https://host[:port]）	`omp skill` 用於安裝、搜尋和釋出技能的 Skillshare 登錄檔（https://host[:port]）
+snapcompact.shape	压缩归档和内联图片的网格布局。auto 为当前模型选择调优布局。图像化需要一种能覆盖文本的已安装字体。	壓縮歸檔和內聯圖片的網格佈局。auto 為當前模型選擇調優佈局。影象化需要一種能覆蓋文字的已安裝字型。
+snapcompact.systemPrompt	实验性：把选定的系统提示文本渲染为高密度 PNG 图片并附加到第一条用户消息（仅视觉模型）。节省 token；但会失去图片化文本的提示缓存。	實驗性：把選定的系統提示文字渲染為高密度 PNG 圖片並附加到第一條使用者訊息（僅視覺模型）。節省 token；但會失去圖片化文字的提示快取。
+snapcompact.toolResults	实验性：把大型工具结果（包括最新一个）渲染为高密度 PNG 图片而不是文本（仅视觉模型）。可节省累积搜索和命令输出的 token；read 结果保持文本，除非已知模型能精确按图片编辑。	實驗性：把大型工具結果（包括最新一個）渲染為高密度 PNG 圖片而不是文字（僅視覺模型）。可節省累積搜尋和命令輸出的 token；read 結果保持文字，除非已知模型能精確按圖片編輯。
+speech.cloud	通过 modelRoles.speech 及其回退中配置的云端语音模型（openai-speech/xai-tts）朗读，把每个朗读片段发送到该端点。关闭则朗读保留在本地 Phonon	透過 modelRoles.speech 及其回退中配置的雲端語音模型（openai-speech/xai-tts）朗讀，把每個朗讀片段傳送到該端點。關閉則朗讀保留在本地 Phonon
+speech.enabled	流式输出时通过扬声器朗读助手输出	流式輸出時透過揚聲器朗讀助手輸出
+speech.enhanced	合成前用小模型把助手输出改写为自然的朗读文本（描述代码、去掉链接和 Markdown）。失败时回退到机械清理	合成前用小模型把助手輸出改寫為自然的朗讀文字（描述程式碼、去掉連結和 Markdown）。失敗時回退到機械清理
+speech.mode	朗读内容：all = 助手消息 + 思考；assistant = 仅消息；yield = 回合结束时的最后一条消息	朗讀內容：all = 助手訊息 + 思考；assistant = 僅訊息；yield = 回合結束時的最後一條訊息
+speech.speed	朗读助手输出时的语速。1 = 正常；限制在 0.8–1.3	朗讀助手輸出時的語速。1 = 正常；限制在 0.8–1.3
+speech.voice	朗读助手输出时使用的 Phonon 声音	朗讀助手輸出時使用的 Phonon 聲音
+speechgen.enabled	启用 tts 工具进行设备端（Phonon）或 xAI Grok Voice 语音文件合成	啟用 tts 工具進行裝置端（Phonon）或 xAI Grok Voice 語音檔案合成
+spelling.autocomplete	将预测单词补全显示为内联提示：⇥ 带空格接受，→ 不带空格接受	將預測單詞補全顯示為內聯提示：⇥ 帶空格接受，→ 不帶空格接受
+spelling.autocorrect	在单词完成后应用高置信度的 macOS 拼写纠正	在單詞完成後應用高置信度的 macOS 拼寫糾正
+spelling.typoDetection	用当前 macOS 词典标记提示中拼错的单词	用當前 macOS 詞典標記提示中拼錯的單詞
+spotlight.experiment.enabled	用 Stencil Spotlight 塑造工具输出并排序 find 结果，并把每个塑形结果记录到会话	用 Stencil Spotlight 塑造工具輸出並排序 find 結果，並把每個塑形結果記錄到會話
+ssh.multiplexing	为每个主机共享一个 OpenSSH ControlMaster 连接用于 ssh:// 读写和探测。禁用以不传 ControlMaster/ControlPath/ControlPersist 选项，使 ssh_config（或 ssh 包装器）原样生效且每次调用都新开连接。	為每個主機共享一個 OpenSSH ControlMaster 連線用於 ssh:// 讀寫和探測。禁用以不傳 ControlMaster/ControlPath/ControlPersist 選項，使 ssh_config（或 ssh 包裝器）原樣生效且每次呼叫都新開連線。
+startup.changelogMode	选择更新说明以摘要开始、显示完整详情还是隐藏	選擇更新說明以摘要開始、顯示完整詳情還是隱藏
+startup.checkUpdate	启动时检查 omp 更新	啟動時檢查 omp 更新
+startup.modelScopeNotice	启动时列出 --models 或 enabledModels 限定的 Ctrl+P 循环模型。静默启动仍会抑制它。	啟動時列出 --models 或 enabledModels 限定的 Ctrl+P 迴圈模型。靜默啟動仍會抑制它。
+startup.quiet	跳过欢迎屏幕和启动状态消息	跳過歡迎螢幕和啟動狀態訊息
+startup.setupWizard	每个设置版本显示一次新增的引导步骤	每個設定版本顯示一次新增的引導步驟
+startup.showSplash	正常交互式启动时显示完整动画启动画面而不重跑设置。静默启动和减少/无动效仍会抑制它。	正常互動式啟動時顯示完整動畫啟動畫面而不重跑設定。靜默啟動和減少/無動效仍會抑制它。
+statusLine.compactThinkingLevel	把思考强度作为单个图标显示在模型名上，而不是单独的 ` · <level>` 后缀；在 Tern 输入栏中作为模型胶囊的图标而不是单独胶囊（点击图标可循环）。	把思考強度作為單個圖示顯示在模型名上，而不是單獨的 ` · <level>` 字尾；在 Tern 輸入欄中作為模型膠囊的圖示而不是單獨膠囊（點選圖示可迴圈）。
+statusLine.contextLine	左右区段之间的线条如何反映上下文用量（仅 box 输入栏）	左右區段之間的線條如何反映上下文用量（僅 box 輸入欄）
+statusLine.preset	预构建的状态栏配置	預構建的狀態列配置
+statusLine.separator	区段间分隔符样式。plain 布局（底栏、规则胶囊）会把 powerline 样式绘制为圆点	區段間分隔符樣式。plain 佈局（底欄、規則膠囊）會把 powerline 樣式繪製為圓點
+statusLine.sessionAccent	用会话名称颜色作为编辑器边框和状态栏间隙颜色	用會話名稱顏色作為編輯器邊框和狀態列間隙顏色
+statusLine.showHookStatus	在状态栏下方显示 hook 状态消息	在狀態列下方顯示 hook 狀態訊息
+statusLine.transparent	使用终端默认背景作为状态栏背景，而不是主题的 `statusLineBg`。Powerline 端帽会被移除，因为它们需要对比填充色来衔接周围终端。	使用終端預設背景作為狀態列背景，而不是主題的 `statusLineBg`。Powerline 端帽會被移除，因為它們需要對比填充色來銜接周圍終端。
+steeringMode	agent 工作时如何处理排队消息	agent 工作時如何處理排隊訊息
+stream.redactPatterns	在环境变量/secrets.yml 值和内置凭据模式之外，额外从每个流式行中隐去的正则表达式	在環境變數/secrets.yml 值和內建憑據模式之外，額外從每個流式行中隱去的正規表示式
+stream.serverUrl	`omp stream` 使用的直播服务器（https://host[:port]）；观众在 <base>/<your Stencil username> 观看	`omp stream` 使用的直播伺服器（https://host[:port]）；觀眾在 <base>/<your Stencil username> 觀看
+stt.enabled	启用通过麦克风的语音转文字输入	啟用透過麥克風的語音轉文字輸入
+stt.submitTrigger	选择语音听写何时自动提交：从不、松开（2 个词以上）、松开且为完整句子、或当我说提交时。	選擇語音聽寫何時自動提交：從不、鬆開（2 個詞以上）、鬆開且為完整句子、或當我說提交時。
+symbolPreset	图标和符号的字形集（Unicode、Nerd Font 或 ASCII）	圖示和符號的字形集（Unicode、Nerd Font 或 ASCII）
+task.agentIdleTtlMs	空闲子 agent 在内存中保持活跃多久后停放到磁盘（毫秒）。被停放 agent 在收到消息或恢复时自动复活。0 关闭计时器；最大空闲 agent 数仍生效。	空閒子 agent 在記憶體中保持活躍多久後停放到磁碟（毫秒）。被停放 agent 在收到訊息或恢復時自動復活。0 關閉計時器；最大空閒 agent 數仍生效。
+task.autoParallel	询问通过 'judge' 角色解析的原生评审模型，每个新顶层提示的哪些部分可以并发运行。需要原生评审模型和 task 工具；没有则不做判断。	詢問透過 'judge' 角色解析的原生評審模型，每個新頂層提示的哪些部分可以併發執行。需要原生評審模型和 task 工具；沒有則不做判斷。
+task.batch	将 task 工具切换为批处理形态：一次调用携带 { context, tasks[] }——每项一个子 agent，可带逐项 agent（默认使用会话生成策略 agent）、逐项隔离，以及必需并前置到每个任务的共享上下文。非阻塞 agent 返回作业 id；阻塞 agent 内联返回。禁用以恢复扁平单次生成 schema。	將 task 工具切換為批處理形態：一次呼叫攜帶 { context, tasks[] }——每項一個子 agent，可帶逐項 agent（預設使用會話生成策略 agent）、逐項隔離，以及必需並前置到每個任務的共享上下文。非阻塞 agent 返回作業 id；阻塞 agent 內聯返回。禁用以恢復扁平單次生成 schema。
+task.completionProbe	通过类似 /btw 的缓存旁路请求，让工作中的子 agent 估计任务完成度：在 2、5、10、30 分钟后，之后每小时。估计值显示在等待和任务视图的子 agent 旁。仅询问交互式会话主 agent 生成的子 agent；打印、RPC、ACP 和 SDK 运行从不探测。	透過類似 /btw 的快取旁路請求，讓工作中的子 agent 估計任務完成度：在 2、5、10、30 分鐘後，之後每小時。估計值顯示在等待和任務檢視的子 agent 旁。僅詢問互動式會話主 agent 生成的子 agent；列印、RPC、ACP 和 SDK 執行從不探測。
+task.crossInstance	允许本机其他 omp 实例读取 agent 输出并发送可唤醒 agent 的消息	允許本機其他 omp 例項讀取 agent 輸出併傳送可喚醒 agent 的訊息
+task.eager	多强地推动主 agent 委派工作；子 agent 保持模型自身策略	多強地推動主 agent 委派工作；子 agent 保持模型自身策略
+task.enableEffort	在 task 生成上暴露可选 effort 参数，允许调用方覆盖每个子 agent 的思考强度	在 task 生成上暴露可選 effort 引數，允許呼叫方覆蓋每個子 agent 的思考強度
+task.enableLsp	对子 agent 编辑运行 LSP 格式化和诊断。默认关闭以保持子 agent 廉价；lsp 工具仍对它们可用。	對子 agent 編輯執行 LSP 格式化和診斷。預設關閉以保持子 agent 廉價；lsp 工具仍對它們可用。
+task.isolation.apply	自动把成功的隔离任务改动应用到父检出；禁用以保留补丁或分支产物	自動把成功的隔離任務改動應用到父檢出；禁用以保留補丁或分支產物
+task.isolation.commits	嵌套仓库改动的提交消息风格（generic 或 AI 生成）	巢狀倉庫改動的提交訊息風格（generic 或 AI 生成）
+task.isolation.enabled	允许用 `isolated: true` 按任务隔离；未指定的任务在共享检出中运行	允許用 `isolated: true` 按任務隔離；未指定的任務在共享檢出中執行
+task.isolation.merge	如何整合隔离任务改动（补丁应用或分支合并）	如何整合隔離任務改動（補丁應用或分支合併）
+task.maxConcurrency	并发运行的子 agent 最大数量	併發執行的子 agent 最大數量
+task.maxEffort	task 工具逐次生成的 effort 提示或逐次调用模型允许的最大推理强度。显式 `:level` 会被限制到不超过此上限的最高支持强度，省略 `:level` 时继承 agent 思考强度并封顶为此值；冷复活会重新应用上限。未设置、`:inherit` 和 `:off` 保持原有含义。逐次调用模型必须支持不超过此上限的强度；即使 `max` 也不包括 persistent 模式。	task 工具逐次生成的 effort 提示或逐次呼叫模型允許的最大推理強度。顯式 `:level` 會被限制到不超過此上限的最高支援強度，省略 `:level` 時繼承 agent 思考強度並封頂為此值；冷復活會重新應用上限。未設定、`:inherit` 和 `:off` 保持原有含義。逐次呼叫模型必須支援不超過此上限的強度；即使 `max` 也不包括 persistent 模式。
+task.maxIdleAgents	一次在内存中保持活跃的已完成子 agent 数。超出后，空闲最久的会立即被停放到磁盘，甚至早于其空闲 TTL；收到消息或恢复时自动复活。0 移除限制。	一次在記憶體中保持活躍的已完成子 agent 數。超出後，空閒最久的會立即被停放到磁碟，甚至早於其空閒 TTL；收到訊息或恢復時自動復活。0 移除限制。
+task.maxRecursionDepth	允许的子 agent 代数（从本会话起算）：0 完全禁用子 agent，1 允许本会话生成但不允许其子 agent	允許的子 agent 代數（從本會話起算）：0 完全禁用子 agent，1 允許本會話生成但不允許其子 agent
+task.maxRuntimeMs	每个子 agent 的硬墙钟上限（毫秒）。0 禁用。作为对逃逸推理层看门狗的提供商侧流挂起的纵深防御；触发带 'timed out' 原因的正常子 agent 中止。	每個子 agent 的硬牆鐘上限（毫秒）。0 禁用。作為對逃逸推理層看門狗的提供商側流掛起的縱深防禦；觸發帶 'timed out' 原因的正常子 agent 中止。
+task.peerMessaging	允许子 agent 向同伴和主 agent 发消息。关闭时，子 agent 没有同伴名册，只能通过最终结果汇报	允許子 agent 向同伴和主 agent 發訊息。關閉時，子 agent 沒有同伴名冊，只能透過最終結果彙報
+task.pendingJobs	当子 agent 完成但它启动的后台作业仍在运行时怎么做	當子 agent 完成但它啟動的後臺作業仍在執行時怎麼做
+task.perCallModel	子 agent 调用是否可用一个精确的 provider/model-id[@upstream][:level] 选择器选择模型。@upstream 固定项属于模型身份，仅聚合器支持。只接受配置已路由到的模型。项目设置可以关闭但不能开启，也绝不可批准模型。	子 agent 呼叫是否可用一個精確的 provider/model-id[@upstream][:level] 選擇器選擇模型。@upstream 固定項屬於模型身份，僅聚合器支援。只接受配置已路由到的模型。專案設定可以關閉但不能開啟，也絕不可批准模型。
+task.perCallModelAllow	精确选择器：`provider/model-id`，仅对固定的 OpenRouter/Vercel 路由可包含 `@upstream`（例如 `openrouter/x@y`）。设置后，逐次调用模型也必须列于此。为空：配置授予的每个模型都可。项目列表只能收窄此列表。	精確選擇器：`provider/model-id`，僅對固定的 OpenRouter/Vercel 路由可包含 `@upstream`（例如 `openrouter/x@y`）。設定後，逐次呼叫模型也必須列於此。為空：配置授予的每個模型都可。專案列表只能收窄此列表。
+task.prewalk	为内置通用 `task` 子 agent 启用 prewalk：它从解析到的模型开始，规划并开始实现，然后在首次编辑/写入时交接给 'smol' 角色。逐 agent 覆盖（task.agentPrewalk，从 /agents 中心配置）和用户 agent 的 `prewalk` frontmatter 无论此开关如何都适用。	為內建通用 `task` 子 agent 啟用 prewalk：它從解析到的模型開始，規劃並開始實現，然後在首次編輯/寫入時交接給 'smol' 角色。逐 agent 覆蓋（task.agentPrewalk，從 /agents 中心配置）和使用者 agent 的 `prewalk` frontmatter 無論此開關如何都適用。
+task.showResolvedModelBadge	在 task 组件状态行中显示每个子 agent 实际使用的模型 ID	在 task 元件狀態行中顯示每個子 agent 實際使用的模型 ID
+task.softRequestBudget	每个子 agent 的软请求预算（每次运行的助手请求数）。越过时会注入收尾引导提示（见 task.softRequestBudgetNotice）；达到预算的 1.5 倍时强制停止，agent 必须交回部分发现。0 禁用防护。内置 scout/sonic agent 有更低的内置预算上限，因此低于该上限的值仍会作用于它们。task.agentSoftRequestBudget 条目会为其指定的 agent 替换此预算。	每個子 agent 的軟請求預算（每次執行的助手請求數）。越過時會注入收尾引導提示（見 task.softRequestBudgetNotice）；達到預算的 1.5 倍時強制停止，agent 必須交回部分發現。0 禁用防護。內建 scout/sonic agent 有更低的內建預算上限，因此低於該上限的值仍會作用於它們。task.agentSoftRequestBudget 條目會為其指定的 agent 替換此預算。
+task.softRequestBudgetNotice	子 agent 越过软请求预算时注入一次引导提示，要求它在 1.5 倍强制让出停止前收尾。	子 agent 越過軟請求預算時注入一次引導提示，要求它在 1.5 倍強制讓出停止前收尾。
+task.speculativeLaunch	每个批处理子 agent 在其 tasks[] 项目完成流式传输后立即启动，而不是等待整个 task 调用。如果完成的调用校验失败、被阻止或参数变化，已启动的 agent 会被中止。需要自动允许的 task 审批且没有扩展工具生命周期处理器。	每個批處理子 agent 在其 tasks[] 專案完成流式傳輸後立即啟動，而不是等待整個 task 呼叫。如果完成的呼叫校驗失敗、被阻止或引數變化，已啟動的 agent 會被中止。需要自動允許的 task 審批且沒有擴充套件工具生命週期處理器。
+task.steps	生成使用有序 `steps` 而不是单个 `task`：子 agent 先执行第一步，完成后再执行下一步；超过 4 步时，较早的消息携带两个或更多步骤。最后一步的结果就是任务结果。	生成使用有序 `steps` 而不是單個 `task`：子 agent 先執行第一步，完成後再執行下一步；超過 4 步時，較早的訊息攜帶兩個或更多步驟。最後一步的結果就是任務結果。
+task.structured	在 task 工具上暴露 outputSchema/schemaMode 并遵守 agent 输出 schema；带 schema 的子 agent 通过 yield 工具返回结果并按 schema 校验。关闭：task 子 agent 忽略 schema，除非 agent 定义设置了 structured: true。没有 schema 的子 agent 没有 yield 工具，返回其最终消息。eval agent()/workpool 生成始终遵守 schema。	在 task 工具上暴露 outputSchema/schemaMode 並遵守 agent 輸出 schema；帶 schema 的子 agent 透過 yield 工具返回結果並按 schema 校驗。關閉：task 子 agent 忽略 schema，除非 agent 定義設定了 structured: true。沒有 schema 的子 agent 沒有 yield 工具，返回其最終訊息。eval agent()/workpool 生成始終遵守 schema。
+task.workerThreads	子 agent 的最大工作线程数。最多 8 个并发子 agent 在主线程运行；到 9 个时加入一个工作线程，此后数量每翻倍再加一个（18、36、72）。没有存活子 agent 的线程会在一分钟后停止；0 使所有子 agent 留在主线程	子 agent 的最大工作執行緒數。最多 8 個併發子 agent 在主執行緒執行；到 9 個時加入一個工作執行緒，此後數量每翻倍再加一個（18、36、72）。沒有存活子 agent 的執行緒會在一分鐘後停止；0 使所有子 agent 留在主執行緒
+tasks.todoClearDelay	已完成或放弃的待办从 todo 组件移除前的延迟	已完成或放棄的待辦從 todo 元件移除前的延遲
+telemetry.otlpExportEnabled	允许 OMP 使用 OTEL_* 端点导出追踪、日志和指标。更改在下次启动时生效。	允許 OMP 使用 OTEL_* 端點匯出追蹤、日誌和指標。更改在下次啟動時生效。
+temperature	采样温度（0 = 确定，1 = 创造性，-1 = 提供商默认）	取樣溫度（0 = 確定，1 = 創造性，-1 = 提供商預設）
+terminal.programStatus	通过 OSC 7501 报告 agent 正在工作、等待你、完成或失败，用于终端标签指示器和 agent 收件箱	透過 OSC 7501 報告 agent 正在工作、等待你、完成或失敗，用於終端標籤指示器和 agent 收件箱
+terminal.showImages	在终端内联渲染图片	在終端內聯渲染圖片
+terminal.showProgress	agent 或上下文维护运行时发出 OSC 9;4 不确定进度（Tern 中始终开启）	agent 或上下文維護執行時發出 OSC 9;4 不確定進度（Tern 中始終開啟）
+textVerbosity	OpenAI Responses 和 Codex 响应详细程度（low、medium 或 high）	OpenAI Responses 和 Codex 響應詳細程度（low、medium 或 high）
+theme.dark	终端为深色背景时使用的主题	終端為深色背景時使用的主題
+theme.light	终端为浅色背景时使用的主题	終端為淺色背景時使用的主題
+thinkingProgressUpdates	显示模型在工具调用之间写的简短进度备注，而不是思考摘要（Claude Fable 5、Mythos 5.1+、Opus 5.5、Sonnet 5.5）	顯示模型在工具呼叫之間寫的簡短進度備註，而不是思考摘要（Claude Fable 5、Mythos 5.1+、Opus 5.5、Sonnet 5.5）
+tier.advisor	顾问模型的服务层级。none = 标准处理；inherit = 匹配主 agent 当前按系列的层级；选一个值应用到顾问模型所属系列。	顧問模型的服務層級。none = 標準處理；inherit = 匹配主 agent 當前按系列的層級；選一個值應用到顧問模型所屬系列。
+tier.anthropic	Claude 请求的处理层级。`priority` 在受支持的直连 Anthropic 模型上实现快速模式（`speed: "fast"`）；在 Bedrock/Vertex Claude 以及经 OpenRouter 时忽略。	Claude 請求的處理層級。`priority` 在受支援的直連 Anthropic 模型上實現快速模式（`speed: "fast"`）；在 Bedrock/Vertex Claude 以及經 OpenRouter 時忽略。
+tier.devin	Devin 请求的处理层级。`priority` 在模型有快速通道（`-fast`、`-priority`、`-lightning` 线路 id）时发送；与 Devin 模型的 `/fast` 是同一个开关。	Devin 請求的處理層級。`priority` 在模型有快速通道（`-fast`、`-priority`、`-lightning` 線路 id）時傳送；與 Devin 模型的 `/fast` 是同一個開關。
+tier.google	Gemini（Google AI Studio + Vertex）请求以及经 OpenRouter 路由的 Google 系列模型的处理层级（none = 省略）。作为顶层 `serviceTier` 字段发送。	Gemini（Google AI Studio + Vertex）請求以及經 OpenRouter 路由的 Google 系列模型的處理層級（none = 省略）。作為頂層 `serviceTier` 欄位傳送。
+tier.openai	OpenAI / OpenAI-Codex 请求以及经 OpenRouter 路由的 OpenAI 系列模型的处理层级（none = 省略）。作为 `service_tier` 发送。	OpenAI / OpenAI-Codex 請求以及經 OpenRouter 路由的 OpenAI 系列模型的處理層級（none = 省略）。作為 `service_tier` 傳送。
+tier.subagent	生成的 task/eval 子 agent 的服务层级。inherit = 匹配主 agent 当前按系列的层级（跟随 /fast）；选一个值应用到子 agent 模型所属的系列。	生成的 task/eval 子 agent 的服務層級。inherit = 匹配主 agent 當前按系列的層級（跟隨 /fast）；選一個值應用到子 agent 模型所屬的系列。
+title.generator	根据用户消息为未命名会话命名的生成器	根據使用者訊息為未命名會話命名的生成器
+title.icons	新的生成或 /rename 会话标题前的图标和短代码	新的生成或 /rename 會話標題前的圖示和短程式碼
+title.refreshAfterPrompts	每经过这么多次操作者提示，询问 judge 模型生成的会话标题是否仍适合对话，不适合则重新生成	每經過這麼多次操作者提示，詢問 judge 模型生成的會話標題是否仍適合對話，不適合則重新生成
+title.refreshOnReplan	除非标题由用户设置，否则在 todo 初始化重规划后刷新生成的会话标题	除非標題由使用者設定，否則在 todo 初始化重規劃後重新整理生成的會話標題
+todo.backend	待办列表镜像到的扩展；native 只保留在会话中	待辦列表映象到的擴充套件；native 只保留在會話中
+todo.eager	首条消息后多强地推动自动创建待办列表	首條訊息後多強地推動自動建立待辦列表
+todo.enabled	启用 todo 工具进行任务跟踪	啟用 todo 工具進行任務跟蹤
+todo.midRunNudges	需要 Todo 提醒。在长回合不断改动时，多久提醒一次更新待办列表	需要 Todo 提醒。在長回合不斷改動時，多久提醒一次更新待辦列表
+todo.reminders	在停止前和运行中提醒 agent 未完成的待办；off 也会禁用运行中提醒	在停止前和執行中提醒 agent 未完成的待辦；off 也會禁用執行中提醒
+todo.remindersMax	放弃前最大待办提醒次数	放棄前最大待辦提醒次數
+toolInterceptor.enabled	在提示审批前阻止匹配拦截模式或评审问题的工具调用	在提示審批前阻止匹配攔截模式或評審問題的工具呼叫
+tools.abortOnFabricatedResult	在使用带内工具调用时，如果模型在回合中段开始幻觉工具结果就立即停止。禁用以让模型完成生成并丢弃编造的后续内容。	在使用帶內工具呼叫時，如果模型在回合中段開始幻覺工具結果就立即停止。禁用以讓模型完成生成並丟棄編造的後續內容。
+tools.approval	按工具审批策略。设为 'allow' 自动批准，'prompt' 需要确认，'deny' 阻止。覆盖在任何审批模式下都会生效。	按工具審批策略。設為 'allow' 自動批准，'prompt' 需要確認，'deny' 阻止。覆蓋在任何審批模式下都會生效。
+tools.approvalKeys	回答审批提示的按键。'strict' 忽略 Enter 并把方向键留给编辑器，使习惯性 Enter 无法批准、拒绝或发送半成品草稿；用点击或批准键（Ctrl+Enter）批准，Esc 拒绝。	回答審批提示的按鍵。'strict' 忽略 Enter 並把方向鍵留給編輯器，使習慣性 Enter 無法批准、拒絕或傳送半成品草稿；用點選或批准鍵（Ctrl+Enter）批准，Esc 拒絕。
+tools.approvalMode	工具调用的默认审批行为。'each time ask'（几乎）自动批准只读工具。'ask and remember' 在读取文件前也询问，并可记住文件或文件夹。'write' 自动批准读取和工作区写入工具。'YOLO' 自动批准所有层级；用户策略仍可能提示或阻止。	工具呼叫的預設審批行為。'each time ask'（幾乎）自動批准只讀工具。'ask and remember' 在讀取檔案前也詢問，並可記住檔案或資料夾。'write' 自動批准讀取和工作區寫入工具。'YOLO' 自動批准所有層級；使用者策略仍可能提示或阻止。
+tools.artifactHeadBytes	输出溢出到产物时与尾部一起内联保留的头部内容量（中间省略）。0 禁用——只保留尾部。	輸出溢位到產物時與尾部一起內聯保留的頭部內容量（中間省略）。0 禁用——只保留尾部。
+tools.artifactMaxBytes	为流式工具输出（bash、python、js eval）保存的产物文件最大大小。更大的输出保留开头（最多 3 MB）和最近的剩余部分，中间带截断提示。0 = 不限制。	為流式工具輸出（bash、python、js eval）儲存的產物檔案最大大小。更大的輸出保留開頭（最多 3 MB）和最近的剩餘部分，中間帶截斷提示。0 = 不限制。
+tools.artifactSpillThreshold	超过此大小的工具输出保存为产物；尾部内联保留	超過此大小的工具輸出儲存為產物；尾部內聯保留
+tools.artifactTailBytes	输出溢出到产物时内联保留的尾部内容量	輸出溢位到產物時內聯保留的尾部內容量
+tools.artifactTailLines	输出溢出到产物时内联保留的最大尾部行数	輸出溢位到產物時內聯保留的最大尾部行數
+tools.commandDocs	选择哪些挂载命令在系统提示中内联其 `--help` 文本。builtins 保持核心工具内联，而 MCP 和扩展工具按需加载。	選擇哪些掛載命令在系統提示中內聯其 `--help` 文字。builtins 保持核心工具內聯，而 MCP 和擴充套件工具按需載入。
+tools.commandInline	当工具命令提示文档为“仅内置”时，还内联名称匹配这些 glob 模式的动态命令（例如 mcp__context_mode_*）。“仅目录”忽略此设置。	當工具命令提示文件為“僅內建”時，還內聯名稱匹配這些 glob 模式的動態命令（例如 mcp__context_mode_*）。“僅目錄”忽略此設定。
+tools.commandNotices	当 MCP 或扩展工具作为命令挂载或卸载时显示通知；模型仍会在下一次提示时得知变化。	當 MCP 或擴充套件工具作為命令掛載或解除安裝時顯示通知；模型仍會在下一次提示時得知變化。
+tools.commands	将不常用的（可发现的）工具挂载为 bash 命令，按 schema 生成 `--help`，而不是在每次请求都发送它们的 schema。需要 bash 工具：没有它的会话保持所有启用工具在顶层。禁用以将所有启用工具暴露在顶层。	將不常用的（可發現的）工具掛載為 bash 命令，按 schema 生成 `--help`，而不是在每次請求都傳送它們的 schema。需要 bash 工具：沒有它的會話保持所有啟用工具在頂層。禁用以將所有啟用工具暴露在頂層。
+tools.format	控制工具向模型暴露的方式。auto 使用提供商原生工具调用，除非所选模型标记为不支持，否则回退到 GLM 自有方言。native 强制提供商原生工具；其他值强制指定自有方言。	控制工具向模型暴露的方式。auto 使用提供商原生工具呼叫，除非所選模型標記為不支援，否則回退到 GLM 自有方言。native 強制提供商原生工具；其他值強制指定自有方言。
+tools.intentTracing	要求 agent 在执行每个工具调用前描述其意图。未设置：交互式 TUI 中开启，打印、RPC、ACP 和 SDK 会话中关闭	要求 agent 在執行每個工具呼叫前描述其意圖。未設定：互動式 TUI 中開啟，列印、RPC、ACP 和 SDK 會話中關閉
+tools.maxTimeout	agent 可为任何工具设置的最大超时秒数（0 = 无限制）	agent 可為任何工具設定的最大超時秒數（0 = 無限制）
+tools.outputMaxColumns	流式工具输出（bash、python、js eval）和 `read` 的每行字节上限。更宽的行会用省略号截断；到下一个换行符前的剩余字节被丢弃。0 禁用。	流式工具輸出（bash、python、js eval）和 `read` 的每行位元組上限。更寬的行會用省略號截斷；到下一個換行符前的剩餘位元組被丟棄。0 禁用。
+tools.restrictedFolders	在这些文件夹中每次读取、写入、编辑、搜索或命令都需显式批准，无论审批模式或记住的授权如何。该文件夹及其下所有内容都受限；命令按其运行目录匹配。路径的 JSON 列表，例如 ["~/secrets"]。	在這些資料夾中每次讀取、寫入、編輯、搜尋或命令都需顯式批准，無論審批模式或記住的授權如何。該資料夾及其下所有內容都受限；命令按其執行目錄匹配。路徑的 JSON 列表，例如 ["~/secrets"]。
+topK	从 top-K token 采样（-1 = 提供商默认）	從 top-K token 取樣（-1 = 提供商預設）
+topP	核采样截止值（0-1，-1 = 提供商默认）	核取樣截止值（0-1，-1 = 提供商預設）
+treeFilterMode	打开会话树时的默认筛选模式	開啟會話樹時的預設篩選模式
+tts.localSpeed	本地 TTS 后端（tts 工具、omp say）的语速。1 = 正常；限制在 0.8–1.3	本地 TTS 後端（tts 工具、omp say）的語速。1 = 正常；限制在 0.8–1.3
+tts.localVoice	本地 TTS 后端使用的 Phonon 声音（美式/英式，女声/男声）	本地 TTS 後端使用的 Phonon 聲音（美式/英式，女聲/男聲）
+ttsr.builtinRules	加载 agent 自带的默认规则（可用 ttsr.disabledRules 单独覆盖）	載入 agent 自帶的預設規則（可用 ttsr.disabledRules 單獨覆蓋）
+ttsr.contextMode	TTSR 触发时如何处理部分输出	TTSR 觸發時如何處理部分輸出
+ttsr.disabledRules	要完全忽略的规则名（同时作用于内置默认和自有规则）	要完全忽略的規則名（同時作用於內建預設和自有規則）
+ttsr.enabled	当输出匹配规则模式时在流中打断 agent（时间旅行流规则）	當輸出匹配規則模式時在流中打斷 agent（時間旅行流規則）
+ttsr.interruptMode	何时在流中打断与完成后注入警告	何時在流中打斷與完成後注入警告
+ttsr.judge	就已完成回复、推理和工具调用，向 judge 模型角色询问每个 `question` 规则；回答是则把规则作为警告注入	就已完成回覆、推理和工具呼叫，向 judge 模型角色詢問每個 `question` 規則；回答是則把規則作為警告注入
+ttsr.repeatGap	规则可再次触发前的消息数	規則可再次觸發前的訊息數
+ttsr.repeatMode	规则如何重复：每会话一次或间隔消息数后	規則如何重複：每會話一次或間隔訊息數後
+tui.autoGraph	在支持图形的终端中，在 agent 回答里的数值表格下方按你的主题颜色绘制图表	在支援圖形的終端中，在 agent 回答裡的數值表格下方按你的主題顏色繪製圖表
+tui.codeFrame	将代码块绘制在带语言标识的虚线和一条纯线之间，而不是字面的 ``` 行（包括缩进块）。选择代码行会复制相同文本；选择整块会复制细线而不是 ``` 围栏。仅纯终端；原生视图忽略此设置。	將程式碼塊繪製在帶語言標識的虛線和一條純線之間，而不是字面的 ``` 行（包括縮排塊）。選擇程式碼行會複製相同文字；選擇整塊會複製細線而不是 ``` 圍欄。僅純終端；原生檢視忽略此設定。
+tui.codexResetFireworks	用顶部三分之一的烟花叠加层庆祝计划外的 Codex 每周用量重置和新入账的已保存重置，直到按 ⎋	用頂部三分之一的煙花疊加層慶祝計劃外的 Codex 每週用量重置和新入賬的已儲存重置，直到按 ⎋
+tui.colorfulMarkdown	使用主题的 ANSI 调色板按级别给标题着色，并着色粗体、斜体、行内代码和表头。关闭时只用一个标题颜色和普通粗体/斜体。	使用主題的 ANSI 調色盤按級別給標題著色，並著色粗體、斜體、行內程式碼和表頭。關閉時只用一個標題顏色和普通粗體/斜體。
+tui.copyOnSelect	松开鼠标时复制全屏文本选择（默认 true）。	鬆開滑鼠時複製全屏文字選擇（預設 true）。
+tui.exitTranscript	退出时把对话写入普通屏幕。关闭则恢复原屏幕而不追加。	退出時把對話寫入普通螢幕。關閉則恢復原螢幕而不追加。
+tui.fullscreenMouse	使用鼠标进行对话选择、滚动条和滚轮。关闭则把选择交给终端；改用键盘滚动。	使用滑鼠進行對話選擇、捲軸和滾輪。關閉則把選擇交給終端；改用鍵盤滾動。
+tui.hyperlinks	将路径和 URL 包装为 OSC 8 超链接以支持终端原生点击打开（auto：检测支持；off：从不；always：无条件）	將路徑和 URL 包裝為 OSC 8 超連結以支援終端原生點選開啟（auto：檢測支援；off：從不；always：無條件）
+tui.imeSafeCursor	把提示的底边框移到单独的一行，避免 macOS IME 预编辑把它顶开。需要“显示硬件光标”。	把提示的底邊框移到單獨的一行，避免 macOS IME 預編輯把它頂開。需要“顯示硬體游標”。
+tui.maxFps	TUI 重绘频率上限，包括流式文本。按键回显保持 30 fps，因此输入所在窗格保持响应	TUI 重繪頻率上限，包括流式文字。按鍵回顯保持 30 fps，因此輸入所在窗格保持響應
+tui.motion	对旋转指示器、微光、装饰性闪烁/淡出以及设置和启动画面的统一开关。流式文本不受影响（见“最大每秒帧数”）。你设置的旋转间隔仍然优先	對旋轉指示器、微光、裝飾性閃爍/淡出以及設定和啟動畫面的統一開關。流式文字不受影響（見“最大每秒幀數”）。你設定的旋轉間隔仍然優先
+tui.mouse	在主会话中捕获鼠标点击，使实时子 agent 卡片和 HUD 行可点击聚焦并带悬停高亮，且扩展拥有链接的点击能到达其扩展（不开鼠标时用链接提示键选择）。开启后原生文本选择变为 ⇧+拖动；内联模式下鼠标捕获会停止原生滚轮滚动——终端改为把滚轮刻度报告给 omp——因此请用终端键盘回滚键滚动，或关闭此项	在主會話中捕獲滑鼠點選，使實時子 agent 卡片和 HUD 行可點選聚焦並帶懸停高亮，且擴充套件擁有連結的點選能到達其擴充套件（不開滑鼠時用連結提示鍵選擇）。開啟後原生文字選擇變為 ⇧+拖動；內聯模式下滑鼠捕獲會停止原生滾輪滾動——終端改為把滾輪刻度報告給 omp——因此請用終端鍵盤迴滾鍵滾動，或關閉此項
+tui.reactions	邀请 agent 在其气泡上用表情徽章回应你的消息	邀請 agent 在其氣泡上用表情徽章回應你的訊息
+tui.renderEmbeds	邀请 agent 用 <img> 显示图片、用 <iframe> 显示网页，并在支持图形的终端中内联绘制它们（包括远程地址）	邀請 agent 用 <img> 顯示圖片、用 <iframe> 顯示網頁，並在支援圖形的終端中內聯繪製它們（包括遠端地址）
+tui.renderMermaid	将 Mermaid 围栏代码块渲染为 ASCII 图表	將 Mermaid 圍欄程式碼塊渲染為 ASCII 圖表
+tui.renderSvg	邀请 agent 用 SVG 绘制图表，并在支持图形的终端中内联渲染为图片	邀請 agent 用 SVG 繪製圖表，並在支援圖形的終端中內聯渲染為圖片
+tui.resizeScrollback	终端缩放稳定后如何刷新保留在终端回滚中的对话行	終端縮放穩定後如何重新整理保留在終端回滾中的對話行
+tui.screen	纯终端中会话绘制的位置（Tern 自行绘制）：inline 把对话留在终端回滚中；fullscreen 使用备用屏幕，输入框固定在底部，对话在 omp 内滚动（PgUp/PgDn、Ctrl+Home/Ctrl+End、鼠标滚轮），退出时写入终端，除非关闭“全屏退出对话记录”。拖动选择文本；双击选词，三击选行。⇧+拖动（iTerm2 中 Option+拖动）绕过 omp 选择	純終端中會話繪製的位置（Tern 自行繪製）：inline 把對話留在終端回滾中；fullscreen 使用備用螢幕，輸入框固定在底部，對話在 omp 內滾動（PgUp/PgDn、Ctrl+Home/Ctrl+End、滑鼠滾輪），退出時寫入終端，除非關閉“全屏退出對話記錄”。拖動選擇文字；雙擊選詞，三擊選行。⇧+拖動（iTerm2 中 Option+拖動）繞過 omp 選擇
+tui.scrollbar	有溢出时显示全屏滚动条（默认 true）。	有溢位時顯示全屏捲軸（預設 true）。
+tui.showLinkUrl	在具名 Markdown 链接后的括号中显示目标 URL；关闭只会在终端超链接使标签可点击时隐藏它	在具名 Markdown 連結後的括號中顯示目標 URL；關閉只會在終端超連結使標籤可點選時隱藏它
+tui.spinnerInterval	所有旋转指示器（包括终端标题）的帧间隔毫秒数；0 显示静态字形。未设置跟随“动态效果”	所有旋轉指示器（包括終端標題）的幀間隔毫秒數；0 顯示靜態字形。未設定跟隨“動態效果”
+tui.textSizing	使用 Kitty 的 OSC 66 文本缩放协议以 2 倍大小渲染 Markdown H1 标题。仅在 Kitty 终端生效；其他终端忽略。默认关闭。	使用 Kitty 的 OSC 66 文字縮放協議以 2 倍大小渲染 Markdown H1 標題。僅在 Kitty 終端生效；其他終端忽略。預設關閉。
+tui.tight	移除终端输出的标准一格水平内边距；消息气泡和工具框保留自身内边距	移除終端輸出的標準一格水平內邊距；訊息氣泡和工具框保留自身內邊距
+tui.titlePrefix	放在 omp 终端标题前的文本（例如每个配置一个 emoji，'🔵 π > project'）；留空则无。扩展自己的标题原样显示	放在 omp 終端標題前的文字（例如每個配置一個 emoji，'🔵 π > project'）；留空則無。擴充套件自己的標題原樣顯示
+tui.titleSpinner	终端标题中工作状态旋转指示器的字形集——居中盲文扫描、经典盲文扫描、填充月亮、单点循环或 ASCII 安全线条	終端標題中工作狀態旋轉指示器的字形集——居中盲文掃描、經典盲文掃描、填充月亮、單點迴圈或 ASCII 安全線條
+tui.titleState	在终端标题分隔符中显示 agent 运行状态——工作时动画旋转（WSL 和 VS Code 下为静态 ':'），轮到你时为 '>'，agent 等待你时为 '!'	在終端標題分隔符中顯示 agent 執行狀態——工作時動畫旋轉（WSL 和 VS Code 下為靜態 ':'），輪到你時為 '>'，agent 等待你時為 '!'
+tui.vimMode	模态提示编辑。⎋ 离开插入模式；普通模式支持 hjkl、0、$、^、w、b、e、gg、G、计数、x/D/C、dd/yy、p 和 u；操作符接受动作或文本对象（diw、ca(、dap）；v/V 启动可视选择，y 复制，d 删除	模態提示編輯。⎋ 離開插入模式；普通模式支援 hjkl、0、$、^、w、b、e、gg、G、計數、x/D/C、dd/yy、p 和 u；運算子接受動作或文字物件（diw、ca(、dap）；v/V 啟動可視選擇，y 複製，d 刪除
+tui.vimModeDisplay	状态栏中如何显示当前 Vim 模式	狀態列中如何顯示當前 Vim 模式
+tui.vimShowCommand	在状态栏显示正在输入的命令，类似 Vim 的 showcmd：15d 在最后的 d 之前。即使模式指示器隐藏也显示	在狀態列顯示正在輸入的命令，類似 Vim 的 showcmd：15d 在最後的 d 之前。即使模式指示器隱藏也顯示
+tui.vimStartMode	每个新提示启动时的模式：启动时、每次发送消息后以及对话框文本框中	每個新提示啟動時的模式：啟動時、每次傳送訊息後以及對話方塊文字框中
+tui.vimYankToClipboard	每次 Vim 复制（yank）也复制到系统剪贴板，如同 Vim 的 clipboard=unnamed。关闭时只有 "+y 和 "*y 会复制	每次 Vim 複製（yank）也複製到系統剪貼簿，如同 Vim 的 clipboard=unnamed。關閉時只有 "+y 和 "*y 會複製
+tui.wheelLines	全屏滚轮每次报告的滚轮行数；零跟随手势速度。	全屏滾輪每次報告的滾輪行數；零跟隨手勢速度。
+update.auto	启动时在后台安装 omp 更新；下次启动运行新版本	啟動時在後臺安裝 omp 更新；下次啟動執行新版本
+update.channel	omp update 和启动更新检查使用的更新通道	omp update 和啟動更新檢查使用的更新通道
+usage.refreshInterval	omp 多久轮询提供商用量端点以更新状态栏配额和账号排名。off：无后台轮询；用量来自响应头、/usage 和重置。auth broker 按自己的时间表轮询	omp 多久輪詢提供商用量端點以更新狀態列配額和賬號排名。off：無後臺輪詢；用量來自響應頭、/usage 和重置。auth broker 按自己的時間表輪詢
+vault.enabled	启用 vault:// 内部 URL，通过 Obsidian CLI 读取和编辑 Obsidian 库内容。禁用时拒绝解析 vault://，系统提示中也省略 vault:// 条目。	啟用 vault:// 內部 URL，透過 Obsidian CLI 讀取和編輯 Obsidian 庫內容。禁用時拒絕解析 vault://，系統提示中也省略 vault:// 條目。
+wait.idleTimeout	`wait` 在 agent 自己的后台作业和服务没有新进展时阻塞多久后返回仍在运行的快照。阶梯：5 秒，连续等待则为 4 分钟。指定时长：每次都使用该窗口。none：只有作业或服务完成、消息、引导或中断才结束等待。等待回复保持阶梯	`wait` 在 agent 自己的後臺作業和服務沒有新進展時阻塞多久後返回仍在執行的快照。階梯：5 秒，連續等待則為 4 分鐘。指定時長：每次都使用該視窗。none：只有作業或服務完成、訊息、引導或中斷才結束等待。等待回覆保持階梯
+web_search.enabled	启用 web_search 工具获取实时网页结果	啟用 web_search 工具獲取實時網頁結果
+workspace.additionalDirectories	作为额外根添加到每个会话的额外工作区目录（多根工作区）。可通过 /add-dir 和 /remove-dir 实时管理。路径相对 cwd 解析；建议使用绝对路径。agent 会得知这些根存在并可读取/grep/glob 它们。	作為額外根新增到每個會話的額外工作區目錄（多根工作區）。可透過 /add-dir 和 /remove-dir 實時管理。路徑相對 cwd 解析；建議使用絕對路徑。agent 會得知這些根存在並可讀取/grep/glob 它們。
+worktree.base	agent 管理工作树的基础目录——任务隔离副本、`github` PR 检出和 `omp worktree` 清理都在这里。未设置使用 ~/.omp/wt。必须是绝对路径或 ~ 相对路径；相对路径被忽略。OMP_WORKTREE_DIR 环境变量可覆盖。	agent 管理工作樹的基礎目錄——任務隔離副本、`github` PR 檢出和 `omp worktree` 清理都在這裡。未設定使用 ~/.omp/wt。必須是絕對路徑或 ~ 相對路徑；相對路徑被忽略。OMP_WORKTREE_DIR 環境變數可覆蓋。
+worktree.cleanSource	用 `/wt` 创建工作树时，把改动带过去后重置原检出的已跟踪改动并删除未跟踪文件	用 `/wt` 建立工作樹時，把改動帶過去後重置原檢出的已跟蹤改動並刪除未跟蹤檔案
+worktree.clone	bash 中 `github pr_checkout` 和 `git worktree add` 创建的新工作树以当前检出的写时复制克隆开始，使被忽略文件也带过去：构建产物（node_modules、target）以及 .env 和签名密钥等被忽略的秘密；文件系统不支持克隆时回退为普通检出	bash 中 `github pr_checkout` 和 `git worktree add` 建立的新工作樹以當前檢出的寫時複製克隆開始，使被忽略檔案也帶過去：構建產物（node_modules、target）以及 .env 和簽名金鑰等被忽略的秘密；檔案系統不支援克隆時回退為普通檢出
+worktree.onExit	退出时如何处理自 omp 启动以来创建的工作树（启动时或通过 `/wt`）	退出時如何處理自 omp 啟動以來建立的工作樹（啟動時或透過 `/wt`）
+worktree.onStart	新交互式会话是否在新建的链接工作树中启动	新互動式會話是否在新建的連結工作樹中啟動

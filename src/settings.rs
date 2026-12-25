@@ -49,6 +49,8 @@ pub struct SettingsState {
     pub omp_open: HashSet<String>,
     pub omp_drafts: HashMap<String, String>,
     pub omp_saving: HashSet<String>,
+    /// Keys whose JSON (array/record) value is expanded into the inline editor.
+    pub omp_json_open: HashSet<String>,
     pub file_name: String,
     pub file_doc: Option<backend::FileDoc>,
     pub file_content: String,
@@ -86,8 +88,8 @@ impl SettingsState {
         });
     }
 
-    pub fn visible_rows(&self) -> Vec<OmpRow> {
-        let q = self.omp_query.trim().to_ascii_lowercase();
+    pub fn visible_rows(&self, lang: Lang) -> Vec<OmpRow> {
+        let q = self.omp_query.trim().to_lowercase();
         self.omp_rows
             .iter()
             .filter(|r| {
@@ -102,8 +104,10 @@ impl SettingsState {
                     Value::Null => String::new(),
                     v => v.to_string(),
                 };
-                format!("{} {} {} {}", r.key, r.desc, r.ty, value_str)
-                    .to_ascii_lowercase()
+                let localized = crate::omp_i18n::desc(lang, &r.key, &r.desc);
+                let group = crate::omp_i18n::group(lang, &r.group);
+                format!("{} {} {} {} {} {}", r.key, r.desc, localized, group, r.ty, value_str)
+                    .to_lowercase()
                     .contains(&q)
             })
             .cloned()
@@ -313,14 +317,15 @@ impl NyxApp {
                     settings_card(ui, &pal, tr(lang, "omp integration", "omp 集成", "omp 整合"), tr(lang, "Nyx launches the real omp RPC worker found here. Leave empty to auto-detect.", "Nyx 会启动此处解析到的真实 omp RPC 工作进程。留空则自动检测。", "Nyx 會啟動此處解析到的真實 omp RPC 工作程序。留空則自動偵測。"), |ui| {
                         let mut path_input = self.cfg.omp_path.clone();
                         ui.horizontal(|ui| {
+                            let field_w = (ui.available_width() - 96.0).clamp(180.0, 430.0);
                             egui::Frame::new()
                                 .fill(Color32::from_rgb(10, 9, 16))
                                 .stroke(Stroke::new(1.0, pal.line))
                                 .corner_radius(CornerRadius::same(10))
                                 .inner_margin(Margin::symmetric(10, 6))
                                 .show(ui, |ui| {
-                                    ui.set_width(430.0);
-                                    ui.add(TextEdit::singleline(&mut path_input).frame(egui::Frame::NONE).desired_width(410.0).hint_text(RichText::new(tr(lang, "Auto-detect (omp on PATH)", "自动检测（PATH 中的 omp）", "自動偵測（PATH 中的 omp）")).color(pal.dim)).text_color(pal.text));
+                                    ui.set_width(field_w);
+                                    ui.add(TextEdit::singleline(&mut path_input).frame(egui::Frame::NONE).desired_width((field_w - 20.0).max(100.0)).hint_text(RichText::new(tr(lang, "Auto-detect (omp on PATH)", "自动检测（PATH 中的 omp）", "自動偵測（PATH 中的 omp）")).color(pal.dim)).text_color(pal.text));
                                 });
                             if button(ui, tr(lang, "Apply", "应用", "套用"), ButtonKind::Primary, true).clicked() {
                                 self.cfg.omp_path = path_input.trim().to_string();
@@ -373,7 +378,6 @@ impl NyxApp {
             ToggleField::ShowThinking => self.cfg.show_thinking,
             ToggleField::Timestamps => self.cfg.show_timestamps,
             ToggleField::Welcome => self.cfg.show_welcome,
-            ToggleField::ExpandTools => self.cfg.expand_tools,
         }
     }
 
@@ -382,7 +386,6 @@ impl NyxApp {
             ToggleField::ShowThinking => self.cfg.show_thinking = value,
             ToggleField::Timestamps => self.cfg.show_timestamps = value,
             ToggleField::Welcome => self.cfg.show_welcome = value,
-            ToggleField::ExpandTools => self.cfg.expand_tools = value,
         }
         self.save_cfg();
     }
@@ -447,7 +450,7 @@ impl NyxApp {
                         }
                         ui.add_space(2.0);
                         let total = self.settings.omp_all.len();
-                        let shown = self.settings.visible_rows().len();
+                        let shown = self.settings.visible_rows(lang).len();
                         egui::Frame::new()
                             .fill(alpha(pal.surface2, 200))
                             .stroke(Stroke::new(1.0, pal.line))
@@ -501,7 +504,7 @@ impl NyxApp {
                     });
                     return;
                 }
-                let rows = self.settings.visible_rows();
+                let rows = self.settings.visible_rows(lang);
                 if rows.is_empty() && self.settings.omp_loaded {
                     empty_state(ui, Icon::Search, tr(lang, "No matching settings", "没有匹配的设置", "沒有符合的設定"), tr(lang, "Try a different search or turn off “Only changed”.", "换一个搜索词，或关闭“仅已修改”。", "換一個搜尋詞，或關閉「僅已修改」。"));
                     return;
@@ -527,8 +530,8 @@ impl NyxApp {
                             ui.painter().rect_filled(h_resp.0, CornerRadius::same(9), alpha(pal.surface2, (hover * 170.0) as u8));
                         }
                         paint_icon(ui.painter(), egui::Rect::from_min_size(egui::Pos2::new(h_resp.0.left() + 8.0, h_resp.0.center().y - 6.0), Vec2::splat(12.0)), if open { Icon::ChevronDown } else { Icon::ChevronRight }, pal.muted);
-                        let gname = if group == "general" { tr(lang, "General", "通用", "一般") } else { group.as_str() };
-                        let tg = ui.painter().layout_no_wrap(gname.to_string(), pal.display(15.5), pal.text);
+                        let gname = crate::omp_i18n::group(lang, group);
+                        let tg = ui.painter().layout_no_wrap(gname, pal.display(15.5), pal.text);
                         let tgw = tg.size().x;
                         ui.painter().galley(egui::Pos2::new(h_resp.0.left() + 28.0, h_resp.0.center().y - tg.size().y / 2.0), tg, pal.text);
                         let count = ui.painter().layout_no_wrap(rows.len().to_string(), pal.mono(11.0), pal.dim);
@@ -580,13 +583,23 @@ impl NyxApp {
 
     fn render_omp_row(&mut self, ui: &mut Ui, ctx: &egui::Context, row: &OmpRow) {
         let pal = self.pal;
+        let lang = self.lang;
         let key = row.key.clone();
         let saving = self.settings.omp_saving.contains(&key);
         let changed = row.changed;
         let ty = row.ty.clone();
+        let is_json = ty == "array" || ty == "record";
         let original = if row.redacted && ty != "boolean" { String::new() } else { value_to_input(&row.value, &ty) };
-        let mut draft = self.settings.omp_drafts.get(&key).cloned().unwrap_or_else(|| original.clone());
+        let pretty_original = if is_json { pretty_json_value(&row.value) } else { original.clone() };
+        let json_open = is_json && self.settings.omp_json_open.contains(&key);
+        let mut draft = if is_json {
+            self.settings.omp_drafts.get(&key).cloned().unwrap_or_else(|| pretty_original.clone())
+        } else {
+            self.settings.omp_drafts.get(&key).cloned().unwrap_or_else(|| original.clone())
+        };
         let mut commit: Option<Option<String>> = None;
+        let mut toggle_json: Option<bool> = None;
+        let desc = crate::omp_i18n::desc(lang, &key, &row.desc);
         ui.add_space(13.0);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -608,9 +621,9 @@ impl NyxApp {
                     ui.add(egui::Label::new(RichText::new(&key).font(pal.mono(12.2)).color(if changed { pal.accent2 } else { pal.text })));
                     ui.add(egui::Label::new(RichText::new(ty.to_uppercase()).size(10.0).color(pal.dim)));
                 });
-                if !row.desc.is_empty() {
+                if !desc.is_empty() {
                     ui.add_space(4.0);
-                    widgets::paragraph(ui, &row.desc, 12.2, pal.muted, left_w);
+                    widgets::paragraph(ui, &desc, 12.2, pal.muted, left_w);
                 }
             });
             ui.add_space(col_gap);
@@ -618,7 +631,7 @@ impl NyxApp {
                 ui.set_width(right_w);
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if changed {
-                        if icon_button(ui, Icon::Refresh, false, !saving, tr(self.lang, "Reset to default", "重置为默认值", "重設為預設值")).clicked() {
+                        if icon_button(ui, Icon::Refresh, false, !saving, tr(lang, "Reset to default", "重置为默认值", "重設為預設值")).clicked() {
                             commit = Some(None);
                         }
                     }
@@ -653,30 +666,16 @@ impl NyxApp {
                                 if draft.trim().parse::<f64>().is_ok() {
                                     commit = Some(Some(draft.trim().to_string()));
                                 } else {
-                                    self.toast(format!("{key}: {}", tr(self.lang, "not a number", "不是有效数字", "不是有效數字")), ToastKind::Error);
+                                    self.toast(format!("{key}: {}", tr(lang, "not a number", "不是有效数字", "不是有效數字")), ToastKind::Error);
                                     commit = None;
                                 }
                             }
                         }
                         "array" | "record" => {
-                            let resp = ui.add(
-                                TextEdit::singleline(&mut draft)
-                                    .id_salt(("omp-json", &key))
-                                    .frame(field_frame())
-                                    .desired_width(168.0)
-                                    .font(pal.mono(11.6))
-                                    .text_color(pal.text)
-                                    .hint_text(RichText::new(if ty == "array" { "[]" } else { "{}" }).color(pal.dim)),
-                            );
-                            if resp.lost_focus() && draft != original {
-                                let check = serde_json::from_str::<Value>(&draft)
-                                    .map(|v| if ty == "array" { v.is_array() } else { v.is_object() })
-                                    .unwrap_or(false);
-                                if check {
-                                    commit = Some(Some(draft.trim().to_string()));
-                                } else {
-                                    self.toast(format!("{key}: {}", tr(self.lang, "invalid JSON value", "JSON 值无效", "JSON 值無效")), ToastKind::Error);
-                                }
+                            let summary = json_summary(&row.value, &ty, lang);
+                            let resp = json_field_button(ui, &pal, &summary, json_open, !saving);
+                            if resp.clicked() {
+                                toggle_json = Some(!json_open);
                             }
                         }
                         _ => {
@@ -691,7 +690,7 @@ impl NyxApp {
                                     .hint_text(if row.redacted {
                                         RichText::new("•••••••• (set)").color(pal.dim)
                                     } else if ty == "enum" {
-                                        RichText::new(tr(self.lang, "enum value", "枚举值", "列舉值")).color(pal.dim)
+                                        RichText::new(tr(lang, "enum value", "枚举值", "列舉值")).color(pal.dim)
                                     } else {
                                         RichText::new("").color(pal.dim)
                                     }),
@@ -705,14 +704,130 @@ impl NyxApp {
             });
             ui.add_space(16.0);
         });
-        ui.add_space(13.0);
-        if draft != original || self.settings.omp_drafts.contains_key(&key) {
-            self.settings.omp_drafts.insert(key.clone(), draft);
+
+        if is_json && json_open {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add_space(28.0);
+                let editor_w = (ui.available_width() - 16.0).max(280.0);
+                ui.allocate_ui_with_layout(Vec2::new(editor_w, 0.0), egui::Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(editor_w);
+                    let validation = validate_json_text(&draft, &ty, lang);
+                    let rows = draft.lines().count().clamp(3, 16);
+                    let mut apply_shortcut = false;
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(10, 9, 16))
+                        .stroke(Stroke::new(1.0, pal.line))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(0))
+                        .show(ui, |ui| {
+                            ui.set_width(editor_w);
+                            let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
+                                let mut job = crate::syntax::highlight(
+                                    buf.as_str(),
+                                    crate::syntax::SyntaxLang::Json,
+                                    pal.mono(12.2),
+                                    18.0,
+                                    &pal,
+                                );
+                                job.wrap.max_width = wrap_width;
+                                ui.fonts_mut(|f| f.layout_job(job))
+                            };
+                            let resp = TextEdit::multiline(&mut draft)
+                                .id_salt(("omp-json-editor", &key))
+                                .code_editor()
+                                .frame(egui::Frame::NONE)
+                                .margin(Margin::symmetric(10, 8))
+                                .desired_rows(rows)
+                                .desired_width((editor_w - 20.0).max(160.0))
+                                .layouter(&mut layouter)
+                                .show(ui);
+                            apply_shortcut = resp.response.has_focus()
+                                && ui.input(|i| {
+                                    i.key_pressed(egui::Key::Enter) && (i.modifiers.ctrl || i.modifiers.command)
+                                });
+                        });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        match &validation {
+                            Ok(_) => {
+                                ui.add(egui::Label::new(
+                                    RichText::new(tr(lang, "Valid JSON · Ctrl+Enter applies", "JSON 有效 · Ctrl+Enter 应用", "JSON 有效 · Ctrl+Enter 套用"))
+                                        .size(11.0)
+                                        .color(pal.dim),
+                                ));
+                            }
+                            Err(e) => {
+                                ui.add(egui::Label::new(
+                                    RichText::new(format!(
+                                        "{} {}",
+                                        tr(lang, "Invalid JSON:", "JSON 无效：", "JSON 無效："),
+                                        truncate_str(e, 96)
+                                    ))
+                                    .size(11.0)
+                                    .color(pal.red),
+                                ));
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            let can_apply = validation.is_ok() && draft.trim() != pretty_original.trim() && !saving;
+                            if button(ui, tr(lang, "Apply", "应用", "套用"), ButtonKind::Primary, can_apply).clicked()
+                                || (apply_shortcut && can_apply)
+                            {
+                                commit = Some(Some(draft.trim().to_string()));
+                            }
+                            if changed && button(ui, tr(lang, "Reset", "重置", "重設"), ButtonKind::Secondary, !saving).clicked() {
+                                commit = Some(None);
+                            }
+                        });
+                    });
+                });
+            });
+            ui.add_space(2.0);
         }
+
+        if is_json {
+            if json_open && draft != pretty_original {
+                self.settings.omp_drafts.insert(key.clone(), draft.clone());
+            } else if json_open {
+                self.settings.omp_drafts.remove(&key);
+            }
+        } else if draft != original || self.settings.omp_drafts.contains_key(&key) {
+            self.settings.omp_drafts.insert(key.clone(), draft.clone());
+        }
+
+        if let Some(open) = toggle_json {
+            if open {
+                self.settings.omp_json_open.insert(key.clone());
+                self.settings.omp_drafts.insert(key.clone(), pretty_original.clone());
+            } else {
+                let dirty = draft.trim() != pretty_original.trim();
+                if dirty && !saving {
+                    if validate_json_text(&draft, &ty, lang).is_ok() {
+                        commit = Some(Some(draft.trim().to_string()));
+                        self.settings.omp_json_open.remove(&key);
+                        self.settings.omp_drafts.remove(&key);
+                    } else {
+                        self.toast(
+                            format!("{key}: {}", tr(lang, "invalid JSON value", "JSON 值无效", "JSON 值無效")),
+                            ToastKind::Error,
+                        );
+                    }
+                } else if !dirty {
+                    self.settings.omp_json_open.remove(&key);
+                    self.settings.omp_drafts.remove(&key);
+                }
+            }
+        }
+
         if let Some(choice) = commit {
             self.settings.omp_drafts.remove(&key);
+            if is_json && choice.is_none() {
+                self.settings.omp_json_open.remove(&key);
+            }
             self.spawn_set_setting(ctx, key, choice);
         }
+        ui.add_space(13.0);
     }
 
     fn render_files_tab(&mut self, ui: &mut Ui, ctx: &egui::Context, lang: Lang) {
@@ -735,7 +850,8 @@ impl NyxApp {
             ui.set_width(avail);
             ui.allocate_ui_with_layout(Vec2::new(col_w, ui.available_height()), egui::Layout::top_down(Align::Min), |ui| {
                 ui.set_width(col_w);
-                ui.horizontal(|ui| {
+                // File selector tabs wrap instead of clipping the action buttons on narrow windows.
+                ui.horizontal_wrapped(|ui| {
                     for name in EDITABLE_OMP_FILES {
                         let active = self.settings.file_name == *name;
                         if segment_button(ui, &pal, name, active).clicked() && !active {
@@ -746,35 +862,40 @@ impl NyxApp {
                             self.spawn_file_read(ctx, (*name).to_string());
                         }
                     }
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let path = if doc_path.is_empty() { pretty_path(&self.agent_dir.join(&self.settings.file_name)) } else { doc_path.clone() };
+                    let actions_w = 290.0;
+                    let info_w = (col_w - actions_w).max(140.0);
+                    ui.allocate_ui_with_layout(Vec2::new(info_w, 0.0), egui::Layout::top_down(Align::Min), |ui| {
+                        ui.set_width(info_w);
+                        ui.add(
+                            egui::Label::new(RichText::new(path).font(pal.mono(10.8)).color(pal.muted))
+                                .truncate()
+                                .selectable(true),
+                        );
+                        ui.add_space(3.0);
+                        ui.horizontal(|ui| {
+                            if dirty {
+                                badge(ui, tr(lang, "UNSAVED", "未保存", "未儲存"), pal.amber);
+                            } else if !exists && self.settings.file_doc.is_some() {
+                                badge(ui, tr(lang, "NEW FILE", "新文件", "新檔案"), pal.muted);
+                            } else if self.settings.file_doc.is_some() {
+                                badge(ui, tr(lang, "SAVED", "已保存", "已儲存"), pal.green);
+                            }
+                            ui.add(egui::Label::new(RichText::new(tr(lang, "Saving keeps a .nyx.bak backup", "保存前会生成 .nyx.bak 备份", "儲存前會產生 .nyx.bak 備份")).size(10.4).color(pal.dim)));
+                        });
+                    });
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if button_icon(
-                            ui,
-                            Some(Icon::Save),
-                            if saving { tr(lang, "Saving…", "保存中…", "儲存中…") } else { tr(lang, "Save", "保存", "儲存") },
-                            ButtonKind::Primary,
-                            dirty && !saving && !loading,
-                        ).clicked() {
+                        let save_label = if saving { tr(lang, "Saving…", "保存中…", "儲存中…") } else { tr(lang, "Save", "保存", "儲存") };
+                        if button_icon(ui, Some(Icon::Save), save_label, ButtonKind::Primary, dirty && !saving && !loading).clicked() {
                             self.spawn_file_write(ctx);
                         }
                         if button_icon(ui, Some(Icon::Refresh), tr(lang, "Reload", "重新加载", "重新載入"), ButtonKind::Secondary, !loading && !saving).clicked() {
                             self.settings.file_doc = None;
                             self.spawn_file_read(ctx, self.settings.file_name.clone());
                         }
-                    });
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let path = if doc_path.is_empty() { pretty_path(&self.agent_dir.join(&self.settings.file_name)) } else { doc_path.clone() };
-                    ui.add(egui::Label::new(RichText::new(path).font(pal.mono(10.8)).color(pal.muted)).selectable(true));
-                    if dirty {
-                        badge(ui, tr(lang, "UNSAVED", "未保存", "未儲存"), pal.amber);
-                    } else if !exists && self.settings.file_doc.is_some() {
-                        badge(ui, tr(lang, "NEW FILE", "新文件", "新檔案"), pal.muted);
-                    } else if self.settings.file_doc.is_some() {
-                        badge(ui, tr(lang, "SAVED", "已保存", "已儲存"), pal.green);
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        ui.add(egui::Label::new(RichText::new(tr(lang, "Saving keeps a .nyx.bak backup", "保存前会生成 .nyx.bak 备份", "儲存前會產生 .nyx.bak 備份")).size(10.4).color(pal.dim)));
                     });
                 });
                 ui.add_space(8.0);
@@ -801,11 +922,20 @@ impl NyxApp {
                     return;
                 }
                 ui.add_space(2.0);
-                let max_h = (ui.available_height() - 12.0).max(300.0);
+                let max_h = (ui.available_height() - 12.0).max(240.0);
                 let mut content = std::mem::take(&mut self.settings.file_content);
                 let line_count = content.lines().count().max(1);
-                let editor_h = (line_count as f32 * 19.0 + 40.0).max(360.0);
-                let frame_resp = egui::Frame::new()
+                let line_h = 19.0;
+                let editor_h = (line_count as f32 * line_h + 16.0).max(240.0);
+                let syntax = crate::syntax::from_filename(&self.settings.file_name);
+                let longest = content.lines().map(|l| l.chars().count()).max().unwrap_or(0);
+                let text_w = ((longest as f32) * 7.8 + 80.0).max((col_w - 70.0).max(240.0));
+                let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap_width: f32| {
+                    let mut job = crate::syntax::highlight(buf.as_str(), syntax, pal.mono(12.8), line_h, &pal);
+                    job.wrap.max_width = f32::INFINITY;
+                    ui.fonts_mut(|f| f.layout_job(job))
+                };
+                egui::Frame::new()
                     .fill(Color32::from_rgb(10, 9, 16))
                     .stroke(Stroke::new(1.0, pal.line))
                     .corner_radius(CornerRadius::same(13))
@@ -814,31 +944,29 @@ impl NyxApp {
                         ui.set_width(ui.available_width());
                         ScrollArea::both().id_salt("omp-file-editor").max_height(max_h).auto_shrink([false, false]).show(ui, |ui| {
                             ui.horizontal_top(|ui| {
-                                // gutter
+                                // Gutter uses the same fixed 19px line height as the layouter above.
                                 let (gutter_rect, _) = ui.allocate_exact_size(Vec2::new(52.0, editor_h), Sense::hover());
                                 let painter = ui.painter_at(gutter_rect);
                                 painter.rect_filled(gutter_rect, CornerRadius::ZERO, Color32::from_rgb(8, 7, 13));
                                 painter.line_segment([egui::Pos2::new(gutter_rect.right() - 0.5, gutter_rect.top()), egui::Pos2::new(gutter_rect.right() - 0.5, gutter_rect.bottom())], Stroke::new(1.0, pal.line));
                                 for i in 0..line_count {
-                                    let y = gutter_rect.top() + 10.0 + i as f32 * 19.0;
                                     let g = painter.layout_no_wrap((i + 1).to_string(), pal.mono(10.8), pal.dim);
+                                    let y = gutter_rect.top() + 8.0 + i as f32 * line_h + (line_h - g.size().y) * 0.5;
                                     painter.galley(egui::Pos2::new(gutter_rect.right() - 10.0 - g.size().x, y), g, pal.dim);
                                 }
                                 let out = TextEdit::multiline(&mut content)
-                                    .id(egui::Id::new("nyx-file-editor-input"))
+                                    .id(egui::Id::unique("nyx-file-editor-input"))
                                     .code_editor()
                                     .frame(egui::Frame::NONE)
                                     .margin(Margin::symmetric(12, 8))
-                                    .desired_rows(line_count.max(30))
-                                    .desired_width(1800.0)
-                                    .font(pal.mono(12.8))
-                                    .text_color(pal.text2)
+                                    .desired_rows(line_count.max(1))
+                                    .desired_width(text_w)
+                                    .layouter(&mut layouter)
                                     .show(ui);
                                 let _ = out;
                             });
                         });
                     });
-                let _ = frame_resp;
                 self.settings.file_content = content;
                 ui.add_space(6.0);
             });
@@ -909,7 +1037,6 @@ impl NyxApp {
 #[derive(Clone, Copy)]
 enum ToggleField {
     ShowThinking,
-    ExpandTools,
     Timestamps,
     Welcome,
 }
@@ -983,6 +1110,11 @@ fn tab_button(ui: &mut Ui, _pal: &Palette, label: &str, active: bool) -> egui::R
     resp
 }
 
+/// Shared pill button used by the Agents and Integrations pages.
+pub fn segment_button_pub(ui: &mut Ui, pal: &Palette, label: &str, active: bool) -> egui::Response {
+    segment_button(ui, pal, label, active)
+}
+
 fn segment_button(ui: &mut Ui, pal: &Palette, label: &str, active: bool) -> egui::Response {
     let font = FontId::new(12.0, egui::FontFamily::Proportional);
     let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), pal.text).size().x + 24.0;
@@ -1017,6 +1149,98 @@ fn swatch(ui: &mut Ui, pal: &Palette, color: Color32, label: &str, active: bool)
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    resp
+}
+
+fn pretty_json_value(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        other => serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()),
+    }
+}
+
+fn json_summary(v: &Value, ty: &str, lang: Lang) -> String {
+    match v {
+        Value::Array(a) => format!("[ {} {} ]", a.len(), tr(lang, "items", "项", "項")),
+        Value::Object(o) => format!("{{ {} {} }}", o.len(), tr(lang, "keys", "键", "鍵")),
+        Value::Null => {
+            if ty == "array" {
+                "[]".into()
+            } else {
+                "{}".into()
+            }
+        }
+        other => truncate_str(&other.to_string(), 26),
+    }
+}
+
+fn validate_json_text(text: &str, ty: &str, lang: Lang) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err(tr(lang, "empty value", "值为空", "值為空").into());
+    }
+    let parsed: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if ty == "array" && !parsed.is_array() {
+        return Err(tr(lang, "expected a JSON array", "需要 JSON 数组", "需要 JSON 陣列").into());
+    }
+    if ty == "record" && !parsed.is_object() {
+        return Err(tr(lang, "expected a JSON object", "需要 JSON 对象", "需要 JSON 物件").into());
+    }
+    Ok(())
+}
+
+fn json_field_button(ui: &mut Ui, pal: &Palette, label: &str, open: bool, enabled: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(206.0, 34.0),
+        if enabled { Sense::click() } else { Sense::hover() },
+    );
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("jh"), resp.hovered() && enabled, 0.12);
+    let stroke = if open || hover > 0.0 {
+        alpha(pal.accent, if open { 140 } else { (hover * 110.0) as u8 })
+    } else {
+        pal.line
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(9), Color32::from_rgb(11, 10, 18));
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(9),
+        Stroke::new(1.0, stroke),
+        StrokeKind::Inside,
+    );
+    let chev = egui::Rect::from_min_size(Pos2::new(rect.right() - 22.0, rect.center().y - 6.0), Vec2::splat(12.0));
+    paint_icon(ui.painter(), chev, if open { Icon::ChevronDown } else { Icon::ChevronRight }, pal.muted);
+    let max_w = (rect.width() - 38.0).max(24.0);
+    let font = pal.mono(11.6);
+    let mut fitted = label.to_string();
+    if ui.painter().layout_no_wrap(fitted.clone(), font.clone(), pal.text2).size().x > max_w {
+        let mut chars: Vec<char> = label.chars().collect();
+        while chars.len() > 1 {
+            chars.pop();
+            let cand = format!("{}…", chars.iter().collect::<String>());
+            if ui
+                .painter()
+                .layout_no_wrap(cand.clone(), font.clone(), pal.text2)
+                .size()
+                .x
+                <= max_w
+            {
+                fitted = cand;
+                break;
+            }
+            fitted = cand;
+        }
+    }
+    let g = ui.painter().layout_no_wrap(fitted, font, pal.text2);
+    ui.painter().galley(
+        Pos2::new(rect.left() + 11.0, rect.center().y - g.size().y / 2.0),
+        g,
+        pal.text2,
+    );
+    if resp.hovered() && enabled {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let _ = pal;
     resp
 }
 

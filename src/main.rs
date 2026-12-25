@@ -37,16 +37,19 @@ fn main() -> eframe::Result {
         println!("Nyx {APP_VERSION}");
         return Ok(());
     }
-    for arg in &args {
-        eprintln!("nyx: unknown argument `{arg}` (try --help)");
-        std::process::exit(2);
-    }
+    let (startup, size) = match parse_startup_args(&args) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("nyx: {e} (try --help)");
+            std::process::exit(2);
+        }
+    };
 
     let viewport = egui::ViewportBuilder::default()
         .with_title("Nyx")
         .with_app_id("Nyx")
         .with_decorations(false)
-        .with_inner_size([1440.0, 900.0])
+        .with_inner_size([size.0, size.1])
         .with_min_inner_size([1024.0, 700.0])
         .with_icon(Arc::new(make_icon()));
 
@@ -59,8 +62,60 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Nyx",
         options,
-        Box::new(|cc| Ok(Box::new(NyxApp::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(NyxApp::new(cc, startup)))),
     )
+}
+
+fn parse_startup_args(args: &[String]) -> Result<(app::StartupOptions, (f32, f32)), String> {
+    let mut startup = app::StartupOptions { screenshot_delay_ms: 2500, ..Default::default() };
+    let mut size = (1440.0_f32, 900.0_f32);
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let mut next = |name: &str| -> Result<String, String> {
+            i += 1;
+            args.get(i).cloned().ok_or_else(|| format!("`{name}` requires a value"))
+        };
+        match arg {
+            "--screenshot" => startup.screenshot = Some(next("--screenshot")?.into()),
+            "--view" => {
+                let raw = next("--view")?;
+                startup.view = Some(app::View::from_name(&raw).ok_or_else(|| format!("unknown view `{raw}`"))?);
+            }
+            "--settings-tab" => {
+                let raw = next("--settings-tab")?;
+                startup.settings_tab = Some(
+                    crate::settings::SettingsTab::from_name(&raw)
+                        .ok_or_else(|| format!("unknown settings tab `{raw}`"))?,
+                );
+            }
+            "--lang" => {
+                let raw = next("--lang")?;
+                let code = match raw.as_str() {
+                    "en" | "English" => "en",
+                    "zh" | "zh-cn" | "zh-CN" | "简体中文" => "zh-CN",
+                    "zh-tw" | "zh-TW" | "繁體中文" => "zh-TW",
+                    other => other,
+                };
+                startup.lang = Some(crate::i18n::Lang::from_code(code));
+            }
+            "--delay-ms" => {
+                let raw = next("--delay-ms")?;
+                startup.screenshot_delay_ms = raw.parse().map_err(|_| format!("invalid --delay-ms `{raw}`"))?;
+            }
+            "--size" => {
+                let raw = next("--size")?;
+                let (w, h) = raw.split_once('x').ok_or_else(|| format!("invalid --size `{raw}` (expected WIDTHxHEIGHT)"))?;
+                size = (
+                    w.parse().map_err(|_| format!("invalid width in --size `{raw}`"))?,
+                    h.parse().map_err(|_| format!("invalid height in --size `{raw}`"))?,
+                );
+            }
+            other => return Err(format!("unknown argument `{other}`")),
+        }
+        i += 1;
+    }
+    Ok((startup, size))
 }
 
 fn print_help() {
@@ -75,8 +130,14 @@ settings from `omp config path` (normally ~/.omp/agent), and keeps Nyx
 preferences in ~/.nyx/config.json. No local server or browser is involved.
 
 OPTIONS:
-    -h, --help      Show help
-    -V, --version   Show version
+    -h, --help               Show help
+    -V, --version            Show version
+    --screenshot <PATH>      Render the framebuffer to a PNG and exit (QA / headless capture)
+    --view <VIEW>            Startup view: chat|sessions|models|usage|agents|workers|integrations|settings
+    --settings-tab <TAB>     Settings tab: general|omp|files|shortcuts|updates
+    --lang <CODE>            Override UI language: en|zh-CN|zh-TW
+    --delay-ms <N>           Delay before --screenshot capture (default 2500)
+    --size <WxH>             Initial inner window size (default 1440x900)
 "
     );
 }

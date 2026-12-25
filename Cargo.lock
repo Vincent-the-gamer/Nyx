@@ -1921,6 +1921,7 @@ dependencies = [
  "chrono",
  "eframe",
  "image",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tray-icon",

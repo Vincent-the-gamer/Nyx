@@ -703,92 +703,51 @@ impl NyxApp {
                     ui.add_space(14.0);
                 }
 
-                let avail = ui.available_width();
-                let left_w = (avail * 0.47 - 7.0).max(380.0);
-                let right_w = avail - left_w - 14.0;
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(Vec2::new(left_w, 0.0), egui::Layout::top_down(Align::Min), |ui| {
-                        ui.set_width(left_w);
-                        ui.horizontal(|ui| {
-                            ui.add(egui::Label::new(RichText::new(tr(lang, "Limits", "额度限制", "額度限制")).font(pal.display(18.0)).color(pal.text)));
-                            if let Some(g) = usage.as_ref().and_then(|u| u.get("generatedAt")).and_then(Value::as_u64) {
-                                ui.add(egui::Label::new(RichText::new(backend::rel_time(g, lang)).size(10.8).color(pal.dim)));
-                            }
-                        });
-                        ui.add_space(8.0);
-                        report_section(ui, &pal, lang, usage.as_ref());
-                        if let Some(u) = &usage {
-                            raw_json_block(ui, &pal, "usage", u);
-                        }
-                        ui.add_space(10.0);
-                    });
-                    ui.add_space(14.0);
-                    ui.allocate_ui_with_layout(Vec2::new(right_w, 0.0), egui::Layout::top_down(Align::Min), |ui| {
-                        ui.set_width(right_w);
-                        ui.horizontal(|ui| {
-                            ui.add(egui::Label::new(RichText::new(tr(lang, "Stats by model", "按模型统计", "依模型統計")).font(pal.display(18.0)).color(pal.text)));
-                            if let Some(ts) = overall.and_then(|o| o.get("lastTimestamp")).and_then(Value::as_u64) {
-                                ui.add(egui::Label::new(RichText::new(backend::rel_time(ts, lang)).size(10.8).color(pal.dim)));
-                            }
-                        });
-                        ui.add_space(8.0);
-                        if by_model.is_empty() {
-                            egui::Frame::new()
-                                .fill(alpha(pal.surface, 190))
-                                .stroke(Stroke::new(1.0, pal.line))
-                                .corner_radius(CornerRadius::same(15))
-                                .inner_margin(Margin::same(16))
-                                .show(ui, |ui| {
-                                    ui.set_width(right_w - 32.0);
-                                    empty_state(ui, Icon::Usage, tr(lang, "No model spend yet", "还没有模型花费", "還沒有模型花費"), tr(lang, "omp stats will list per-model cost here.", "omp stats 会在这里列出各模型的费用。", "omp stats 會在這裡列出各模型的費用。"));
-                                });
-                        } else {
-                            let mut sorted = by_model.clone();
-                            sorted.sort_by(|a, b| {
-                                let ac = a.get("totalCost").and_then(Value::as_f64).unwrap_or(0.0);
-                                let bc = b.get("totalCost").and_then(Value::as_f64).unwrap_or(0.0);
-                                bc.partial_cmp(&ac).unwrap_or(std::cmp::Ordering::Equal)
-                            });
-                            egui::Frame::new()
-                                .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 232))
-                                .stroke(Stroke::new(1.0, pal.line))
-                                .corner_radius(CornerRadius::same(15))
-                                .inner_margin(Margin::symmetric(14, 6))
-                                .show(ui, |ui| {
-                                    ui.set_width(right_w - 28.0);
-                                    for (idx, m) in sorted.iter().take(16).enumerate() {
-                                        let model = m.get("model").and_then(Value::as_str).unwrap_or("unknown");
-                                        let provider = m.get("provider").and_then(Value::as_str).unwrap_or("");
-                                        let req = m.get("totalRequests").and_then(Value::as_u64).unwrap_or(0);
-                                        let cache = m.get("cacheRate").and_then(Value::as_f64).unwrap_or(0.0) * 100.0;
-                                        let tok = m.get("totalInputTokens").and_then(Value::as_u64).unwrap_or(0) + m.get("totalOutputTokens").and_then(Value::as_u64).unwrap_or(0);
-                                        let cost = m.get("totalCost").and_then(Value::as_f64).unwrap_or(0.0);
-                                        if idx > 0 {
-                                            ui.separator();
-                                        }
-                                        ui.add_space(6.0);
-                                        ui.horizontal(|ui| {
-                                            ui.vertical(|ui| {
-                                                ui.add(egui::Label::new(RichText::new(model).size(12.8).color(pal.text)));
-                                                ui.add(egui::Label::new(RichText::new(format!("{provider} · {} · cache {:.0}%", tr(lang, "{n} req", "{n} 次请求", "{n} 次請求").replace("{n}", &req.to_string()), cache)).size(10.8).color(pal.muted)));
-                                            });
-                                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                                ui.vertical(|ui| {
-                                                    ui.add(egui::Label::new(RichText::new(format_cost(cost)).size(12.4).color(pal.text)));
-                                                    ui.add(egui::Label::new(RichText::new(format!("{} tok", format_compact(tok))).size(10.5).color(pal.muted)));
-                                                });
-                                            });
-                                        });
-                                        ui.add_space(6.0);
-                                    }
-                                });
-                        }
-                        if let Some(s) = &stats {
-                            raw_json_block(ui, &pal, "stats", s);
-                        }
-                        ui.add_space(10.0);
-                    });
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(RichText::new(tr(lang, "Provider limits", "提供商额度", "供應商額度")).font(pal.display(20.0)).color(pal.text)));
+                    if let Some(g) = usage.as_ref().and_then(|u| u.get("generatedAt")).and_then(Value::as_u64) {
+                        ui.add_space(4.0);
+                        ui.add(egui::Label::new(RichText::new(backend::rel_time(g, lang)).size(10.8).color(pal.dim)));
+                    }
                 });
+                ui.add_space(2.0);
+                widgets::paragraph(
+                    ui,
+                    tr(
+                        lang,
+                        "Quota windows reported by omp for each connected account. API-key providers expose their own upstream windows when available.",
+                        "omp 为每个已连接账号返回的额度窗口。使用 API Key 的 provider 会在上游支持时显示各自的额度窗口。",
+                        "omp 為每個已連線帳號回傳的額度視窗。使用 API Key 的 provider 會在上游支援時顯示各自的額度視窗。",
+                    ),
+                    12.0,
+                    pal.muted,
+                    ui.available_width(),
+                );
+                ui.add_space(10.0);
+                report_section(ui, &pal, lang, usage.as_ref());
+
+                ui.add_space(18.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(RichText::new(tr(lang, "Stats by model", "按模型统计", "依模型統計")).font(pal.display(20.0)).color(pal.text)));
+                    if let Some(ts) = overall.and_then(|o| o.get("lastTimestamp")).and_then(Value::as_u64) {
+                        ui.add_space(4.0);
+                        ui.add(egui::Label::new(RichText::new(backend::rel_time(ts, lang)).size(10.8).color(pal.dim)));
+                    }
+                });
+                ui.add_space(10.0);
+                model_stats_section(ui, &pal, lang, &by_model);
+
+                if usage.is_some() || stats.is_some() {
+                    ui.add_space(16.0);
+                    ui.add(egui::Label::new(RichText::new(tr(lang, "Raw data", "原始数据", "原始資料")).font(pal.display(20.0)).color(pal.text)));
+                    ui.add_space(6.0);
+                    if let Some(u) = &usage {
+                        raw_json_block(ui, &pal, lang, "usage", u);
+                    }
+                    if let Some(st) = &stats {
+                        raw_json_block(ui, &pal, lang, "stats", st);
+                    }
+                }
                 if fetched_at > 0 {
                     ui.add_space(4.0);
                     ui.add(egui::Label::new(RichText::new(format!("{} · {}", tr(lang, "Fetched", "获取于", "取得於"), backend::rel_time(fetched_at, lang))).size(10.8).color(pal.dim)));
@@ -995,12 +954,10 @@ fn model_row(ui: &mut Ui, pal: &Palette, lang: Lang, m: &ModelInfo, selected: bo
     };
     ui.painter().rect_filled(rect, CornerRadius::same(11), fill);
     ui.painter().rect_stroke(rect, CornerRadius::same(11), Stroke::new(1.0, if selected { alpha(pal.accent, 90) } else { alpha(pal.line, 180) }), StrokeKind::Inside);
-    let letter = m.provider.chars().next().unwrap_or('?').to_ascii_uppercase().to_string();
     let tile = egui::Rect::from_min_size(egui::Pos2::new(rect.left() + 10.0, rect.center().y - 15.0), Vec2::splat(30.0));
     ui.painter().rect_filled(tile, CornerRadius::same(9), alpha(pal.surface3, 220));
     ui.painter().rect_stroke(tile, CornerRadius::same(9), Stroke::new(1.0, pal.line), StrokeKind::Inside);
-    let lg = ui.painter().layout_no_wrap(letter, pal.display(14.0), pal.accent2);
-    ui.painter().galley(tile.center() - lg.size() / 2.0, lg, pal.accent2);
+    paint_icon(ui.painter(), tile.shrink(7.0), widgets::provider_icon(&m.provider), pal.accent2);
     let name = m.display_name();
     let ng = ui.painter().layout_no_wrap(truncate(&name, 46), FontId::new(13.0, egui::FontFamily::Proportional), pal.text);
     ui.painter().galley(egui::Pos2::new(tile.right() + 10.0, rect.top() + 10.0), ng, pal.text);
@@ -1091,6 +1048,178 @@ fn error_card(ui: &mut Ui, pal: &Palette, title: &str, body: &str, _retry: &mut 
         });
 }
 
+#[derive(Clone, Debug, Default)]
+struct LimitInfo {
+    label: String,
+    ratio: f32,
+    detail: String,
+    reset: Option<String>,
+    status: Option<String>,
+    notes: Vec<String>,
+}
+
+fn json_f64(v: &Value, key: &str) -> Option<f64> {
+    v.get(key).and_then(|x| x.as_f64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
+}
+
+fn parse_limit(item: &Value) -> LimitInfo {
+    let amount = item.get("amount").unwrap_or(item);
+    let unit = amount.get("unit").or_else(|| item.get("unit")).and_then(Value::as_str).unwrap_or("");
+    let used = json_f64(amount, "used").or_else(|| json_f64(item, "used"));
+    let limit = json_f64(amount, "limit").or_else(|| json_f64(item, "limit"));
+    let remaining = json_f64(amount, "remaining").or_else(|| json_f64(item, "remaining"));
+    let used_fraction = json_f64(amount, "usedFraction")
+        .or_else(|| json_f64(item, "usedFraction"))
+        .or_else(|| json_f64(item, "usedPercent").map(|p| p / 100.0))
+        .or_else(|| if unit == "percent" { used.map(|u| u / 100.0) } else { None })
+        .or_else(|| match (used, limit) {
+            (Some(u), Some(l)) if l > 0.0 => Some(u / l),
+            _ => None,
+        })
+        .or_else(|| json_f64(amount, "remainingFraction").or_else(|| json_f64(item, "remainingFraction")).map(|r| 1.0 - r))
+        .or_else(|| match (remaining, limit) {
+            (Some(r), Some(l)) if l > 0.0 => Some(1.0 - r / l),
+            _ => None,
+        });
+    let status = item.get("status").and_then(Value::as_str).map(str::to_string);
+    let exhausted = matches!(status.as_deref(), Some("exhausted" | "rate-limited"));
+    let ratio = used_fraction.unwrap_or(if exhausted { 1.0 } else { 0.0 }).clamp(0.0, 1.5) as f32;
+
+    let detail = if unit == "percent" || item.get("usedPercent").is_some() || json_f64(amount, "usedFraction").is_some() {
+        let pct = used
+            .or_else(|| json_f64(item, "usedPercent"))
+            .map(|u| u.round())
+            .unwrap_or_else(|| (used_fraction.unwrap_or(0.0) * 100.0).round());
+        let left = json_f64(amount, "remainingFraction")
+            .or_else(|| json_f64(item, "remainingFraction"))
+            .map(|r| (r * 100.0).round())
+            .unwrap_or_else(|| (100.0 - pct).max(0.0));
+        format!("{pct:.0}% used · {left:.0}% left")
+    } else {
+        match (used, limit, remaining) {
+            (Some(u), Some(l), _) => format!("{u:.1} / {l:.1} {unit}"),
+            (_, Some(l), Some(r)) => format!("{r:.1} / {l:.1} {unit} left"),
+            (Some(u), _, _) => format!("{u:.1} {unit} used"),
+            (_, _, Some(r)) => format!("{r:.1} {unit} left"),
+            _ => String::new(),
+        }
+    };
+
+    let notes = item
+        .get("notes")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default();
+    LimitInfo {
+        label: item
+            .get("label")
+            .or_else(|| item.get("name"))
+            .or_else(|| item.get("title"))
+            .or_else(|| item.get("windowType"))
+            .and_then(Value::as_str)
+            .unwrap_or("window")
+            .to_string(),
+        ratio,
+        detail,
+        reset: limit_reset_text(item),
+        status,
+        notes,
+    }
+}
+
+fn limit_reset_text(item: &Value) -> Option<String> {
+    let value = item
+        .get("resetsAt")
+        .or_else(|| item.get("resetAt"))
+        .or_else(|| item.get("window").and_then(|w| w.get("resetsAt")))
+        .or_else(|| item.get("resetsIn"))?;
+    if let Some(ms) = value.as_u64() {
+        let ms = if ms < 100_000_000_000 { ms * 1000 } else { ms };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        if ms <= now {
+            return Some("resets now".into());
+        }
+        let mins = (ms - now) / 60_000;
+        let text = if mins < 1 {
+            "<1m".to_string()
+        } else if mins < 60 {
+            format!("{mins}m")
+        } else if mins < 24 * 60 {
+            format!("{}h {}m", mins / 60, mins % 60)
+        } else {
+            format!("{}d {}h", mins / (24 * 60), (mins % (24 * 60)) / 60)
+        };
+        return Some(format!("resets in {text}"));
+    }
+    value.as_str().map(|s| format!("resets {s}"))
+}
+
+fn model_stats_section(ui: &mut Ui, pal: &Palette, lang: Lang, by_model: &[Value]) {
+    if by_model.is_empty() {
+        egui::Frame::new()
+            .fill(alpha(pal.surface, 190))
+            .stroke(Stroke::new(1.0, pal.line))
+            .corner_radius(CornerRadius::same(15))
+            .inner_margin(Margin::same(16))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                empty_state(
+                    ui,
+                    Icon::Usage,
+                    tr(lang, "No model spend yet", "还没有模型花费", "還沒有模型花費"),
+                    tr(lang, "omp stats will list per-model cost here.", "omp stats 会在这里列出各模型的费用。", "omp stats 會在這裡列出各模型的費用。"),
+                );
+            });
+        return;
+    }
+    let mut sorted = by_model.to_vec();
+    sorted.sort_by(|a, b| {
+        let ac = a.get("totalCost").and_then(Value::as_f64).unwrap_or(0.0);
+        let bc = b.get("totalCost").and_then(Value::as_f64).unwrap_or(0.0);
+        bc.partial_cmp(&ac).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    egui::Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 232))
+        .stroke(Stroke::new(1.0, pal.line))
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(Margin::symmetric(18, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (idx, m) in sorted.iter().take(24).enumerate() {
+                let model = m.get("model").and_then(Value::as_str).unwrap_or("unknown");
+                let provider = m.get("provider").and_then(Value::as_str).unwrap_or("");
+                let req = m.get("totalRequests").and_then(Value::as_u64).unwrap_or(0);
+                let cache = m.get("cacheRate").and_then(Value::as_f64).unwrap_or(0.0) * 100.0;
+                let tok = m.get("totalInputTokens").and_then(Value::as_u64).unwrap_or(0)
+                    + m.get("totalOutputTokens").and_then(Value::as_u64).unwrap_or(0);
+                let cost = m.get("totalCost").and_then(Value::as_f64).unwrap_or(0.0);
+                if idx > 0 {
+                    ui.separator();
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.add(egui::Label::new(RichText::new(model).size(13.4).color(pal.text)));
+                        let req_label = tr(lang, "{n} req", "{n} 次请求", "{n} 次請求").replace("{n}", &req.to_string());
+                        ui.add(egui::Label::new(RichText::new(format!("{provider} · {req_label} · cache {cache:.0}%")).size(11.0).color(pal.muted)));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        ui.vertical(|ui| {
+                            ui.with_layout(egui::Layout::top_down(Align::Max), |ui| {
+                                ui.add(egui::Label::new(RichText::new(format_cost(cost)).size(13.0).color(pal.text)));
+                                ui.add(egui::Label::new(RichText::new(format!("{} tok", format_compact(tok))).size(10.8).color(pal.muted)));
+                            });
+                        });
+                    });
+                });
+                ui.add_space(8.0);
+            }
+        });
+}
+
 fn report_section(ui: &mut Ui, pal: &Palette, lang: Lang, usage: Option<&Value>) {
     let reports: Vec<Value> = usage
         .and_then(|u| u.get("reports"))
@@ -1105,11 +1234,15 @@ fn report_section(ui: &mut Ui, pal: &Palette, lang: Lang, usage: Option<&Value>)
             .inner_margin(Margin::same(16))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                empty_state(ui, Icon::Usage, tr(lang, "No provider limits", "没有提供商额度报告", "沒有供應商額度報告"), tr(lang, "omp returned no quota windows for the signed-in accounts.", "omp 没有为已登录账号返回额度窗口。", "omp 沒有為已登入帳號回傳額度視窗。"));
+                empty_state(
+                    ui,
+                    Icon::Usage,
+                    tr(lang, "No provider limits", "没有提供商额度报告", "沒有供應商額度報告"),
+                    tr(lang, "omp returned no quota windows for the connected accounts.", "omp 没有为已连接账号返回额度窗口。", "omp 沒有為已連線帳號回傳額度視窗。"),
+                );
             });
-        return;
     }
-    for rep in reports {
+    for rep in &reports {
         let title = rep
             .get("title")
             .or_else(|| rep.get("providerName"))
@@ -1117,16 +1250,30 @@ fn report_section(ui: &mut Ui, pal: &Palette, lang: Lang, usage: Option<&Value>)
             .or_else(|| rep.get("provider"))
             .and_then(Value::as_str)
             .unwrap_or("omp");
-        let account = rep.get("account").or_else(|| rep.get("email")).and_then(Value::as_str).unwrap_or("");
+        let account = rep
+            .get("account")
+            .or_else(|| rep.get("email"))
+            .or_else(|| rep.get("metadata").and_then(|m| m.get("email")))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let plan = rep
+            .get("metadata")
+            .and_then(|m| m.get("subscriptionPlan").or_else(|| m.get("planType")))
+            .and_then(Value::as_str)
+            .unwrap_or("");
         egui::Frame::new()
-            .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 232))
+            .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 238))
             .stroke(Stroke::new(1.0, pal.line))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::same(14))
+            .corner_radius(CornerRadius::same(16))
+            .inner_margin(Margin::symmetric(18, 14))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 4.0;
                 ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(RichText::new(title).size(13.5).color(pal.text)));
+                    ui.add(egui::Label::new(RichText::new(title).size(15.0).color(pal.text)));
+                    if !plan.is_empty() {
+                        badge(ui, plan, pal.accent2);
+                    }
                     if !account.is_empty() {
                         badge(ui, account, pal.muted);
                     }
@@ -1138,77 +1285,111 @@ fn report_section(ui: &mut Ui, pal: &Palette, lang: Lang, usage: Option<&Value>)
                     }
                 }
                 if items.is_empty() {
-                    ui.add_space(4.0);
-                    let compact = pretty_json(&rep, 400);
-                    ui.add(egui::Label::new(RichText::new(compact).font(pal.mono(10.4)).color(pal.muted)).selectable(true));
+                    ui.add_space(6.0);
+                    let compact = pretty_json(rep, 800);
+                    ui.add(egui::Label::new(RichText::new(compact).font(pal.mono(10.8)).color(pal.muted)).selectable(true));
                 }
-                for item in items {
-                    let label = item
-                        .get("label")
-                        .or_else(|| item.get("name"))
-                        .or_else(|| item.get("title"))
-                        .or_else(|| item.get("windowType"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("window");
-                    let used = item
-                        .get("used")
-                        .or_else(|| item.get("usedPercent"))
-                        .and_then(Value::as_f64);
-                    let limit = item.get("limit").and_then(Value::as_f64);
-                    let remaining = item.get("remaining").and_then(Value::as_f64);
-                    let ratio = if let Some(pct) = item.get("usedPercent").and_then(Value::as_f64) {
-                        pct / 100.0
-                    } else if let (Some(u), Some(l)) = (used, limit) {
-                        if l > 0.0 { u / l } else { 0.0 }
-                    } else if let (Some(r), Some(l)) = (remaining, limit) {
-                        if l > 0.0 { 1.0 - r / l } else { 0.0 }
-                    } else {
-                        0.0
-                    };
-                    let detail = match (used, limit, remaining) {
-                        (Some(u), Some(l), _) => format!("{:.1} / {:.1}", u, l),
-                        (_, _, Some(r)) => format!("{r:.1} left"),
-                        (Some(u), _, _) => format!("{u:.1} used"),
-                        _ => String::new(),
-                    };
-                    ui.add_space(7.0);
+                for item in &items {
+                    let info = parse_limit(item);
+                    ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(RichText::new(label).size(11.8).color(pal.text2)));
+                        ui.add(egui::Label::new(RichText::new(&info.label).size(13.0).color(pal.text)));
+                        if let Some(status) = info.status.as_deref() {
+                            if status == "exhausted" || status == "rate-limited" {
+                                badge(ui, tr(lang, "Limit reached", "已达上限", "已達上限"), pal.red);
+                            } else if status == "warning" {
+                                badge(ui, tr(lang, "Near limit", "接近上限", "接近上限"), pal.amber);
+                            }
+                        }
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if !detail.is_empty() {
-                                ui.add(egui::Label::new(RichText::new(detail).font(pal.mono(10.5)).color(pal.muted)));
+                            if !info.detail.is_empty() {
+                                ui.add(egui::Label::new(RichText::new(&info.detail).font(pal.mono(11.2)).color(if info.ratio >= 0.9 { pal.red } else { pal.text2 })));
                             }
                         });
                     });
-                    ui.add_space(3.0);
-                    let color = if ratio > 0.9 { pal.red } else if ratio > 0.7 { pal.amber } else { pal.accent };
-                    widgets::progress_bar(ui, ui.available_width(), ratio as f32, color);
-                    if let Some(reset) = item.get("resetsAt").or_else(|| item.get("resetAt")).or_else(|| item.get("resetsIn")).and_then(Value::as_str) {
-                        ui.add_space(2.0);
-                        ui.add(egui::Label::new(RichText::new(format!("{} · {reset}", tr(lang, "resets", "重置", "重設"))).size(9.8).color(pal.dim)));
+                    ui.add_space(5.0);
+                    let color = if info.ratio > 0.9 { pal.red } else if info.ratio > 0.7 { pal.amber } else { pal.accent };
+                    widgets::progress_bar(ui, ui.available_width(), info.ratio, color);
+                    if info.reset.is_some() || !info.notes.is_empty() {
+                        ui.add_space(3.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(reset) = &info.reset {
+                                let label = if let Some(rest) = reset.strip_prefix("resets in ") {
+                                    match lang {
+                                        Lang::En => format!("resets in {rest}"),
+                                        Lang::ZhCn => format!("{rest} 后重置"),
+                                        Lang::ZhTw => format!("{rest} 後重設"),
+                                    }
+                                } else if reset == "resets now" {
+                                    tr(lang, "resets now", "即将重置", "即將重設").to_string()
+                                } else if let Some(rest) = reset.strip_prefix("resets ") {
+                                    format!("{} {rest}", tr(lang, "resets", "重置", "重設"))
+                                } else {
+                                    reset.clone()
+                                };
+                                ui.add(egui::Label::new(RichText::new(label).size(10.2).color(pal.dim)));
+                            }
+                            for note in &info.notes {
+                                ui.add(egui::Label::new(RichText::new(note).size(10.2).color(pal.dim)));
+                            }
+                        });
                     }
+                }
+                if let Some(notes) = rep.get("notes").and_then(Value::as_array) {
+                    for note in notes.iter().filter_map(Value::as_str) {
+                        ui.add_space(4.0);
+                        ui.add(egui::Label::new(RichText::new(note).size(10.8).color(pal.muted)));
+                    }
+                }
+            });
+        ui.add_space(10.0);
+    }
+
+    let unreported = usage
+        .and_then(|u| u.get("accountsWithoutUsage"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if !unreported.is_empty() {
+        egui::Frame::new()
+            .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 225))
+            .stroke(Stroke::new(1.0, pal.line))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::symmetric(18, 12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(RichText::new(tr(lang, "Accounts without usage data", "暂无用量数据的账号", "暫無用量資料的帳號")).size(12.2).color(pal.text2)));
+                for a in &unreported {
+                    let provider = a.get("provider").and_then(Value::as_str).unwrap_or("account");
+                    let ident = a.get("email").or_else(|| a.get("accountId")).and_then(Value::as_str).unwrap_or("");
+                    ui.add(egui::Label::new(RichText::new(if ident.is_empty() { provider.to_string() } else { format!("{provider} · {ident}") }).size(11.4).color(pal.muted)));
                 }
             });
         ui.add_space(8.0);
     }
 }
 
-fn raw_json_block(ui: &mut Ui, pal: &Palette, label: &str, value: &Value) {
-    let text = pretty_json(value, 12000);
-    ui.add_space(8.0);
-    egui::CollapsingHeader::new(RichText::new(format!("{} JSON · {label}", tr(Lang::En, "Raw", "原始", "原始"))).size(11.0).color(pal.dim))
+fn raw_json_block(ui: &mut Ui, pal: &Palette, lang: Lang, label: &str, value: &Value) {
+    let text = pretty_json(value, 60000);
+    ui.add_space(6.0);
+    egui::CollapsingHeader::new(RichText::new(format!("{} JSON · {label}", tr(lang, "Raw", "原始", "原始"))).size(12.0).color(pal.text2))
         .id_salt(("raw", label))
         .show(ui, |ui| {
             egui::Frame::new()
                 .fill(Color32::from_rgb(10, 9, 16))
                 .stroke(Stroke::new(1.0, pal.line))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::same(10))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ScrollArea::vertical().id_salt(("raw-scroll", label)).max_height(280.0).show(ui, |ui| {
-                        ui.add(egui::Label::new(RichText::new(text).font(pal.mono(10.6)).color(pal.text2)).selectable(true));
-                    });
+                    ScrollArea::both()
+                        .id_salt(("raw-scroll", label))
+                        .max_height(420.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                            ui.add(egui::Label::new(RichText::new(text).font(pal.mono(11.2)).color(pal.text2)).selectable(true));
+                        });
                 });
         });
 }
@@ -1221,5 +1402,49 @@ pub fn truncate(s: &str, max: usize) -> String {
         let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
         out.push('…');
         out
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_opencode_go_nested_amount() {
+        let item = json!({
+            "id": "rolling-5h",
+            "label": "5 Hour limit",
+            "amount": {
+                "used": 45,
+                "usedFraction": 0.45,
+                "remainingFraction": 0.55,
+                "unit": "percent"
+            },
+            "status": "ok",
+            "window": {"id": "5h", "label": "5 Hour", "resetsAt": 1798189999000u64}
+        });
+        let info = parse_limit(&item);
+        assert_eq!(info.label, "5 Hour limit");
+        assert!((info.ratio - 0.45).abs() < 1e-5);
+        assert_eq!(info.detail, "45% used · 55% left");
+        assert!(info.reset.unwrap().starts_with("resets in "));
+    }
+
+    #[test]
+    fn exhausted_status_forces_full_bar() {
+        let item = json!({"label": "Weekly limit", "amount": {"unit": "percent"}, "status": "exhausted"});
+        let info = parse_limit(&item);
+        assert_eq!(info.ratio, 1.0);
+    }
+
+    #[test]
+    fn parses_flat_legacy_limit_fields() {
+        let item = json!({"name": "5h", "used": 30, "limit": 120, "resetsAt": "2026-12-26T00:00:00Z"});
+        let info = parse_limit(&item);
+        assert_eq!(info.label, "5h");
+        assert!((info.ratio - 0.25).abs() < 1e-5);
+        assert_eq!(info.detail, "30.0 / 120.0 ");
     }
 }

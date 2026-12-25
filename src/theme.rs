@@ -296,27 +296,36 @@ pub fn paint_background(
         return;
     }
 
-    // Constellation: stable pseudo-random layout, very slow parallax drift.
-    let count = 74usize;
-    let mut pts: Vec<(Pos2, f32)> = Vec::with_capacity(count);
+    // Constellation: stable pseudo-random layout with visible but calm motion. Each mote
+    // bounces between edges (triangle wave) so it stays continuous instead of wrapping/jumping.
+    let count = 88usize;
+    let mut pts: Vec<(Pos2, f32, f32)> = Vec::with_capacity(count);
+    let tri = |t: f32| {
+        let p = t.rem_euclid(1.0);
+        if p < 0.5 { p * 2.0 } else { 2.0 - p * 2.0 }
+    };
     for i in 0..count {
         let seed = (i as f32 * 12.9898 + 4.1414).sin() * 43758.547;
-        let x = seed.fract().abs();
+        let base_x = seed.fract().abs();
         let seed2 = (i as f32 * 78.233 + 1.3).sin() * 24634.634;
-        let y = seed2.fract().abs();
-        let drift_x = ((time * 0.035) + i as f32 * 0.7).sin() * 8.0;
-        let drift_y = ((time * 0.028) + i as f32 * 1.3).cos() * 6.0;
-        let p = Pos2::new(rect.left() + x * w + drift_x, rect.top() + y * h + drift_y);
-        let twinkle = 0.55 + 0.45 * ((time * 0.55) + i as f32 * 1.77).sin();
-        pts.push((p, twinkle));
+        let base_y = seed2.fract().abs();
+        let seed3 = (i as f32 * 39.425 + 7.7).sin() * 19021.17;
+        let speed_x = 0.0028 + seed3.fract().abs() * 0.0036;
+        let seed4 = (i as f32 * 93.989 + 2.1).sin() * 51293.77;
+        let speed_y = 0.0018 + seed4.fract().abs() * 0.0026;
+        let x = tri(base_x + time * speed_x);
+        let y = tri(base_y + time * speed_y);
+        let p = Pos2::new(rect.left() + x * w, rect.top() + y * h);
+        let twinkle = 0.5 + 0.5 * ((time * 1.15) + i as f32 * 1.77).sin();
+        pts.push((p, twinkle, 0.35 + seed4.fract().abs() * 0.65));
     }
 
     if mode == "aurora" {
-        // Fewer lines, just floating dust in the aurora.
-        for (idx, (p, twinkle)) in pts.iter().enumerate() {
+        // Fewer connection lines, just floating luminous dust in the aurora.
+        for (idx, (p, twinkle, depth)) in pts.iter().enumerate() {
             if idx % 2 == 0 {
                 let c = if idx % 5 == 0 { pal.accent2 } else { pal.accent3 };
-                painter.circle_filled(*p, 1.2 + twinkle * 0.8, alpha(c, (26.0 + twinkle * 46.0) as u8));
+                painter.circle_filled(*p, 1.1 + depth * 0.5 + twinkle * 1.1, alpha(c, (36.0 + twinkle * 82.0) as u8));
             }
         }
         return;
@@ -325,21 +334,24 @@ pub fn paint_background(
     for i in 0..pts.len() {
         for j in (i + 1)..pts.len() {
             let d = pts[i].0.distance(pts[j].0);
-            if d < 155.0 {
-                let a = ((1.0 - d / 155.0) * 26.0) as u8;
+            if d < 165.0 {
+                let a = ((1.0 - d / 165.0) * (24.0 + 10.0 * pts[i].1)) as u8;
                 painter.line_segment([pts[i].0, pts[j].0], Stroke::new(0.7, alpha(pal.accent3, a)));
             }
         }
     }
-    for (idx, (p, twinkle)) in pts.iter().enumerate() {
+    for (idx, (p, twinkle, depth)) in pts.iter().enumerate() {
         let color = match idx % 6 {
             0 => pal.accent2,
             1 => pal.accent3,
             _ => Color32::from_rgb(218, 212, 255),
         };
-        painter.circle_filled(*p, 0.8 + twinkle * 0.9, alpha(color, (34.0 + twinkle * 72.0) as u8));
-        if idx % 17 == 0 {
-            painter.circle_filled(*p, 4.5, alpha(color, 10));
+        // Smaller/farther motes stay dim; nearer ones pulse more strongly.
+        let radius = 0.8 + depth * 0.8 + twinkle * 1.25;
+        let alpha_v = 34.0 + depth * 38.0 + twinkle * 92.0;
+        if idx % 9 == 0 {
+            painter.circle_filled(*p, radius * 4.2, alpha(color, (10.0 + twinkle * 16.0) as u8));
         }
+        painter.circle_filled(*p, radius, alpha(color, alpha_v as u8));
     }
 }

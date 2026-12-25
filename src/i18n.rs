@@ -33,6 +33,11 @@ impl Lang {
     }
 }
 
+/// Platform shortcut modifier label for shortcut hints.
+pub fn mod_symbol() -> &'static str {
+    if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" }
+}
+
 pub fn tr(lang: Lang, en: &'static str, zh_cn: &'static str, zh_tw: &'static str) -> &'static str {
     match lang {
         Lang::En => en,

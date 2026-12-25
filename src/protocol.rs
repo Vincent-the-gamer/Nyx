@@ -21,6 +21,7 @@ pub struct ModelRef {
     pub provider: String,
     pub id: String,
     pub name: String,
+    pub context_window: Option<u64>,
 }
 
 impl ModelRef {
@@ -44,7 +45,7 @@ pub fn parse_model(v: &Value) -> Option<ModelRef> {
                 .split_once('/')
                 .map(|(a, b)| (a.to_string(), b.to_string()))
                 .unwrap_or_else(|| (String::new(), s.to_string()));
-            Some(ModelRef { provider, id: id.clone(), name: id })
+            Some(ModelRef { provider, id: id.clone(), name: id, context_window: None })
         }
         Value::Object(_) => {
             let provider = v.get("provider").and_then(Value::as_str).unwrap_or("").to_string();
@@ -59,7 +60,12 @@ pub fn parse_model(v: &Value) -> Option<ModelRef> {
                 return None;
             }
             let name = v.get("name").and_then(Value::as_str).unwrap_or(&id).to_string();
-            Some(ModelRef { provider, id, name })
+            let context_window = v
+                .get("contextWindow")
+                .or_else(|| v.get("contextWindowTokens"))
+                .and_then(Value::as_u64)
+                .filter(|w| *w > 0);
+            Some(ModelRef { provider, id, name, context_window })
         }
         _ => None,
     }
@@ -629,6 +635,12 @@ pub struct ChatState {
     pub queued_steering: Vec<String>,
     pub queued_follow: Vec<String>,
     pub todo_phases: Vec<Value>,
+    /// Live context-window occupancy, last seen from `get_state` / `get_session_stats`.
+    pub context_tokens: u64,
+    pub context_window: u64,
+    pub context_percent: Option<f32>,
+    /// Latest `get_session_stats` payload (tokens, cost, tool calls, …).
+    pub session_stats: Option<Value>,
     pub session_name: Option<String>,
     pub session_file: Option<String>,
     pub is_compacting: bool,
@@ -679,6 +691,10 @@ impl Default for ChatState {
             queued_steering: Vec::new(),
             queued_follow: Vec::new(),
             todo_phases: Vec::new(),
+            context_tokens: 0,
+            context_window: 0,
+            context_percent: None,
+            session_stats: None,
             session_name: None,
             session_file: None,
             is_compacting: false,
@@ -703,9 +719,90 @@ impl ChatState {
         *self = ChatState::default();
     }
 
+    fn apply_context_usage(&mut self, usage: &Value) {
+        if !usage.is_object() {
+            return;
+        }
+        if let Some(tokens) = usage.get("tokens").and_then(Value::as_u64) {
+            self.context_tokens = tokens;
+        }
+        if let Some(window) = usage.get("contextWindow").and_then(Value::as_u64).filter(|w| *w > 0) {
+            self.context_window = window;
+        }
+        self.context_percent = usage.get("percent").and_then(Value::as_f64).map(|p| p as f32);
+    }
+
+    pub fn apply_session_stats(&mut self, data: &Value) {
+        self.session_stats = Some(data.clone());
+        if let Some(usage) = data.get("contextUsage") {
+            self.apply_context_usage(usage);
+        }
+    }
+
+    /// Current context occupancy as a 0..1+ fraction, falling back to tokens/window and the
+    /// selected model's advertised window.
+    pub fn context_ratio(&self) -> Option<f32> {
+        if let Some(p) = self.context_percent {
+            return Some((p / 100.0).clamp(0.0, 1.5));
+        }
+        let window = self
+            .context_window
+            .max(self.model.as_ref().and_then(|m| m.context_window).unwrap_or(0));
+        if window > 0 {
+            Some(self.context_tokens as f32 / window as f32)
+        } else {
+            None
+        }
+    }
+
+    pub fn resolved_context_window(&self) -> u64 {
+        self.context_window
+            .max(self.model.as_ref().and_then(|m| m.context_window).unwrap_or(0))
+    }
+
+    /// (prompt tokens in, completion tokens out) across the session from `get_session_stats`.
+    pub fn session_tokens(&self) -> Option<(u64, u64)> {
+        let t = self.session_stats.as_ref()?.get("tokens")?;
+        let input = t.get("input").and_then(Value::as_u64).unwrap_or(0);
+        let cache_read = t.get("cacheRead").and_then(Value::as_u64).unwrap_or(0);
+        let cache_write = t.get("cacheWrite").and_then(Value::as_u64).unwrap_or(0);
+        let output = t.get("output").and_then(Value::as_u64).unwrap_or(0);
+        Some((input + cache_read + cache_write, output))
+    }
+
+    pub fn session_cost(&self) -> Option<f64> {
+        self.session_stats.as_ref()?.get("cost").and_then(Value::as_f64)
+    }
+
+    pub fn session_tool_calls(&self) -> Option<u64> {
+        self.session_stats.as_ref()?.get("toolCalls").and_then(Value::as_u64)
+    }
+
+    /// Prompt-cache hit rate of the most recent assistant reply, using omp's cache_hit
+    /// definition: cacheRead / (cacheRead + cacheWrite + uncached input).
+    pub fn last_reply_cache_rate(&self) -> Option<f32> {
+        for msg in self.messages.iter().rev() {
+            if msg.role != Role::Assistant {
+                continue;
+            }
+            let Some(u) = &msg.usage else { continue };
+            let denom = u.cache_read + u.cache_write + u.input;
+            if denom > 0 {
+                return Some((u.cache_read as f32 / denom as f32) * 100.0);
+            }
+        }
+        None
+    }
+
     pub fn apply_state(&mut self, data: &Value) {
         if let Some(m) = data.get("model").and_then(parse_model) {
+            if let Some(window) = m.context_window {
+                self.context_window = window;
+            }
             self.model = Some(m);
+        }
+        if let Some(usage) = data.get("contextUsage") {
+            self.apply_context_usage(usage);
         }
         if let Some(v) = data.get("thinkingLevel").and_then(Value::as_str) {
             self.thinking_level = v.to_string();
@@ -1463,3 +1560,47 @@ pub fn tool_icon_hint(name: &str) -> &'static str {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_context_usage_and_model_window() {
+        let mut chat = ChatState::default();
+        chat.apply_state(&json!({
+            "model": {"provider": "opencode-go", "id": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash 1214", "contextWindow": 1_000_000},
+            "contextUsage": {"tokens": 334_000, "contextWindow": 1_000_000, "percent": 33.4}
+        }));
+        assert_eq!(chat.model.as_ref().unwrap().context_window, Some(1_000_000));
+        assert_eq!(chat.context_tokens, 334_000);
+        assert_eq!(chat.context_window, 1_000_000);
+        assert!((chat.context_ratio().unwrap() - 0.334).abs() < 1e-4);
+        assert_eq!(chat.resolved_context_window(), 1_000_000);
+    }
+
+    #[test]
+    fn session_stats_drive_tooltip_totals() {
+        let mut chat = ChatState::default();
+        chat.apply_session_stats(&json!({
+            "tokens": {"input": 1_000_000, "output": 475_400, "cacheRead": 2_900_000, "cacheWrite": 0, "total": 4_375_400},
+            "cost": 1.30,
+            "toolCalls": 648,
+            "contextUsage": {"tokens": 334_000, "contextWindow": 1_000_000, "percent": 33.4}
+        }));
+        assert_eq!(chat.session_tokens(), Some((3_900_000, 475_400)));
+        assert_eq!(chat.session_cost(), Some(1.30));
+        assert_eq!(chat.session_tool_calls(), Some(648));
+        assert_eq!(chat.context_percent, Some(33.4));
+    }
+
+    #[test]
+    fn cache_rate_matches_omp_cache_hit_formula() {
+        let mut chat = ChatState::default();
+        let mut msg = Message::assistant("a1".into(), 0);
+        msg.usage = Some(Usage { input: 0, output: 120, cache_read: 1000, cache_write: 0, cost: 0.01, total: 1120 });
+        chat.messages.push(msg);
+        assert_eq!(chat.last_reply_cache_rate(), Some(100.0));
+    }
+}

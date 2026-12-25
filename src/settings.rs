@@ -15,7 +15,7 @@ use eframe::egui::{
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum SettingsTab {
     #[default]
     General,
@@ -23,6 +23,19 @@ pub enum SettingsTab {
     Files,
     Shortcuts,
     Updates,
+}
+
+impl SettingsTab {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "general" => Some(Self::General),
+            "omp" => Some(Self::Omp),
+            "files" | "config" => Some(Self::Files),
+            "shortcuts" | "keys" => Some(Self::Shortcuts),
+            "updates" | "update" => Some(Self::Updates),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1131,11 +1144,13 @@ impl NyxApp {
                     return;
                 }
                 ui.add_space(2.0);
-                let max_h = (ui.available_height() - 12.0).max(240.0);
+                let max_h = (ui.available_height() - 12.0).max(120.0);
                 let mut content = std::mem::take(&mut self.settings.file_content);
                 let line_count = content.lines().count().max(1);
                 let line_h = 19.0;
-                let editor_h = (line_count as f32 * line_h + 16.0).max(240.0);
+                // Match the TextEdit's actual floor (theme min height + vertical margin) so short
+                // files don't leave a large empty editor and long files scroll inside max_h.
+                let editor_h = (line_count as f32 * line_h + 16.0).max(52.0);
                 let syntax = crate::syntax::from_filename(&self.settings.file_name);
                 let longest = content.lines().map(|l| l.chars().count()).max().unwrap_or(0);
                 let text_w = ((longest as f32) * 7.8 + 80.0).max((col_w - 70.0).max(240.0));
@@ -1187,22 +1202,23 @@ impl NyxApp {
     fn render_shortcuts_tab(&mut self, ui: &mut Ui, lang: Lang) {
         let pal = self.pal;
         let avail = (ui.available_width() - 48.0).max(320.0);
-        let rows: [(&str, &str, &str); 15] = [
-            (tr(lang, "New session", "新建会话", "新增工作階段"), "Ctrl/⌘ + Shift + O", tr(lang, "Start a fresh omp conversation", "开始新的 omp 对话", "開始新的 omp 對話")),
-            (tr(lang, "Command palette", "命令面板", "命令面板"), "Ctrl/⌘ + K", tr(lang, "Jump to any page or action", "跳到任意页面或操作", "跳至任何頁面或操作")),
-            (tr(lang, "Settings", "设置", "設定"), "Ctrl/⌘ + ,", tr(lang, "Open preferences", "打开偏好设置", "開啟偏好設定")),
-            (tr(lang, "Toggle sidebar", "切换侧栏", "切換側邊欄"), "Ctrl/⌘ + B", tr(lang, "Collapse or expand navigation", "收起或展开侧栏", "收起或展開側邊欄")),
-            (tr(lang, "Send message", "发送消息", "傳送訊息"), "Enter", tr(lang, "When send key is Enter", "发送键为 Enter 时", "傳送鍵為 Enter 時")),
-            (tr(lang, "New line", "换行", "換行"), "Shift + Enter", tr(lang, "Insert a newline in the composer", "在输入框中换行", "在輸入框中換行")),
-            (tr(lang, "Send with modifier", "组合键发送", "組合鍵傳送"), "Ctrl/⌘ + Enter", tr(lang, "Always available", "始终可用", "始終可用")),
-            (tr(lang, "Stop turn", "中止回合", "中止回合"), "Ctrl/⌘ + .", tr(lang, "Abort the active omp turn", "中止当前 omp 回合", "中止目前 omp 回合")),
-            (tr(lang, "Chat", "对话", "對話"), "Alt + 1", tr(lang, "Open chat", "打开对话", "開啟對話")),
-            (tr(lang, "Sessions", "会话", "工作階段"), "Alt + 2", tr(lang, "Open saved sessions", "打开已保存会话", "開啟已儲存工作階段")),
-            (tr(lang, "Models", "模型", "模型"), "Alt + 3", tr(lang, "Open model catalog", "打开模型目录", "開啟模型目錄")),
-            (tr(lang, "Usage", "用量", "用量"), "Alt + 4", tr(lang, "Open usage and spend", "打开用量与花费", "開啟用量與花費")),
-            (tr(lang, "Save config file", "保存配置文件", "儲存設定檔案"), "Ctrl/⌘ + S", tr(lang, "While editing a file in Settings", "在设置中编辑文件时", "在設定中編輯檔案時")),
-            (tr(lang, "Slash palette", "斜杠面板", "斜線面板"), "↑ / ↓ / Tab / Enter", tr(lang, "Navigate and pick a command", "浏览并选择命令", "瀏覽並選擇命令")),
-            (tr(lang, "Close overlay", "关闭弹层", "關閉覆蓋層"), "Esc", tr(lang, "Close dialogs, menus and palettes", "关闭对话框、菜单与面板", "關閉對話框、選單與面板")),
+        let m = crate::i18n::mod_symbol();
+        let rows: [(&str, String, &str); 15] = [
+            (tr(lang, "New session", "新建会话", "新增工作階段"), format!("{m} + Shift + O"), tr(lang, "Start a fresh omp conversation", "开始新的 omp 对话", "開始新的 omp 對話")),
+            (tr(lang, "Command palette", "命令面板", "命令面板"), format!("{m} + K"), tr(lang, "Jump to any page or action", "跳到任意页面或操作", "跳至任何頁面或操作")),
+            (tr(lang, "Settings", "设置", "設定"), format!("{m} + ,"), tr(lang, "Open preferences", "打开偏好设置", "開啟偏好設定")),
+            (tr(lang, "Toggle sidebar", "切换侧栏", "切換側邊欄"), format!("{m} + B"), tr(lang, "Collapse or expand navigation", "收起或展开侧栏", "收起或展開側邊欄")),
+            (tr(lang, "Send message", "发送消息", "傳送訊息"), "Enter".to_string(), tr(lang, "When send key is Enter", "发送键为 Enter 时", "傳送鍵為 Enter 時")),
+            (tr(lang, "New line", "换行", "換行"), "Shift + Enter".to_string(), tr(lang, "Insert a newline in the composer", "在输入框中换行", "在輸入框中換行")),
+            (tr(lang, "Send with modifier", "组合键发送", "組合鍵傳送"), format!("{m} + Enter"), tr(lang, "Always available", "始终可用", "始終可用")),
+            (tr(lang, "Stop turn", "中止回合", "中止回合"), format!("{m} + ."), tr(lang, "Abort the active omp turn", "中止当前 omp 回合", "中止目前 omp 回合")),
+            (tr(lang, "Chat", "对话", "對話"), "Alt + 1".to_string(), tr(lang, "Open chat", "打开对话", "開啟對話")),
+            (tr(lang, "Sessions", "会话", "工作階段"), "Alt + 2".to_string(), tr(lang, "Open saved sessions", "打开已保存会话", "開啟已儲存工作階段")),
+            (tr(lang, "Models", "模型", "模型"), "Alt + 3".to_string(), tr(lang, "Open model catalog", "打开模型目录", "開啟模型目錄")),
+            (tr(lang, "Usage", "用量", "用量"), "Alt + 4".to_string(), tr(lang, "Open usage and spend", "打开用量与花费", "開啟用量與花費")),
+            (tr(lang, "Save config file", "保存配置文件", "儲存設定檔案"), format!("{m} + S"), tr(lang, "While editing a file in Settings", "在设置中编辑文件时", "在設定中編輯檔案時")),
+            (tr(lang, "Slash palette", "斜杠面板", "斜線面板"), "↑ / ↓ / Tab / Enter".to_string(), tr(lang, "Navigate and pick a command", "浏览并选择命令", "瀏覽並選擇命令")),
+            (tr(lang, "Close overlay", "关闭弹层", "關閉覆蓋層"), "Esc".to_string(), tr(lang, "Close dialogs, menus and palettes", "关闭对话框、菜单与面板", "關閉對話框、選單與面板")),
         ];
         ScrollArea::vertical().id_salt("settings-shortcuts").auto_shrink([false, false]).show(ui, |ui| {
             ui.vertical_centered(|ui| {

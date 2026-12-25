@@ -30,6 +30,7 @@ chrono = { version = "0.4", default-features = false, features = [
     "std",
 ] }
 tray-icon = { version = "0.29", default-features = false, features = ["ksni"] }
+raw-window-handle = "0.6"
 
 [profile.release]
 opt-level = 2

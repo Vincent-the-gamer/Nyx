@@ -1831,7 +1831,7 @@ mod tests {
         assert_eq!(state.viewport.len(), cast.rows as usize);
         assert!(state.viewport.iter().any(|r| r.contains('\u{2580}') || r.contains(' ')));
         let image = block_art_image(&state).expect("exported frames are decodable block art");
-        assert_eq!(image.size(), [cast.cols as usize, cast.rows as usize * 2]);
+        assert_eq!(image.resolution(), [cast.cols as usize, cast.rows as usize * 2]);
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -35,6 +35,14 @@ pub struct BootstrapDefaults {
     pub usage_enabled: bool,
     /// `display.usage.items` from omp, e.g. `request.stamp`.
     pub usage_items: Vec<String>,
+    /// User-level omp settings that the RPC session state does not report.
+    pub stt_enabled: bool,
+    pub computer_enabled: bool,
+    pub extended_context: bool,
+    pub auto_retry: bool,
+    pub cache_warming: String,
+    pub plan_on_startup: bool,
+    pub predictions: bool,
 }
 
 impl Default for BootstrapDefaults {
@@ -45,6 +53,13 @@ impl Default for BootstrapDefaults {
             advisor: false,
             usage_enabled: true,
             usage_items: vec!["turn.time".into(), "turn.tokens".into(), "turn.cost".into()],
+            stt_enabled: false,
+            computer_enabled: false,
+            extended_context: false,
+            auto_retry: true,
+            cache_warming: "off".into(),
+            plan_on_startup: false,
+            predictions: true,
         }
     }
 }
@@ -98,6 +113,32 @@ pub fn load_bootstrap_defaults(omp: &str) -> BootstrapDefaults {
         .and_then(Value::as_bool)
     {
         out.advisor = v;
+    }
+    let bool_at = |key: &str| parsed.get(key).and_then(|v| v.get("value")).and_then(Value::as_bool);
+    if let Some(v) = bool_at("stt.enabled") {
+        out.stt_enabled = v;
+    }
+    if let Some(v) = bool_at("computer.enabled") {
+        out.computer_enabled = v;
+    }
+    if let Some(v) = bool_at("extendedContext") {
+        out.extended_context = v;
+    }
+    if let Some(v) = bool_at("retry.enabled") {
+        out.auto_retry = v;
+    }
+    if let Some(v) = parsed
+        .get("providers.cacheWarming")
+        .and_then(|v| v.get("value"))
+        .and_then(Value::as_str)
+    {
+        out.cache_warming = v.to_string();
+    }
+    if let Some(v) = bool_at("plan.defaultOnStartup") {
+        out.plan_on_startup = v;
+    }
+    if let Some(v) = bool_at("composer.predictions") {
+        out.predictions = v;
     }
     out
 }

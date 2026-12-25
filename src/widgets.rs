@@ -828,7 +828,12 @@ pub fn badge(ui: &mut Ui, text: &str, color: Color32) -> Response {
         .corner_radius(CornerRadius::same(7))
         .inner_margin(Margin::symmetric(7, 3))
         .show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(text).size(10.8).color(color)));
+            // Badges are single-line chips; never split a short label like "yolo" across two
+            // lines when a wrapping toolbar runs out of room on that row.
+            ui.add(
+                egui::Label::new(RichText::new(text).size(10.8).color(color))
+                    .wrap_mode(egui::TextWrapMode::Extend),
+            );
         })
         .response
 }
@@ -859,24 +864,30 @@ pub fn stat_card(
         .corner_radius(CornerRadius::same(16))
         .inner_margin(Margin::symmetric(18, 16))
         .show(ui, |ui| {
+            // The frame inherits the parent layout; inside a horizontal card row that would
+            // stack the label and value side by side and clip long values. Always lay a card
+            // out top-down within its own fixed width.
             ui.set_width(w - 38.0);
-            ui.set_min_height(60.0);
-            eyebrow(ui, label, if highlight { pal.accent2 } else { pal.muted });
-            ui.add_space(7.0);
-            ui.horizontal(|ui| {
-                let chars = value.chars().count();
-                let size = if chars > 14 {
-                    18.0
-                } else if chars > 10 {
-                    22.0
-                } else {
-                    25.5
-                };
-                ui.add(egui::Label::new(RichText::new(value).font(pal.display(size)).color(pal.text)).truncate());
-                if !small.is_empty() {
-                    ui.add_space(6.0);
-                    ui.add(egui::Label::new(RichText::new(small).size(11.2).color(pal.muted)));
-                }
+            ui.set_min_height(68.0);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(w - 38.0);
+                eyebrow(ui, label, if highlight { pal.accent2 } else { pal.muted });
+                ui.add_space(7.0);
+                ui.horizontal(|ui| {
+                    let chars = value.chars().count();
+                    let size = if chars > 14 {
+                        18.0
+                    } else if chars > 10 {
+                        22.0
+                    } else {
+                        25.5
+                    };
+                    ui.add(egui::Label::new(RichText::new(value).font(pal.display(size)).color(pal.text)).truncate());
+                    if !small.is_empty() {
+                        ui.add_space(6.0);
+                        ui.add(egui::Label::new(RichText::new(small).size(11.2).color(pal.muted)).truncate());
+                    }
+                });
             });
         });
 }

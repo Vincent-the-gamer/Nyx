@@ -99,7 +99,6 @@ pub enum RpcKind {
     SetModel { provider: String, id: String, name: String },
     SetThinking { level: String },
     SetFast { enabled: bool },
-    Plan { want: bool },
     Goal,
     SetSessionName { name: String },
     LoginProviders,
@@ -143,6 +142,8 @@ pub enum RpcKind {
     AbortAndDeliver,
     AbortAndRestore,
     ExtendedContext { want: bool },
+    Prediction { token: u64 },
+    BtwHistory,
 }
 
 pub struct PendingRpc {
@@ -290,6 +291,23 @@ pub struct PickerState {
     pub error: Option<String>,
     pub changed_at: Option<Instant>,
     pub token: u64,
+}
+
+/// Composer ghost-text prediction governed by omp's `composer.predictions`.
+#[derive(Default)]
+pub struct PredictionState {
+    pub suffix: String,
+    pub for_text: String,
+    pub changed_at: Option<Instant>,
+    pub token: u64,
+    pub in_flight: bool,
+}
+
+#[derive(Clone)]
+pub struct ExtensionWidget {
+    pub key: String,
+    pub lines: Vec<String>,
+    pub above_editor: bool,
 }
 
 #[derive(Clone)]
@@ -530,6 +548,8 @@ pub struct NyxApp {
     pub slash_dismissed: bool,
     pub slash_index: usize,
     pub picker: PickerState,
+    pub prediction: PredictionState,
+    pub extension_widgets: Vec<ExtensionWidget>,
     pub popover: Option<PopoverState>,
     pub modal: Option<Modal>,
     pub ui_queue: VecDeque<Value>,
@@ -672,6 +692,8 @@ impl NyxApp {
             slash_dismissed: false,
             slash_index: 0,
             picker: PickerState::default(),
+            prediction: PredictionState::default(),
+            extension_widgets: Vec::new(),
             popover: None,
             modal: None,
             ui_queue: VecDeque::new(),
@@ -2049,8 +2071,20 @@ impl NyxApp {
         self.chat.commands_loaded = false;
         self.chat.history_loaded = false;
         self.chat.initialized = false;
+        // `get_state` does not report these user-level omp settings. Seed them from omp's
+        // config so dictation, extended context and retry/cache-warming toggles reflect what
+        // the terminal UI shows.
+        self.chat.dictation_available = self.defaults.stt_enabled;
+        self.chat.computer_active = self.defaults.computer_enabled;
+        self.chat.extended_context = self.defaults.extended_context;
+        self.chat.auto_retry = self.defaults.auto_retry;
+        self.chat.cache_warming = self.defaults.cache_warming.clone();
+        self.chat.plan_mode = self.defaults.plan_on_startup;
+        self.extension_widgets.clear();
         self.history_raw.clear();
         self.send_rpc(ctx, json!({"type": "negotiate_protocol", "protocolVersion": 2}), RpcKind::Generic, 8000);
+        // Extension `ui.askDialog` requests are opt-in on the omp side; Nyx renders them natively.
+        self.send_rpc(ctx, json!({"type": "set_ask_dialog", "enabled": true}), RpcKind::Generic, 8000);
         self.send_rpc(ctx, json!({"type": "get_state"}), RpcKind::State, 30000);
         self.request_session_stats(ctx);
         self.send_rpc(ctx, json!({"type": "get_available_commands"}), RpcKind::Commands, 20000);
@@ -2109,6 +2143,7 @@ impl NyxApp {
                 RpcKind::ModelPicker { token } if token == self.picker.token => self.picker.loading = false,
                 RpcKind::Login { .. } => self.models.login_pending = None,
                 RpcKind::LoginProviders => self.models.login_loading = false,
+                RpcKind::Prediction { .. } => self.prediction.in_flight = false,
                 _ => {}
             }
         }
@@ -2253,6 +2288,12 @@ impl NyxApp {
                 RpcKind::ClearContext | RpcKind::CopyLastReply | RpcKind::AbortAndDeliver | RpcKind::AbortAndRestore | RpcKind::ExtendedContext { .. } => {
                     self.toast(format!("{}: {err}", tr(self.lang, "omp command failed", "omp 命令失败", "omp 命令失敗")), ToastKind::Error);
                 }
+                RpcKind::Prediction { .. } => {
+                    // Ghost-text prediction is best-effort; never toast on failure.
+                }
+                RpcKind::BtwHistory => {
+                    self.toast(format!("{}: {err}", tr(self.lang, "Side questions failed", "侧边提问失败", "側邊提問失敗")), ToastKind::Error);
+                }
                 _ => {
                     self.toast(format!("{}: {err}", tr(self.lang, "omp command failed", "omp 命令失败", "omp 命令失敗")), ToastKind::Error);
                 }
@@ -2342,18 +2383,6 @@ impl NyxApp {
                         tr(self.lang, "Fast mode on", "快速模式已开启", "快速模式已開啟")
                     } else {
                         tr(self.lang, "Fast mode off", "快速模式已关闭", "快速模式已關閉")
-                    },
-                    ToastKind::Success,
-                );
-                self.request_state(ctx);
-            }
-            RpcKind::Plan { want } => {
-                self.chat.plan_mode = want;
-                self.toast(
-                    if want {
-                        tr(self.lang, "Plan mode on", "已进入计划模式", "已進入計畫模式")
-                    } else {
-                        tr(self.lang, "Plan mode off", "已退出计划模式", "已退出計畫模式")
                     },
                     ToastKind::Success,
                 );
@@ -2539,6 +2568,54 @@ impl NyxApp {
                 );
                 self.request_state(ctx);
             }
+            RpcKind::Prediction { token } => {
+                self.prediction.in_flight = false;
+                if token == self.prediction.token {
+                    let suffix = data.get("suffix").and_then(Value::as_str).unwrap_or("");
+                    let at_end = self.composer_cursor >= self.composer.chars().count();
+                    if !suffix.is_empty() && self.composer == self.prediction.for_text && at_end {
+                        self.prediction.suffix = suffix.to_string();
+                    } else {
+                        self.prediction.suffix.clear();
+                    }
+                }
+            }
+            RpcKind::BtwHistory => {
+                let records = data.get("records").and_then(Value::as_array).cloned().unwrap_or_default();
+                if records.is_empty() {
+                    self.toast(tr(self.lang, "No side questions yet", "还没有侧边提问", "還沒有側邊提問"), ToastKind::Info);
+                } else {
+                    for record in records.iter().rev().take(10) {
+                        let latest = record
+                            .get("followUps")
+                            .and_then(Value::as_array)
+                            .and_then(|a| a.last())
+                            .cloned()
+                            .unwrap_or_else(|| record.clone());
+                        let question = latest
+                            .get("question")
+                            .or_else(|| record.get("question"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        let answer = latest
+                            .get("answer")
+                            .or_else(|| record.get("answer"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        let status = record.get("status").and_then(Value::as_str).unwrap_or("");
+                        let text = if !answer.is_empty() {
+                            format!("Side question · {question}\n\n{answer}")
+                        } else if !question.is_empty() {
+                            format!("Side question · {question} ({status})")
+                        } else {
+                            continue;
+                        };
+                        self.chat.system(&text, "command");
+                    }
+                }
+            }
             RpcKind::Generic => {}
         }
     }
@@ -2564,6 +2641,7 @@ impl NyxApp {
             .collect();
         for id in expired {
             if let Some(p) = self.pending.remove(&id) {
+                let silent = matches!(p.kind, RpcKind::Prediction { .. });
                 match p.kind {
                     RpcKind::ModelPicker { token } if token == self.picker.token => {
                         self.picker.loading = false;
@@ -2572,9 +2650,12 @@ impl NyxApp {
                     RpcKind::Login { .. } => self.models.login_pending = None,
                     RpcKind::LoginProviders => self.models.login_loading = false,
                     RpcKind::Bash { .. } => self.chat.bash_running = false,
+                    RpcKind::Prediction { .. } => self.prediction.in_flight = false,
                     _ => {}
                 }
-                self.toast(tr(self.lang, "omp did not reply in time", "omp 未在规定时间内回复", "omp 未在時間內回覆"), ToastKind::Warning);
+                if !silent {
+                    self.toast(tr(self.lang, "omp did not reply in time", "omp 未在规定时间内回复", "omp 未在時間內回覆"), ToastKind::Warning);
+                }
             }
         }
         // UI request timeout.
@@ -2659,7 +2740,21 @@ impl NyxApp {
             "setStatus" => {
                 self.chat.ui_status = req.get("statusText").and_then(Value::as_str).unwrap_or("").to_string();
             }
-            "setWidget" => {}
+            "setWidget" => {
+                let key = req.get("widgetKey").and_then(Value::as_str).unwrap_or("").to_string();
+                if !key.is_empty() {
+                    let lines: Vec<String> = req
+                        .get("widgetLines")
+                        .and_then(Value::as_array)
+                        .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                        .unwrap_or_default();
+                    self.extension_widgets.retain(|w| w.key != key);
+                    if !lines.is_empty() {
+                        let above = req.get("widgetPlacement").and_then(Value::as_str) != Some("belowEditor");
+                        self.extension_widgets.push(ExtensionWidget { key, lines, above_editor: above });
+                    }
+                }
+            }
             "setTitle" => {
                 if let Some(t) = req.get("title").and_then(Value::as_str) {
                     if !t.trim().is_empty() {
@@ -3186,6 +3281,103 @@ impl NyxApp {
                 return true;
             }
         }
+        if let Some(rest) = trimmed.strip_prefix("/btw") {
+            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                let arg = rest.trim();
+                if arg.is_empty() {
+                    self.send_rpc(ctx, json!({"type": "get_btw_history"}), RpcKind::BtwHistory, 20000);
+                } else if arg.eq_ignore_ascii_case("cancel") {
+                    self.send_rpc(ctx, json!({"type": "btw_cancel"}), RpcKind::Generic, 15000);
+                    self.toast(tr(self.lang, "Cancelling side question…", "正在取消侧边提问…", "正在取消側邊提問…"), ToastKind::Info);
+                } else {
+                    self.send_rpc(
+                        ctx,
+                        json!({"type": "btw", "question": arg}),
+                        RpcKind::Generic,
+                        30000,
+                    );
+                    self.toast(tr(self.lang, "Side question started", "已开始侧边提问", "已開始側邊提問"), ToastKind::Info);
+                }
+                return true;
+            }
+        }
+        if let Some(rest) = trimmed.strip_prefix("/goal") {
+            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                let arg = rest.trim();
+                match arg {
+                    "" | "show" => {
+                        if let Some(goal) = &self.chat.goal {
+                            let objective = crate::protocol::goal_objective(goal);
+                            let status = goal.get("status").and_then(Value::as_str).unwrap_or("");
+                            self.toast(format!("Goal ({status}): {objective}"), ToastKind::Info);
+                        } else {
+                            self.toast(tr(self.lang, "No active goal", "没有进行中的目标", "沒有進行中的目標"), ToastKind::Info);
+                        }
+                    }
+                    "pause" | "resume" | "drop" | "clear" => {
+                        let op = if arg == "clear" { "drop" } else { arg };
+                        self.send_rpc(ctx, json!({"type": "goal", "op": op}), RpcKind::Goal, 20000);
+                    }
+                    other => {
+                        let objective = other.strip_prefix("set ").unwrap_or(other).trim();
+                        if !objective.is_empty() {
+                            self.send_rpc(
+                                ctx,
+                                json!({"type": "goal", "op": "create", "objective": objective}),
+                                RpcKind::Goal,
+                                20000,
+                            );
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+        if let Some(rest) = trimmed.strip_prefix("/plan") {
+            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                self.toast(
+                    tr(
+                        self.lang,
+                        "omp's RPC mode does not expose plan mode — use the omp terminal UI or --plan-yolo",
+                        "omp 的 RPC 模式未提供计划模式——请在 omp 终端界面使用，或使用 --plan-yolo",
+                        "omp 的 RPC 模式未提供計畫模式——請在 omp 終端介面使用，或使用 --plan-yolo",
+                    ),
+                    ToastKind::Warning,
+                );
+                return true;
+            }
+        }
+        if trimmed == "/collab" || trimmed.starts_with("/collab ") {
+            let arg = trimmed.strip_prefix("/collab").unwrap_or("").trim();
+            self.view = View::Agents;
+            self.agents.tab = crate::extras::AgentsTab::Collab;
+            self.agents.loaded_collab = false;
+            self.load_agents_cli(ctx);
+            if !arg.is_empty() && arg != "list" && arg != "status" {
+                self.toast(
+                    tr(
+                        self.lang,
+                        "Starting or stopping a collab host needs the omp terminal UI; active hosts are listed here",
+                        "启动或停止协作宿主需要在 omp 终端界面操作；这里会列出活动宿主",
+                        "啟動或停止協作主機需要在 omp 終端介面操作；這裡會列出活動主機",
+                    ),
+                    ToastKind::Info,
+                );
+            }
+            return true;
+        }
+        if trimmed == "/join" || trimmed.starts_with("/join ") {
+            self.toast(
+                tr(
+                    self.lang,
+                    "Joining a collab guest session needs the omp terminal UI (`omp join`)",
+                    "加入协作访客会话需要在 omp 终端界面操作（`omp join`）",
+                    "加入協作訪客工作階段需要在 omp 終端介面操作（`omp join`）",
+                ),
+                ToastKind::Warning,
+            );
+            return true;
+        }
         false
     }
 
@@ -3240,12 +3432,9 @@ impl NyxApp {
             all.push((name, desc, source));
         }
         for (name, desc, source) in [
-            ("plan", "Toggle plan mode for the next turn", "omp"),
-            ("goal", "Set, pause or clear the active goal", "omp"),
+            ("goal", "Set, pause, show or clear the active goal (omp RPC)", "nyx"),
             ("compact", "Summarize and compact the conversation context", "omp"),
-            ("btw", "Add a side note without changing the main task", "omp"),
-            ("collab", "Start a collab host for this session", "omp"),
-            ("join", "Join a shared collab session by link", "omp"),
+            ("btw", "Ask a side question; /btw cancel or empty /btw for history", "nyx"),
             ("record", "Start or stop a native Nyx screen recording", "nyx"),
             ("play", "Open saved Nyx and omp recordings", "nyx"),
             ("clip", "Upload the latest recording with omp clip", "nyx"),
@@ -3282,7 +3471,7 @@ impl NyxApp {
                     .then(a.1.cmp(&b.1))
             }
         });
-        scored.into_iter().take(160).map(|x| x.2).collect()
+        scored.into_iter().take(500).map(|x| x.2).collect()
     }
 
     pub fn slash_open(&self) -> bool {
@@ -3301,6 +3490,9 @@ impl NyxApp {
         }
         self.composer.clear();
         self.composer_cursor = 0;
+        self.prediction.suffix.clear();
+        self.prediction.for_text.clear();
+        self.prediction.changed_at = None;
         self.slash_dismissed = false;
         self.focus_composer = true;
         if atts.is_empty() && self.handle_nyx_slash(ctx, &text) {
@@ -3334,6 +3526,15 @@ impl NyxApp {
             self.toast(tr(self.lang, "No active omp session", "没有活动的 omp 会话", "沒有作用中的 omp 工作階段"), ToastKind::Warning);
             self.composer = text;
             self.attachments = atts;
+            return;
+        }
+        if atts.is_empty()
+            && !self.chat.streaming
+            && self.chat.continue_shortcuts.iter().any(|s| s == &text)
+        {
+            // Mirror omp's TUI shortcuts (`.` / `c`): continue the last turn instead of sending
+            // the shortcut as a prompt.
+            self.send_rpc(ctx, json!({"type": "resume"}), RpcKind::Generic, 30000);
             return;
         }
         if text.starts_with('/') && atts.is_empty() {
@@ -4654,7 +4855,22 @@ impl NyxApp {
                                 } else {
                                     tr(lang, "Active goal", "当前目标", "目前目標")
                                 };
-                                ui.add(egui::Label::new(egui::RichText::new(format!("{label}: {objective}")).size(12.0).color(pal.text2)));
+                                let goal_text_w = (ui.available_width() - 180.0).max(80.0);
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(goal_text_w, 0.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.set_width(goal_text_w);
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(format!("{label}: {objective}"))
+                                                    .size(12.0)
+                                                    .color(pal.text2),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
+                                );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if button(ui, tr(lang, "Drop", "移除", "移除"), ButtonKind::Ghost, true).clicked() {
                                         self.send_rpc(ctx, json!({"type": "goal", "op": "drop"}), RpcKind::Goal, 20000);
@@ -4671,6 +4887,7 @@ impl NyxApp {
                 // Queued messages
                 let steering = self.chat.queued_steering.clone();
                 let follow = self.chat.queued_follow.clone();
+                let live_steered = self.chat.live_steered.min(steering.len());
                 if !steering.is_empty() || !follow.is_empty() {
                     let mut remove: Option<(String, String)> = None;
                     let mut promote: Option<String> = None;
@@ -4678,12 +4895,16 @@ impl NyxApp {
                         if !steering.is_empty() {
                             ui.add(egui::Label::new(egui::RichText::new(tr(lang, "Steer", "引导", "引導")).size(10.5).color(pal.muted)));
                         }
-                        for msg in &steering {
-                            let resp = queued_chip(ui, &pal, msg, pal.accent2);
-                            if resp.clicked() {
-                                remove = Some((msg.clone(), "steering".into()));
-                            } else if resp.secondary_clicked() {
-                                promote = Some(msg.clone());
+                        for (idx, msg) in steering.iter().enumerate() {
+                            // Leading entries are already live-steered; omp rejects queue edits for them.
+                            let taken = idx < live_steered;
+                            let resp = queued_chip(ui, &pal, msg, if taken { pal.dim } else { pal.accent2 });
+                            if !taken {
+                                if resp.clicked() {
+                                    remove = Some((msg.clone(), "steering".into()));
+                                } else if resp.secondary_clicked() {
+                                    promote = Some(msg.clone());
+                                }
                             }
                         }
                         if !follow.is_empty() {
@@ -4780,6 +5001,8 @@ impl NyxApp {
                     ui.add_space(6.0);
                 }
 
+                self.render_extension_widgets(ui, true);
+                self.render_dictation_strip(ui);
                 self.render_live_strip(ui, ctx);
 
                 // Main composer frame
@@ -4846,11 +5069,14 @@ impl NyxApp {
                             }
                             let plan_on = self.chat.plan_mode;
                             let plan_disabled = offline || self.chat.streaming;
-                            if widgets::chip_compact(ui, Icon::Plan, tr(lang, "Plan", "计划", "計畫"), plan_on, false, !plan_disabled, tr(lang, "Toggle plan mode", "切换计划模式", "切換計畫模式")).clicked() {
-                                let want = !plan_on;
-                                if self.send_rpc(ctx, json!({"type": "prompt", "message": format!("/plan {}", if want { "on" } else { "off" })}), RpcKind::Plan { want }, 30000) {
-                                    // Wait for response to set the state.
-                                }
+                            let plan_tip = tr(
+                                lang,
+                                "omp's RPC mode does not expose plan mode — use the omp terminal UI or --plan-yolo",
+                                "omp 的 RPC 模式未提供计划模式——请在 omp 终端界面使用，或使用 --plan-yolo",
+                                "omp 的 RPC 模式未提供計畫模式——請在 omp 終端介面使用，或使用 --plan-yolo",
+                            );
+                            if widgets::chip_compact(ui, Icon::Plan, tr(lang, "Plan", "计划", "計畫"), plan_on, false, !plan_disabled, plan_tip).clicked() {
+                                self.toast(plan_tip, ToastKind::Warning);
                             }
                             let has_goal = self.chat.goal.is_some();
                             let goal_lbl = if let Some(g) = &self.chat.goal {
@@ -4896,7 +5122,12 @@ impl NyxApp {
                             if icon_button(ui, Icon::File, false, can_attach, tr(lang, "Mention a file (@)", "提及文件（@）", "提及檔案（@）")).clicked() {
                                 self.open_file_picker(PickerMode::Mention, self.session_cwd.clone());
                             }
-                            let dict_tip = if self.chat.dictation_available {
+                            let dictation_available = self.settings.omp_all
+                                .get("stt.enabled")
+                                .and_then(|v| v.get("value"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(self.chat.dictation_available);
+                            let dict_tip = if dictation_available {
                                 if self.dictation.active {
                                     tr(lang, "Stop dictation", "停止听写", "停止聽寫")
                                 } else {
@@ -4905,7 +5136,7 @@ impl NyxApp {
                             } else {
                                 tr(lang, "Enable stt.enabled in omp settings to dictate", "在 omp 设置中启用 stt.enabled 以使用听写", "在 omp 設定中啟用 stt.enabled 以使用聽寫")
                             };
-                            if icon_button(ui, Icon::Mic, self.dictation.active, can_attach && self.chat.dictation_available && !self.live.active, dict_tip).clicked() {
+                            if icon_button(ui, Icon::Mic, self.dictation.active, can_attach && dictation_available && !self.live.active, dict_tip).clicked() {
                                 self.toggle_dictation(ctx);
                             }
                             let live_on = self.live.active || self.live.starting;
@@ -4939,9 +5170,31 @@ impl NyxApp {
                         });
                     });
                 let _ = frame_resp;
+                self.render_extension_widgets(ui, false);
                 ui.add_space(12.0);
             });
         });
+    }
+
+    fn render_extension_widgets(&self, ui: &mut Ui, above: bool) {
+        let pal = self.pal;
+        for widget in self.extension_widgets.iter().filter(|w| w.above_editor == above) {
+            egui::Frame::new()
+                .fill(alpha(pal.surface, 210))
+                .stroke(Stroke::new(1.0, pal.line))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(Margin::symmetric(10, 5))
+                .show(ui, |ui| {
+                    ui.set_width((ui.available_width() - 20.0).max(120.0));
+                    for line in &widget.lines {
+                        ui.add(
+                            egui::Label::new(RichText::new(line).font(pal.mono(11.0)).color(pal.text2))
+                                .selectable(true),
+                        );
+                    }
+                });
+            ui.add_space(4.0);
+        }
     }
 
     fn render_composer_input(&mut self, ui: &mut Ui, ctx: &egui::Context, width: f32) {
@@ -4954,6 +5207,16 @@ impl NyxApp {
             self.focus_composer = false;
         }
         let slash_open = self.slash_open();
+        let composer_chars = self.composer.chars().count();
+        let ghost_ready = focused_before
+            && !slash_open
+            && !self.prediction.suffix.is_empty()
+            && self.prediction.for_text == self.composer
+            && self.composer_cursor >= composer_chars;
+        let had_ghost = !self.prediction.suffix.is_empty() && self.prediction.for_text == self.composer;
+        let ghost_feedback_text = self.prediction.for_text.clone();
+        let ghost_feedback_suffix = self.prediction.suffix.clone();
+        let mut accepted_ghost = false;
         let mut send_now = false;
         let mut pending_cursor: Option<usize> = None;
 
@@ -4966,6 +5229,7 @@ impl NyxApp {
                 SlashPick,
                 SlashEsc,
                 Tab,
+                AcceptPrediction,
             }
             let mut acts: Vec<Act> = Vec::new();
             ctx.input_mut(|i| {
@@ -4993,7 +5257,7 @@ impl NyxApp {
                                 return false;
                             }
                             Key::Tab if !slash_open && !modifiers.shift && !modifiers.ctrl && !modifiers.command && !modifiers.alt => {
-                                acts.push(Act::Tab);
+                                acts.push(if ghost_ready { Act::AcceptPrediction } else { Act::Tab });
                                 return false;
                             }
                             Key::Enter if !slash_open && !modifiers.alt => {
@@ -5036,6 +5300,31 @@ impl NyxApp {
                         self.slash_dismissed = true;
                         self.slash_index = 0;
                     }
+                    Act::AcceptPrediction => {
+                        let suffix = self.prediction.suffix.clone();
+                        if !suffix.is_empty() && self.prediction.for_text == self.composer {
+                            let shown = self.prediction.for_text.clone();
+                            let cursor = utf16_offset(&shown, shown.chars().count());
+                            self.send_rpc(
+                                ctx,
+                                json!({
+                                    "type": "predict_word_feedback",
+                                    "text": shown,
+                                    "cursor": cursor,
+                                    "suggestion": suffix,
+                                    "accepted": true
+                                }),
+                                RpcKind::Generic,
+                                5000,
+                            );
+                            self.composer.push_str(&suffix);
+                            pending_cursor = Some(self.composer.chars().count());
+                            self.prediction.suffix.clear();
+                            self.prediction.for_text.clear();
+                            self.prediction.changed_at = None;
+                            accepted_ghost = true;
+                        }
+                    }
                     Act::Tab => {
                         let chars: Vec<char> = self.composer.chars().collect();
                         let pos = self.composer_cursor.clamp(0, chars.len());
@@ -5074,6 +5363,43 @@ impl NyxApp {
             tr(lang, "Ask omp anything — / for commands, @ for files", "向 omp 提问——/ 命令，@ 文件", "向 omp 提問——/ 命令，@ 檔案")
         };
         let font = pal.body(15.2);
+        let layout_ghost = if !slash_open
+            && !self.prediction.suffix.is_empty()
+            && self.prediction.for_text == self.composer
+            && self.composer_cursor >= self.composer.chars().count()
+        {
+            self.prediction.suffix.clone()
+        } else {
+            String::new()
+        };
+        let text_font = font.clone();
+        let text_color = pal.text;
+        let ghost_color = pal.dim;
+        let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = wrap_width;
+            job.append(
+                buf.as_str(),
+                0.0,
+                egui::text::TextFormat {
+                    font_id: text_font.clone(),
+                    color: text_color,
+                    ..Default::default()
+                },
+            );
+            if !layout_ghost.is_empty() {
+                job.append(
+                    &layout_ghost,
+                    0.0,
+                    egui::text::TextFormat {
+                        font_id: text_font.clone(),
+                        color: ghost_color,
+                        ..Default::default()
+                    },
+                );
+            }
+            ui.fonts_mut(|f| f.layout_job(job))
+        };
         // The composer draws its own eased caret; hide only the native cursor inside this scope.
         let output = ui
             .scope(|ui| {
@@ -5090,18 +5416,51 @@ impl NyxApp {
                     .hint_text(RichText::new(hint).size(14.8).color(pal.dim))
                     .font(font)
                     .text_color(pal.text)
+                    .layouter(&mut layouter)
                     .show(ui)
             })
             .inner;
 
         let focused = output.response.has_focus();
         self.composer_focused = focused;
+        let composer_chars_now = self.composer.chars().count();
+        if self.composer_cursor > composer_chars_now {
+            self.composer_cursor = composer_chars_now;
+        }
         if output.response.changed() {
+            if had_ghost
+                && !accepted_ghost
+                && !ghost_feedback_suffix.is_empty()
+                && self.prediction.for_text == ghost_feedback_text
+                && self.composer != ghost_feedback_text
+            {
+                let cursor = utf16_offset(&ghost_feedback_text, ghost_feedback_text.chars().count());
+                self.send_rpc(
+                    ctx,
+                    json!({
+                        "type": "predict_word_feedback",
+                        "text": ghost_feedback_text,
+                        "cursor": cursor,
+                        "suggestion": ghost_feedback_suffix,
+                        "accepted": false
+                    }),
+                    RpcKind::Generic,
+                    5000,
+                );
+                self.prediction.suffix.clear();
+                self.prediction.for_text.clear();
+            }
+            self.prediction.changed_at = Some(Instant::now());
             self.slash_dismissed = false;
             self.slash_index = 0;
         }
         if let Some(range) = output.cursor_range {
-            self.composer_cursor = usize::from(range.primary.index);
+            self.composer_cursor = usize::from(range.primary.index).min(composer_chars_now);
+        }
+        if !self.prediction.suffix.is_empty()
+            && (self.composer != self.prediction.for_text || self.composer_cursor < composer_chars_now)
+        {
+            self.prediction.suffix.clear();
         }
         // Typing `@` at a word boundary opens the native mention picker instead of leaving a
         // dangling token in the prompt.
@@ -5191,8 +5550,71 @@ impl NyxApp {
         if send_now {
             self.send_current(ctx);
         }
+        self.maybe_request_prediction(ctx);
     }
 
+    fn maybe_request_prediction(&mut self, ctx: &egui::Context) {
+        if !self.defaults.predictions
+            || self.session.is_none()
+            || self.chat.closed
+            || self.chat.streaming
+            || self.starting
+            || self.modal.is_some()
+        {
+            self.prediction.suffix.clear();
+            self.prediction.changed_at = None;
+            return;
+        }
+        let Some(since) = self.prediction.changed_at else {
+            return;
+        };
+        let wait = Duration::from_millis(420);
+        if let Some(remaining) = wait.checked_sub(since.elapsed()) {
+            ctx.request_repaint_after(remaining);
+            return;
+        }
+        if self.prediction.in_flight {
+            return;
+        }
+        let text = self.composer.clone();
+        let chars = text.chars().count();
+        if text.trim().is_empty()
+            || text.starts_with('/')
+            || self.composer_cursor < chars
+            || self.slash_open()
+        {
+            self.prediction.changed_at = None;
+            return;
+        }
+        if self.prediction.for_text == text && !self.prediction.suffix.is_empty() {
+            self.prediction.changed_at = None;
+            return;
+        }
+        self.prediction.changed_at = None;
+        self.prediction.for_text = text.clone();
+        self.prediction.suffix.clear();
+        self.prediction.token += 1;
+        let token = self.prediction.token;
+        self.prediction.in_flight = true;
+        if !self.send_rpc(
+            ctx,
+            json!({"type": "predict_word", "text": text, "cursor": utf16_offset(&text, chars)}),
+            RpcKind::Prediction { token },
+            155000,
+        ) {
+            self.prediction.in_flight = false;
+        }
+    }
+
+}
+
+fn utf16_offset(text: &str, char_idx: usize) -> usize {
+    let byte_idx = text
+        .char_indices()
+        .nth(char_idx)
+        .map(|(b, _)| b)
+        .unwrap_or(text.len());
+    text[..byte_idx].encode_utf16().count()
 }
 
 fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {

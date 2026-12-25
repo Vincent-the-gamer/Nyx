@@ -67,7 +67,7 @@ impl NyxApp {
         };
 
         let mut close = false;
-        let mut pick_model: Option<(String, String, String)> = None;
+        let mut pick_model: Option<(String, String, String, Option<String>, Option<String>)> = None;
         let mut pick_thinking: Option<String> = None;
         let mut pick_approval: Option<String> = None;
         let mut pick_goal: Option<GoalAction> = None;
@@ -194,7 +194,11 @@ impl NyxApp {
                                         let provider = row.get("provider").and_then(Value::as_str).unwrap_or("").to_string();
                                         let id = row.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                                         let name = row.get("name").and_then(Value::as_str).unwrap_or(&id).to_string();
-                                        pick_model = Some((provider, id, name));
+                                        // Quick-role rows (`@plan`, `@slow`, …) carry the role and
+                                        // an explicit thinking level that set_model must receive.
+                                        let role = row.get("role").and_then(Value::as_str).map(str::to_string);
+                                        let thinking = row.get("thinkingLevel").and_then(Value::as_str).map(str::to_string);
+                                        pick_model = Some((provider, id, name, role, thinking));
                                     }
                                 }
                             });
@@ -573,10 +577,17 @@ impl NyxApp {
                 close = true;
             }
         }
-        if let Some((provider, id, name)) = pick_model {
+        if let Some((provider, id, name, role, thinking)) = pick_model {
+            let mut cmd = json!({"type": "set_model", "provider": provider, "modelId": id});
+            if let Some(role) = &role {
+                cmd["role"] = json!(role);
+            }
+            if let Some(thinking) = &thinking {
+                cmd["thinkingLevel"] = json!(thinking);
+            }
             if self.send_rpc(
                 ctx,
-                json!({"type": "set_model", "provider": provider, "modelId": id}),
+                cmd,
                 crate::app::RpcKind::SetModel { provider, id, name },
                 30000,
             ) {
@@ -1090,7 +1101,12 @@ impl NyxApp {
                     }
                 }
                 PromptAction::NewGoal => {
-                    self.run_slash(ctx, &format!("/goal {value}"));
+                    self.send_rpc(
+                        ctx,
+                        json!({"type": "goal", "op": "create", "objective": value}),
+                        crate::app::RpcKind::Goal,
+                        20000,
+                    );
                 }
             }
         }
@@ -1482,6 +1498,9 @@ fn model_pick_row(ui: &mut Ui, pal: &Palette, lang: Lang, row: &Value, current: 
     let thinking_len = row.get("thinking").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
     let ctxw = row.get("contextWindow").and_then(Value::as_u64);
     let mut metas: Vec<String> = Vec::new();
+    if row.get("overContext").and_then(Value::as_bool).unwrap_or(false) {
+        metas.push(tr(lang, "Over context", "超出上下文", "超出上下文").into());
+    }
     if thinking_len > 0 {
         metas.push(format!("{thinking_len} {}", tr(lang, "levels", "档", "檔")));
     }

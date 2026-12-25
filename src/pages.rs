@@ -88,8 +88,10 @@ impl NyxApp {
         ScrollArea::vertical().id_salt("sessions-page").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(26.0);
             page_column(ui, 1140.0, |ui| {
+                let header_w = ui.available_width();
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
+                        ui.set_max_width((header_w - 250.0).max(240.0));
                         ui.add(egui::Label::new(RichText::new(tr(lang, "Sessions", "会话", "工作階段")).font(pal.display(33.0)).color(pal.text)));
                         ui.add_space(4.0);
                         widgets::paragraph(ui, tr(lang, "Saved conversations from ~/.omp — reopen any of them with full tool history.", "来自 ~/.omp 的已保存对话——可连同完整工具历史一起恢复。", "來自 ~/.omp 的已儲存對話——可連同完整工具歷史一起恢復。"), 13.2, pal.muted, 820.0);
@@ -272,8 +274,10 @@ impl NyxApp {
         ScrollArea::vertical().id_salt("models-page").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(26.0);
             page_column(ui, 1140.0, |ui| {
+                let header_w = ui.available_width();
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
+                        ui.set_max_width((header_w - 190.0).max(240.0));
                         ui.add(egui::Label::new(RichText::new(tr(lang, "Models", "模型", "模型")).font(pal.display(33.0)).color(pal.text)));
                         ui.add_space(4.0);
                         widgets::paragraph(ui, tr(lang, "The live catalog omp resolved from your config, credentials, and gateways.", "omp 根据你的配置、凭据和网关解析出的实时模型目录。", "omp 根據你的設定、憑證與閘道解析出的即時模型目錄。"), 13.2, pal.muted, 820.0);
@@ -633,8 +637,10 @@ impl NyxApp {
         ScrollArea::vertical().id_salt("usage-page").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(26.0);
             page_column(ui, 1140.0, |ui| {
+                let header_w = ui.available_width();
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
+                        ui.set_max_width((header_w - 150.0).max(240.0));
                         ui.add(egui::Label::new(RichText::new(tr(lang, "Usage", "用量", "用量")).font(pal.display(33.0)).color(pal.text)));
                         ui.add_space(4.0);
                         widgets::paragraph(ui, tr(lang, "Token spend, request history and provider limits reported by omp.", "omp 报告的 Token 花费、请求记录与提供商额度。", "omp 回報的 Token 花費、請求記錄與供應商額度。"), 13.2, pal.muted, 820.0);
@@ -1200,19 +1206,20 @@ fn model_stats_section(ui: &mut Ui, pal: &Palette, lang: Lang, by_model: &[Value
                     ui.separator();
                 }
                 ui.add_space(8.0);
+                let row_w = ui.available_width();
+                let right_w = (row_w * 0.28).clamp(92.0, 148.0);
+                let left_w = (row_w - right_w - 12.0).max(120.0);
                 ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.add(egui::Label::new(RichText::new(model).size(13.4).color(pal.text)));
+                    ui.allocate_ui_with_layout(Vec2::new(left_w, 0.0), egui::Layout::top_down(Align::Min), |ui| {
+                        ui.set_width(left_w);
+                        ui.add(egui::Label::new(RichText::new(model).size(13.4).color(pal.text)).truncate());
                         let req_label = tr(lang, "{n} req", "{n} 次请求", "{n} 次請求").replace("{n}", &req.to_string());
-                        ui.add(egui::Label::new(RichText::new(format!("{provider} · {req_label} · cache {cache:.0}%")).size(11.0).color(pal.muted)));
+                        ui.add(egui::Label::new(RichText::new(format!("{provider} · {req_label} · cache {cache:.0}%")).size(11.0).color(pal.muted)).truncate());
                     });
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        ui.vertical(|ui| {
-                            ui.with_layout(egui::Layout::top_down(Align::Max), |ui| {
-                                ui.add(egui::Label::new(RichText::new(format_cost(cost)).size(13.0).color(pal.text)));
-                                ui.add(egui::Label::new(RichText::new(format!("{} tok", format_compact(tok))).size(10.8).color(pal.muted)));
-                            });
-                        });
+                    ui.allocate_ui_with_layout(Vec2::new(right_w, 0.0), egui::Layout::top_down(Align::Max), |ui| {
+                        ui.set_width(right_w);
+                        ui.add(egui::Label::new(RichText::new(format_cost(cost)).size(13.0).color(pal.text)));
+                        ui.add(egui::Label::new(RichText::new(format!("{} tok", format_compact(tok))).size(10.8).color(pal.muted)));
                     });
                 });
                 ui.add_space(8.0);

@@ -562,10 +562,53 @@ pub fn build_history(raw_messages: &[Value]) -> Vec<Message> {
                 };
                 out.push(Message::system(text, "command", ts));
             }
-            "system" => {
+            "system" | "developer" => {
                 let text = text_from_content(raw.get("content").unwrap_or(&Value::Null));
                 if !text.is_empty() {
                     out.push(Message::system(text, "info", ts));
+                }
+            }
+            "pythonExecution" => {
+                let code = raw.get("code").and_then(Value::as_str).unwrap_or("");
+                let output = raw.get("output").and_then(Value::as_str).unwrap_or("");
+                let text = if output.is_empty() {
+                    format!("$ python\n{code}")
+                } else {
+                    format!("$ python\n{code}\n{output}")
+                };
+                out.push(Message::system(text, "command", ts));
+            }
+            "custom" | "customMessage" | "hookMessage" => {
+                if raw.get("display").and_then(Value::as_bool) != Some(false) {
+                    let text = text_from_content(raw.get("content").unwrap_or(&Value::Null));
+                    if !text.is_empty() {
+                        out.push(Message::system(text, "info", ts));
+                    }
+                }
+            }
+            "compactionSummary" => {
+                let summary = raw
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("Context compacted.");
+                out.push(Message::system(format!("Context compacted: {summary}"), "info", ts));
+            }
+            "branchSummary" => {
+                let summary = raw.get("summary").and_then(Value::as_str).unwrap_or("");
+                if !summary.trim().is_empty() {
+                    out.push(Message::system(format!("Branch summary: {summary}"), "info", ts));
+                }
+            }
+            "fileMention" => {
+                if let Some(files) = raw.get("files").and_then(Value::as_array) {
+                    let paths: Vec<&str> = files
+                        .iter()
+                        .filter_map(|f| f.get("path").and_then(Value::as_str))
+                        .collect();
+                    if !paths.is_empty() {
+                        out.push(Message::system(format!("Files: {}", paths.join(", ")), "info", ts));
+                    }
                 }
             }
             _ => {}
@@ -574,14 +617,34 @@ pub fn build_history(raw_messages: &[Value]) -> Vec<Message> {
     out
 }
 
+/// `get_state` returns `GoalModeState { enabled, mode, goal }` while events carry the inner
+/// `Goal`. Normalize both to the inner object so the session UI reads one shape.
+pub fn normalize_goal(value: &Value) -> Option<Value> {
+    if value.is_null() {
+        return None;
+    }
+    if let Some(inner) = value.get("goal").filter(|g| g.is_object()) {
+        return Some(inner.clone());
+    }
+    Some(value.clone())
+}
+
 pub fn goal_objective(goal: &Value) -> String {
     match goal {
         Value::String(s) => s.clone(),
-        Value::Object(o) => ["objective", "description", "goal", "text", "title"]
-            .iter()
-            .find_map(|k| o.get(*k).and_then(Value::as_str))
-            .unwrap_or("")
-            .to_string(),
+        Value::Object(o) => {
+            if let Some(inner) = o.get("goal") {
+                let nested = goal_objective(inner);
+                if !nested.is_empty() {
+                    return nested;
+                }
+            }
+            ["objective", "description", "goal", "text", "title"]
+                .iter()
+                .find_map(|k| o.get(*k).and_then(Value::as_str))
+                .unwrap_or("")
+                .to_string()
+        }
         _ => String::new(),
     }
 }
@@ -611,6 +674,8 @@ pub struct ChatState {
     pub ready: bool,
     pub closed: bool,
     pub commands: Vec<Value>,
+    /// Texts omp treats as "continue the last turn" when submitted alone; clients send `resume`.
+    pub continue_shortcuts: Vec<String>,
     pub model: Option<ModelRef>,
     pub thinking_level: String,
     pub configured_thinking: String,
@@ -635,6 +700,8 @@ pub struct ChatState {
     pub goal: Option<Value>,
     pub queued_steering: Vec<String>,
     pub queued_follow: Vec<String>,
+    /// Leading steering entries omp has already taken; they must not be removed or promoted.
+    pub live_steered: usize,
     pub todo_phases: Vec<Value>,
     /// Live context-window occupancy, last seen from `get_state` / `get_session_stats`.
     pub context_tokens: u64,
@@ -668,6 +735,7 @@ impl Default for ChatState {
             ready: false,
             closed: false,
             commands: Vec::new(),
+            continue_shortcuts: vec![".".into(), "c".into()],
             model: None,
             thinking_level: "inherit".into(),
             configured_thinking: "inherit".into(),
@@ -692,6 +760,7 @@ impl Default for ChatState {
             goal: None,
             queued_steering: Vec::new(),
             queued_follow: Vec::new(),
+            live_steered: 0,
             todo_phases: Vec::new(),
             context_tokens: 0,
             context_window: 0,
@@ -818,6 +887,12 @@ impl ChatState {
                 .filter_map(|x| x.as_str().map(str::to_string))
                 .collect();
         }
+        if let Some(arr) = data.get("continueShortcuts").and_then(Value::as_array) {
+            let shortcuts: Vec<String> = arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+            if !shortcuts.is_empty() {
+                self.continue_shortcuts = shortcuts;
+            }
+        }
         if let Some(v) = data.get("fastModeEnabled").and_then(Value::as_bool) {
             self.fast_enabled = v;
         }
@@ -866,12 +941,16 @@ impl ChatState {
         if let Some(v) = data.get("extendedContextEnabled").and_then(Value::as_bool) {
             self.extended_context = v;
         }
-        if data.get("goal").is_some() {
-            self.goal = data.get("goal").cloned().filter(|g| !g.is_null());
+        if let Some(goal) = data.get("goal") {
+            self.goal = normalize_goal(goal);
         }
         if let Some(q) = data.get("queuedMessages") {
             self.queued_steering = queue_texts(q.get("steering"));
             self.queued_follow = queue_texts(q.get("followUp"));
+            self.live_steered = q.get("liveSteered").and_then(Value::as_u64).unwrap_or(0) as usize;
+        }
+        if let Some(v) = data.get("isCompacting").and_then(Value::as_bool) {
+            self.is_compacting = v;
         }
         if let Some(arr) = data.get("todoPhases").and_then(Value::as_array) {
             self.todo_phases = arr.clone();
@@ -1275,7 +1354,11 @@ impl ChatState {
                 if let Some(v) = frame.get("thinkingLevel").and_then(Value::as_str) {
                     self.thinking_level = v.to_string();
                 }
-                if let Some(v) = frame.get("configuredThinkingLevel").and_then(Value::as_str) {
+                if let Some(v) = frame
+                    .get("configured")
+                    .or_else(|| frame.get("configuredThinkingLevel"))
+                    .and_then(Value::as_str)
+                {
                     self.configured_thinking = v.to_string();
                 }
                 self.refresh_state = true;
@@ -1283,10 +1366,13 @@ impl ChatState {
             "queue_update" => {
                 self.queued_steering = queue_texts(frame.get("steering"));
                 self.queued_follow = queue_texts(frame.get("followUp"));
+                self.live_steered = frame.get("liveSteered").and_then(Value::as_u64).unwrap_or(0) as usize;
             }
             "goal_updated" => {
-                if frame.get("goal").is_some() {
-                    self.goal = frame.get("goal").cloned().filter(|g| !g.is_null());
+                if let Some(goal) = frame.get("goal") {
+                    self.goal = normalize_goal(goal);
+                } else if let Some(goal) = frame.get("state") {
+                    self.goal = normalize_goal(goal);
                 }
                 self.refresh_state = true;
             }
@@ -1334,7 +1420,10 @@ impl ChatState {
                 if !status.is_empty() && status != "completed" && status != "cancelled" {
                     let err = frame
                         .get("error")
-                        .and_then(Value::as_str)
+                        .and_then(|e| {
+                            e.as_str()
+                                .or_else(|| e.get("message").and_then(Value::as_str))
+                        })
                         .or_else(|| frame.get("message").and_then(Value::as_str))
                         .unwrap_or("The prompt failed.");
                     self.notice(err, "error", 6000);
@@ -1381,6 +1470,24 @@ impl ChatState {
                     if let Block::Tool(t) = &mut self.messages[mi].blocks[bi] {
                         t.live_output = Some(text);
                         t.status = ToolStatus::Running;
+                    }
+                }
+            }
+            "tool_stream_update" => {
+                let id = frame.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string();
+                if !id.is_empty() {
+                    let name = frame.get("toolName").and_then(Value::as_str).unwrap_or("tool");
+                    let (mi, bi) = self.tool_block_for(&id, name, None);
+                    let text = frame
+                        .get("update")
+                        .or_else(|| frame.get("partialResult"))
+                        .map(result_to_text)
+                        .unwrap_or_default();
+                    if !text.is_empty() {
+                        if let Block::Tool(t) = &mut self.messages[mi].blocks[bi] {
+                            t.live_output = Some(text);
+                            t.status = ToolStatus::Running;
+                        }
                     }
                 }
             }
@@ -1485,6 +1592,18 @@ impl ChatState {
                 };
                 self.system(&text, "info");
             }
+            "auto_retry_end" => {
+                if frame.get("success").and_then(Value::as_bool) == Some(false) {
+                    let err = frame
+                        .get("finalError")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("Retry failed.");
+                    self.notice(&format!("Retry failed: {err}"), "error", 6000);
+                    self.system(&format!("Retry failed: {err}"), "error");
+                }
+                self.refresh_state = true;
+            }
             "retry_fallback_applied" => {
                 let to = frame.get("to").and_then(Value::as_str).unwrap_or("");
                 if to.is_empty() {
@@ -1492,6 +1611,18 @@ impl ChatState {
                 } else {
                     self.system(&format!("Fallback model applied: {to}"), "info");
                 }
+            }
+            "retry_fallback_succeeded" => {
+                let model = frame.get("model").and_then(Value::as_str).unwrap_or("");
+                if model.is_empty() {
+                    self.system("Fallback model succeeded.", "info");
+                } else {
+                    self.system(&format!("Fallback model succeeded: {model}"), "info");
+                }
+                self.refresh_state = true;
+            }
+            "todo_auto_clear" => {
+                self.todo_phases.clear();
             }
             "ttsr_triggered" => {
                 let rules: Vec<String> = frame
@@ -1604,5 +1735,85 @@ mod tests {
         msg.usage = Some(Usage { input: 0, output: 120, cache_read: 1000, cache_write: 0, cost: 0.01, total: 1120 });
         chat.messages.push(msg);
         assert_eq!(chat.last_reply_cache_rate(), Some(100.0));
+    }
+
+    #[test]
+    fn applies_continue_shortcuts_and_event_configuration_fields() {
+        let mut chat = ChatState::default();
+        chat.apply_state(&json!({"continueShortcuts": ["."], "configuredThinkingLevel": "auto"}));
+        assert_eq!(chat.continue_shortcuts, vec!["."]);
+        chat.handle_frame(&json!({
+            "type": "thinking_level_changed",
+            "thinkingLevel": "high",
+            "configured": "auto"
+        }));
+        assert_eq!(chat.thinking_level, "high");
+        assert_eq!(chat.configured_thinking, "auto");
+    }
+
+    #[test]
+    fn prompt_error_objects_surface_their_message() {
+        let mut chat = ChatState::default();
+        chat.handle_frame(&json!({
+            "type": "prompt_result",
+            "status": "error",
+            "error": {"message": "provider overloaded", "retryable": true}
+        }));
+        assert!(chat.notices.iter().any(|n| n.text.contains("provider overloaded")));
+        assert!(chat.messages.last().map(|m| m.text().contains("provider overloaded")).unwrap_or(false));
+    }
+
+    #[test]
+    fn tool_stream_updates_populate_live_output() {
+        let mut chat = ChatState::default();
+        chat.handle_frame(&json!({
+            "type": "tool_stream_update",
+            "toolCallId": "call-1",
+            "toolName": "bash",
+            "update": {"type": "text", "text": "partial output"}
+        }));
+        let live = chat
+            .messages
+            .iter()
+            .flat_map(|m| m.blocks.iter())
+            .find_map(|b| match b {
+                Block::Tool(t) if t.id == "call-1" => t.live_output.as_deref(),
+                _ => None,
+            });
+        assert_eq!(live, Some("partial output"));
+    }
+
+    #[test]
+    fn normalizes_goal_mode_state_and_queues() {
+        let mut chat = ChatState::default();
+        chat.apply_state(&json!({
+            "goal": {
+                "enabled": true,
+                "mode": "active",
+                "goal": {"id": "g1", "objective": "ship the release", "status": "paused"}
+            },
+            "queuedMessages": {"steering": ["one", "two"], "followUp": [], "liveSteered": 1},
+            "isCompacting": true
+        }));
+        let goal = chat.goal.as_ref().expect("goal state is normalized to the inner goal");
+        assert_eq!(goal_objective(goal), "ship the release");
+        assert_eq!(goal.get("status").and_then(Value::as_str), Some("paused"));
+        assert_eq!(chat.live_steered, 1);
+        assert!(chat.is_compacting);
+        chat.handle_frame(&json!({"type": "goal_updated", "goal": null}));
+        assert!(chat.goal.is_none());
+    }
+
+    #[test]
+    fn history_preserves_compaction_and_custom_summaries() {
+        let messages = build_history(&[
+            json!({"role": "compactionSummary", "summary": "kept the key decisions", "timestamp": 10}),
+            json!({"role": "branchSummary", "summary": "alternate branch", "timestamp": 11}),
+            json!({"role": "custom", "customType": "note", "content": "custom display", "display": true, "timestamp": 12})
+        ]);
+        let text: Vec<String> = messages.iter().map(|m| m.text()).collect();
+        assert!(text.iter().any(|t| t.contains("kept the key decisions")));
+        assert!(text.iter().any(|t| t.contains("alternate branch")));
+        assert!(text.iter().any(|t| t.contains("custom display")));
     }
 }

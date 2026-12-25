@@ -278,8 +278,10 @@ impl NyxApp {
         ScrollArea::vertical().id_salt("integrations-page").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(26.0);
             crate::pages::page_column(ui, 1140.0, |ui| {
+                let header_w = ui.available_width();
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
+                        ui.set_max_width((header_w - 150.0).max(240.0));
                         ui.add(egui::Label::new(RichText::new(tr(lang, "Integrations", "集成", "整合")).font(pal.display(33.0)).color(pal.text)));
                         ui.add_space(4.0);
                         widgets::paragraph(

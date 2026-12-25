@@ -1654,6 +1654,7 @@ impl NyxApp {
                         self.settings.file_original = doc.content.clone();
                         self.settings.file_doc = Some(doc);
                         self.settings.file_error = None;
+                        self.settings.file_rev = self.settings.file_rev.wrapping_add(1);
                     }
                     Err(e) => self.settings.file_error = Some(e),
                 }
@@ -1681,6 +1682,18 @@ impl NyxApp {
                 self.omp_version = version;
                 self.settings.omp_loaded = false;
                 self.models.catalog = None;
+                // A Files-tab read may have raced ahead of `omp config path` on cold start;
+                // drop that doc and re-read against the now-known agent directory.
+                if self.settings.file_doc.is_some() || self.settings.file_loading {
+                    self.settings.file_doc = None;
+                    self.settings.file_content.clear();
+                    self.settings.file_original.clear();
+                    self.settings.file_loading = false;
+                    if self.view == View::Settings && self.settings.tab == crate::settings::SettingsTab::Files {
+                        let name = self.settings.file_name.clone();
+                        self.spawn_file_read(ctx, name);
+                    }
+                }
                 self.spawn_sessions(ctx);
             }
             BgEvent::UpdateCheck(result) => {
@@ -3155,19 +3168,25 @@ impl NyxApp {
     // Shell
     // ------------------------------------------------------------------
 
-    fn render_sidebar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+    fn render_sidebar(&mut self, ui: &mut Ui, ctx: &egui::Context, sidebar_open: f32) {
         let pal = self.pal;
         let lang = self.lang;
-        let collapsed = self.sidebar_collapsed;
+        // The panel width animates; cross-fade the compact rail and full layout around the
+        // midpoint so expanding/collapsing reads as one motion instead of a hard swap.
+        let rail = sidebar_open < 0.35;
+        let rail_alpha = (1.0 - sidebar_open / 0.35).clamp(0.0, 1.0);
+        let expanded_alpha = ((sidebar_open - 0.35) / 0.65).clamp(0.0, 1.0);
         let width = ui.available_width();
+        ui.set_opacity(if rail { rail_alpha } else { expanded_alpha });
         // Footer lives in its own bottom panel so the recent-session list above can never
         // paint over it on short windows (e.g. the 1024x700 minimum height).
-        if !collapsed {
+        if !rail {
             egui::Panel::bottom("nyx-sidebar-footer")
                 .resizable(false)
                 .show_separator_line(false)
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
+                    ui.set_opacity(expanded_alpha);
                     ui.add_space(2.0);
                     ui.horizontal(|ui| {
                         ui.add_space(14.0);
@@ -3216,6 +3235,7 @@ impl NyxApp {
                 .show_separator_line(false)
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
+                    ui.set_opacity(rail_alpha);
                     ui.add_space(6.0);
                     ui.vertical_centered(|ui| {
                         if icon_button(ui, Icon::Command, false, true, tr(lang, "Command palette", "命令面板", "命令面板")).clicked() {
@@ -3230,31 +3250,43 @@ impl NyxApp {
                     ui.add_space(10.0);
                 });
         }
-        ui.add_space(18.0);
+        ui.add_space(if rail { 8.0 } else { 9.0 });
         ui.horizontal(|ui| {
-            ui.add_space(if collapsed { 13.0 } else { 18.0 });
+            ui.add_space(if rail { 13.0 } else { 16.0 });
             // The Night Iris brand mark: the SVG source is embedded as a PNG texture at startup.
-            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::click());
+            let logo_side = if rail { 28.0 } else { 30.0 };
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(logo_side), Sense::click());
             if let Some(tex) = &self.logo {
                 let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
                 ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
             } else {
-                let rr = CornerRadius::same(11);
+                let rr = CornerRadius::same(if rail { 9 } else { 10 });
                 ui.painter().rect_filled(rect, rr, pal.accent);
-                let g = ui.painter().layout_no_wrap("Nyx".into(), pal.display(16.0), Color32::from_rgb(18, 9, 28));
+                let g = ui.painter().layout_no_wrap("Nyx".into(), pal.display(14.0), Color32::from_rgb(18, 9, 28));
                 ui.painter().galley(rect.center() - g.size() / 2.0, g, Color32::from_rgb(18, 9, 28));
             }
             if resp.clicked() {
                 self.view = View::Chat;
             }
-            if !collapsed {
-                ui.add_space(10.0);
+            if !rail {
+                ui.add_space(9.0);
                 ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     ui.add(egui::Label::new(
-                        egui::RichText::new("Nyx").font(pal.display(24.0)).color(pal.text),
+                        egui::RichText::new("Nyx").font(pal.display(19.0)).color(pal.text),
                     ));
-                    ui.add_space(-2.0);
-                    widgets::eyebrow(ui, tr(lang, "A NOCTURNE FOR OMP", "为 omp 而作的夜曲", "為 omp 而作的夜曲"), pal.dim);
+                    let mut tagline = egui::text::LayoutJob::default();
+                    tagline.append(
+                        tr(lang, "A NOCTURNE FOR OMP", "为 omp 而作的夜曲", "為 omp 而作的夜曲"),
+                        0.0,
+                        egui::TextFormat {
+                            font_id: FontId::new(9.0, egui::FontFamily::Proportional),
+                            color: pal.dim,
+                            extra_letter_spacing: 1.25,
+                            ..Default::default()
+                        },
+                    );
+                    ui.add(egui::Label::new(tagline));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if icon_button(ui, Icon::Sidebar, false, true, tr(lang, "Collapse sidebar", "收起侧栏", "收起側邊欄")).clicked() {
@@ -3265,8 +3297,8 @@ impl NyxApp {
                 });
             }
         });
-        ui.add_space(20.0);
-        if collapsed {
+        ui.add_space(if rail { 8.0 } else { 12.0 });
+        if rail {
             ui.vertical_centered(|ui| {
                 if icon_button(ui, Icon::Sidebar, false, true, tr(lang, "Expand sidebar", "展开侧栏", "展開側邊欄")).clicked() {
                     self.sidebar_collapsed = false;
@@ -5280,7 +5312,13 @@ impl eframe::App for NyxApp {
         let reduce = self.cfg.reduce_motion;
         theme::paint_background(ui.painter(), max_rect, &pal, &bg_mode, motion, reduce, self.now as f32);
 
-        let sidebar_w = if self.sidebar_collapsed { 66.0 } else { 252.0 };
+        let sidebar_open = ctx.animate_bool_with_time_and_easing(
+            egui::Id::unique("nyx-sidebar-open"),
+            !self.sidebar_collapsed,
+            0.24,
+            egui::emath::easing::cubic_out,
+        );
+        let sidebar_w = 66.0 + (252.0 - 66.0) * sidebar_open;
 
         // Frameless window chrome: custom title bar + platform-native window controls.
         egui::Panel::top("nyx-titlebar")
@@ -5302,7 +5340,7 @@ impl eframe::App for NyxApp {
                 // right divider
                 let r = ui.max_rect();
                 ui.painter().line_segment([Pos2::new(r.right() - 0.5, r.top()), Pos2::new(r.right() - 0.5, r.bottom())], Stroke::new(1.0, alpha(pal.line, 170)));
-                self.render_sidebar(ui, &ctx);
+                self.render_sidebar(ui, &ctx, sidebar_open);
             });
         egui::Panel::top("nyx-topbar")
             .exact_size(56.0)

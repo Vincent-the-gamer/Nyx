@@ -70,6 +70,8 @@ pub struct SettingsState {
     pub file_doc: Option<backend::FileDoc>,
     pub file_content: String,
     pub file_original: String,
+    /// Bumped on every read so editor scroll/cursor state starts fresh for the loaded text.
+    pub file_rev: u64,
     pub file_loading: bool,
     pub file_error: Option<String>,
     pub file_saving: bool,
@@ -1152,8 +1154,16 @@ impl NyxApp {
                 // files don't leave a large empty editor and long files scroll inside max_h.
                 let editor_h = (line_count as f32 * line_h + 16.0).max(52.0);
                 let syntax = crate::syntax::from_filename(&self.settings.file_name);
-                let longest = content.lines().map(|l| l.chars().count()).max().unwrap_or(0);
-                let text_w = ((longest as f32) * 7.8 + 80.0).max((col_w - 70.0).max(240.0));
+                let gutter_w = 52.0;
+                // Wide glyphs (CJK comments, for instance) take roughly two mono cells.
+                let longest_px = content
+                    .lines()
+                    .map(|l| l.chars().map(|c| if c.is_ascii() { 7.8 } else { 15.6 }).sum::<f32>())
+                    .fold(0.0, f32::max);
+                let visible_text_w = (col_w - gutter_w - 34.0).max(200.0);
+                let text_w = (longest_px + 40.0).max(visible_text_w);
+                let file_salt = self.settings.file_name.clone();
+                let file_rev = self.settings.file_rev;
                 let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap_width: f32| {
                     let mut job = crate::syntax::highlight(buf.as_str(), syntax, pal.mono(12.8), line_h, &pal);
                     job.wrap.max_width = f32::INFINITY;
@@ -1166,32 +1176,65 @@ impl NyxApp {
                     .inner_margin(Margin::same(0))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ScrollArea::both().id_salt("omp-file-editor").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
-                            ui.horizontal_top(|ui| {
-                                // Gutter uses the same fixed 19px line height as the layouter above.
-                                let (gutter_rect, _) = ui.allocate_exact_size(Vec2::new(52.0, editor_h), Sense::hover());
-                                let painter = ui.painter_at(gutter_rect);
-                                painter.rect_filled(gutter_rect, CornerRadius::ZERO, Color32::from_rgb(8, 7, 13));
-                                painter.line_segment([egui::Pos2::new(gutter_rect.right() - 0.5, gutter_rect.top()), egui::Pos2::new(gutter_rect.right() - 0.5, gutter_rect.bottom())], Stroke::new(1.0, pal.line));
-                                for i in 0..line_count {
-                                    let g = painter.layout_no_wrap((i + 1).to_string(), pal.mono(10.8), pal.dim);
-                                    let y = gutter_rect.top() + 8.0 + i as f32 * line_h + (line_h - g.size().y) * 0.5;
-                                    painter.galley(egui::Pos2::new(gutter_rect.right() - 10.0 - g.size().x, y), g, pal.dim);
-                                }
-                                let out = TextEdit::multiline(&mut content)
-                                    .id(egui::Id::unique("nyx-file-editor-input"))
-                                    .code_editor()
-                                    .frame(egui::Frame::NONE)
-                                    .margin(Margin::symmetric(12, 8))
-                                    // The custom layouter pins each row to `line_h`; keeping egui's
-                                    // default multi-row minimum would add phantom rows below short files.
-                                    .desired_rows(1)
-                                    .desired_width(text_w)
-                                    .layouter(&mut layouter)
-                                    .show(ui);
-                                let _ = out;
+                        let content_w = gutter_w + ui.spacing().item_spacing.x + text_w;
+                        let out = ScrollArea::both()
+                            .id_salt(("omp-file-editor", file_salt.as_str(), file_rev))
+                            .max_height(max_h)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                // TextEdit clamps desired_width to its parent's available width. A horizontal
+                                // ScrollArea still reports only the viewport width, so allocate the full
+                                // longest-line width explicitly or long lines are clipped with no x-scroll.
+                                ui.set_min_width(content_w);
+                                ui.horizontal_top(|ui| {
+                                    ui.add_space(gutter_w);
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(text_w, editor_h),
+                                        egui::Layout::top_down(Align::Min),
+                                        |ui| {
+                                            ui.set_width(text_w);
+                                            ui.set_min_height(editor_h);
+                                            let edit = TextEdit::multiline(&mut content)
+                                                .id(egui::Id::unique(("nyx-file-editor-input", file_salt.as_str(), file_rev)))
+                                                .code_editor()
+                                                .frame(egui::Frame::NONE)
+                                                .margin(Margin::symmetric(12, 8))
+                                                // The custom layouter pins each row to `line_h`; keeping egui's
+                                                // default multi-row minimum would add phantom rows below short files.
+                                                .desired_rows(1)
+                                                .desired_width(text_w)
+                                                .layouter(&mut layouter)
+                                                .show(ui);
+                                            let _ = edit;
+                                        },
+                                    );
+                                });
                             });
-                        });
+                        // Sticky line-number gutter painted over the scrolled text so scrolling right
+                        // never removes the line numbers from view.
+                        let area = out.inner_rect;
+                        if area.is_positive() {
+                            // `inner_rect` is the scroll viewport before auto-shrink; clip the gutter to
+                            // the rendered frame height so short files do not paint past the border.
+                            let visible_h = out.content_size.y.min(area.height());
+                            let gutter_rect = egui::Rect::from_min_size(area.min, Vec2::new(gutter_w.min(area.width()), visible_h));
+                            let painter = ui.painter_at(gutter_rect);
+                            painter.rect_filled(gutter_rect, CornerRadius::ZERO, Color32::from_rgb(8, 7, 13));
+                            painter.line_segment(
+                                [Pos2::new(gutter_rect.right() - 0.5, gutter_rect.top()), Pos2::new(gutter_rect.right() - 0.5, gutter_rect.bottom())],
+                                Stroke::new(1.0, pal.line),
+                            );
+                            let offset_y = out.state.clamped_offset().y;
+                            let first = ((offset_y / line_h).floor() as isize - 1).max(0) as usize;
+                            let rows = (area.height() / line_h).ceil() as usize + 3;
+                            for i in first..(first + rows).min(line_count) {
+                                let g = painter.layout_no_wrap((i + 1).to_string(), pal.mono(10.8), pal.dim);
+                                let y = area.top() - offset_y + 8.0 + i as f32 * line_h + (line_h - g.size().y) * 0.5;
+                                if y + g.size().y >= area.top() && y <= area.bottom() {
+                                    painter.galley(Pos2::new(gutter_rect.right() - 10.0 - g.size().x, y), g, pal.dim);
+                                }
+                            }
+                        }
                     });
                 self.settings.file_content = content;
                 ui.add_space(6.0);

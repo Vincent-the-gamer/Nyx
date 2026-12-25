@@ -135,9 +135,6 @@ struct ChunkAcc {
 pub struct OmpSession {
     pub id: String,
     pub cwd: PathBuf,
-    pub resume: Option<String>,
-    pub approval_mode: Option<String>,
-    pub created_at: u64,
     child: Mutex<Child>,
     stdin: Mutex<ChildStdin>,
     events: Mutex<VecDeque<(u64, Value)>>,
@@ -209,9 +206,6 @@ impl OmpSession {
         let session = Arc::new(OmpSession {
             id: id.clone(),
             cwd,
-            resume: opts.resume,
-            approval_mode: opts.approval_mode,
-            created_at: now_ms(),
             child: Mutex::new(child),
             stdin: Mutex::new(stdin),
             events: Mutex::new(VecDeque::new()),
@@ -358,19 +352,6 @@ impl OmpSession {
     pub fn stderr_tail(&self) -> String {
         let q = self.stderr.lock().unwrap();
         q.iter().rev().take(8).rev().cloned().collect::<Vec<_>>().join("\n")
-    }
-
-    pub fn info(&self) -> Value {
-        json!({
-            "id": self.id,
-            "cwd": self.cwd.to_string_lossy(),
-            "resume": self.resume,
-            "approvalMode": self.approval_mode,
-            "ready": self.ready.load(Ordering::SeqCst),
-            "closed": self.closed.load(Ordering::SeqCst),
-            "createdAt": self.created_at,
-            "stderr": self.stderr_tail(),
-        })
     }
 
     pub fn kill(&self) {

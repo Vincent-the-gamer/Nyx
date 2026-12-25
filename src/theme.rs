@@ -6,12 +6,10 @@ use eframe::egui::{
 use std::sync::Arc;
 
 pub const FONT_DISPLAY: &str = "display";
-pub const FONT_MONO: &str = "mono";
 
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub bg: Color32,
-    pub bg2: Color32,
     pub surface: Color32,
     pub surface2: Color32,
     pub surface3: Color32,
@@ -53,14 +51,13 @@ impl Palette {
                 Color32::from_rgb(108, 124, 255),
             ),
         };
-        let (bg, bg2) = match background {
-            "aurora" => (Color32::from_rgb(5, 6, 12), Color32::from_rgb(11, 9, 19)),
-            "plain" => (Color32::from_rgb(7, 7, 11), Color32::from_rgb(9, 9, 14)),
-            _ => (Color32::from_rgb(5, 5, 10), Color32::from_rgb(9, 8, 15)),
+        let bg = match background {
+            "aurora" => Color32::from_rgb(5, 6, 12),
+            "plain" => Color32::from_rgb(7, 7, 11),
+            _ => Color32::from_rgb(5, 5, 10),
         };
         Self {
             bg,
-            bg2,
             surface: Color32::from_rgb(17, 16, 26),
             surface2: Color32::from_rgb(25, 23, 37),
             surface3: Color32::from_rgb(35, 32, 51),
@@ -145,22 +142,6 @@ pub fn setup_fonts(ctx: &egui::Context) {
 
 pub fn corner(radius: u8) -> CornerRadius {
     CornerRadius::same(radius)
-}
-
-pub fn card(pal: &Palette) -> egui::Frame {
-    egui::Frame::new()
-        .fill(pal.surface)
-        .stroke(Stroke::new(1.0, pal.line))
-        .corner_radius(corner(16))
-        .inner_margin(Margin::same(18))
-}
-
-pub fn subtle_card(pal: &Palette) -> egui::Frame {
-    egui::Frame::new()
-        .fill(alpha(pal.surface, 225))
-        .stroke(Stroke::new(1.0, pal.line))
-        .corner_radius(corner(14))
-        .inner_margin(Margin::same(14))
 }
 
 pub fn popup_frame(pal: &Palette) -> egui::Frame {

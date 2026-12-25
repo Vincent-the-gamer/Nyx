@@ -2,7 +2,7 @@
 //! same hover/press language so the app reads as one system.
 use crate::theme::{alpha, Palette};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, Response, RichText, Sense,
+    self, Color32, CornerRadius, FontId, Margin, Pos2, Rect, Response, RichText, Sense,
     Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 
@@ -18,7 +18,6 @@ pub enum Icon {
     Search,
     ChevronDown,
     ChevronRight,
-    ChevronLeft,
     ArrowUp,
     ArrowDown,
     ArrowRight,
@@ -46,6 +45,10 @@ pub enum Icon {
     Save,
     Globe,
     More,
+    Agents,
+    Integrations,
+    Mic,
+    Broadcast,
 }
 
 fn p(center: Pos2, u: f32, x: f32, y: f32) -> Pos2 {
@@ -140,7 +143,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         }
         Icon::ChevronDown => poly(painter, &[(-4.8, -2.4), (0.0, 2.6), (4.8, -2.4)]),
         Icon::ChevronRight => poly(painter, &[(-2.4, -4.8), (2.6, 0.0), (-2.4, 4.8)]),
-        Icon::ChevronLeft => poly(painter, &[(2.4, -4.8), (-2.6, 0.0), (2.4, 4.8)]),
         Icon::ArrowUp => {
             poly(painter, &[(-5.0, 1.8), (0.0, -3.6), (5.0, 1.8)]);
             painter.line_segment([p(c, u, 0.0, -3.6), p(c, u, 0.0, 7.0)], s);
@@ -290,6 +292,52 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             dot(painter, 0.0, 0.0, 1.35);
             dot(painter, 5.2, 0.0, 1.35);
         }
+        Icon::Agents => {
+            circle(painter, -5.0, -4.2, 2.6);
+            circle(painter, 5.2, -3.4, 2.6);
+            circle(painter, 0.2, 5.4, 2.6);
+            poly(painter, &[(-3.4, -2.2), (-0.6, 3.2)]);
+            poly(painter, &[(3.6, -1.6), (1.2, 3.2)]);
+            poly(painter, &[(-2.8, -4.0), (2.8, -3.5)]);
+        }
+        Icon::Integrations => {
+            rect_outline(painter, -7.0, -7.0, -1.0, -1.0, 1.6);
+            rect_outline(painter, 1.0, -7.0, 7.0, -1.0, 1.6);
+            rect_outline(painter, -7.0, 1.0, -1.0, 7.0, 1.6);
+            circle(painter, 3.8, 3.8, 3.0);
+            dot(painter, 3.8, 3.8, 1.2);
+        }
+        Icon::Mic => {
+            rect_outline(painter, -3.0, -8.0, 3.0, 1.0, 3.0);
+            let pts: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (0.15 + 0.7 * i as f32 / 16.0);
+                    p(c, u, -6.2 * a.cos(), 1.0 + 6.2 * a.sin())
+                })
+                .collect();
+            painter.add(Shape::line(pts, thin));
+            poly(painter, &[(0.0, 7.2), (0.0, 8.6)]);
+            poly(painter, &[(-3.2, 8.6), (3.2, 8.6)]);
+        }
+        Icon::Broadcast => {
+            dot(painter, 0.0, 0.0, 1.9);
+            for radius in [4.6_f32, 7.6_f32] {
+                let outer: Vec<Pos2> = (0..=10)
+                    .map(|i| {
+                        let a = -0.85 + 1.7 * i as f32 / 10.0;
+                        p(c, u, radius * a.cos(), radius * a.sin())
+                    })
+                    .collect();
+                painter.add(Shape::line(outer, thin));
+                let inner: Vec<Pos2> = (0..=10)
+                    .map(|i| {
+                        let a = std::f32::consts::PI - 0.85 + 1.7 * i as f32 / 10.0;
+                        p(c, u, radius * a.cos(), radius * a.sin())
+                    })
+                    .collect();
+                painter.add(Shape::line(inner, thin));
+            }
+        }
     }
 }
 
@@ -328,14 +376,6 @@ pub fn icon_button(ui: &mut Ui, which: Icon, active: bool, enabled: bool, toolti
 
 fn measure(ui: &Ui, text: &str, font: FontId) -> f32 {
     ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), font, Color32::WHITE).size().x)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ChipKind {
-    Default,
-    Accent,
-    Muted,
-    Small,
 }
 
 /// A compact composer chip. Returns click response (disabled chips only hover).
@@ -523,7 +563,11 @@ pub fn eyebrow(ui: &mut Ui, text: &str, color: Color32) {
 /// Wrapped body copy with a generous, consistent line height.
 pub fn paragraph(ui: &mut Ui, text: &str, size: f32, color: Color32, max_width: f32) {
     let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = max_width.max(80.0);
+    // Never ask for more width than the enclosing layout actually has: fixed wrap widths
+    // silently push text past the right edge in narrow windows.
+    let avail = ui.available_width();
+    let width = if avail.is_finite() && avail > 1.0 { max_width.min(avail) } else { max_width };
+    job.wrap.max_width = width.max(80.0);
     job.append(
         text,
         0.0,
@@ -642,35 +686,15 @@ pub fn progress_bar(ui: &mut Ui, width: f32, ratio: f32, color: Color32) {
     }
 }
 
-pub fn vertical_divider(ui: &mut Ui, height: f32) {
-    let pal = ui.palette();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(9.0, height), Sense::hover());
-    ui.painter().line_segment(
-        [Pos2::new(rect.center().x, rect.top()), Pos2::new(rect.center().x, rect.bottom())],
-        Stroke::new(1.0, pal.line),
-    );
-}
-
 pub trait UiPalette {
     fn palette(&self) -> Palette;
 }
 
 impl UiPalette for Ui {
     fn palette(&self) -> Palette {
-        self.ctx().data(|d| d.get_temp::<Palette>(egui::Id::new("nyx-palette")))
+        self.ctx().data(|d| d.get_temp::<Palette>(egui::Id::unique("nyx-palette")))
             .unwrap_or_else(|| Palette::new("violet", "constellation"))
     }
-}
-
-pub fn page_head(ui: &mut Ui, title: &str, subtitle: &str) {
-    let pal = ui.palette();
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.add(egui::Label::new(RichText::new(title).font(pal.display(30.0)).color(pal.text)));
-            ui.add_space(2.0);
-            ui.add(egui::Label::new(RichText::new(subtitle).size(13.0).color(pal.muted)));
-        });
-    });
 }
 
 pub fn kbd(ui: &mut Ui, text: &str) {
@@ -683,46 +707,6 @@ pub fn kbd(ui: &mut Ui, text: &str) {
         .show(ui, |ui| {
             ui.add(egui::Label::new(RichText::new(text).font(pal.mono(11.0)).color(pal.text2)));
         });
-}
-
-pub fn anchor_align_center(rect: Rect, _size: Vec2) -> Pos2 {
-    rect.center()
-}
-
-pub fn draw_glow(c: Pos2, radius: f32, color: Color32, painter: &egui::Painter) {
-    for i in 1..=5 {
-        let k = i as f32 / 5.0;
-        painter.circle_filled(c, radius * k, alpha(color, 10));
-    }
-}
-
-pub fn text_color_for_fill(fill: Color32) -> Color32 {
-    if fill.r() as u32 + fill.g() as u32 + fill.b() as u32 > 420 {
-        Color32::BLACK
-    } else {
-        Color32::WHITE
-    }
-}
-
-pub fn tooltip_line(ui: &mut Ui, text: &str) {
-    let pal = ui.palette();
-    ui.add(egui::Label::new(RichText::new(text).size(11.5).color(pal.muted)));
-}
-
-pub fn align_right(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add);
-}
-
-pub fn center_anchor(offset: Vec2) -> (Align2, Vec2) {
-    (Align2::CENTER_CENTER, offset)
-}
-
-pub fn full_width(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    let w = ui.available_width();
-    ui.allocate_ui_with_layout(Vec2::new(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-        ui.set_width(w);
-        add(ui);
-    });
 }
 
 #[allow(dead_code)]

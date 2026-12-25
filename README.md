@@ -53,27 +53,28 @@ Legend: **Native** = direct GUI controls; **Slash / config** = reachable by typi
 | --- | --- | --- |
 | Streaming conversation, thinking cards, tool cards, usage metadata | Native | Markdown headings, lists, quotes, tables, links, inline code, fenced code with copy; expandable tool input/output and thought blocks |
 | Composer controls: model, thinking level, fast mode, plan mode, approval mode | Native | Model picker from omp's own `get_model_picker`; approvals restart and resume the session |
-| Images, clipboard images, `@file` mentions | Native | Up to 4 images per message; type `@` or use the file button to insert a workspace-relative `@path` |
+| Images, clipboard images, `@file` mentions | Native | Up to 4 images per message; type `@` or use the file button to insert a workspace-relative `@path`; historical images render as cached, bounded thumbnails |
 | Queued steering / follow-up messages, stop / abort | Native | Remove individual queued messages; choose whether busy sends steer or follow up |
 | Goal mode | Native | Show, create, pause, resume, remove; objective is rendered from omp state |
 | Extension UI requests | Native | `confirm`, `select`, `input`, `editor`, `ask`, `form` (HTML subset parser), notifications, status, title, editor text, URLs, timeouts |
-| Sessions and workspaces | Native | Scan `~/.omp/agent/sessions`, search, open/resume, new, delete, rename, compact, workspace picker + native folder browser |
+| Sessions and workspaces | Native | Scan `~/.omp/agent/sessions`, search, open/resume (re-opening the active session returns to chat without respawning), new, delete (including the active session, which starts a fresh worker), rename, compact, workspace picker + native folder browser |
 | Model catalog and model roles | Native | Live `omp models --json` catalog, provider filters, role shortcuts (`smol`, `slow`, `plan`, `default`, `vision`, `commit`, `title`, `memory`, `advisor`, `task`) |
 | Provider sign-in / sign-out | Native | RPC login/logout flows; authorization URLs and prompts appear as dialogs |
 | Usage and stats | Native | Provider limits from `omp usage --json`; tokens, spend, cache savings and per-model table from `omp stats --json` |
 | Nyx preferences | Native | Language (English / 简体中文 / 繁體中文), accent, background, motion, font scale, density, send key, queue mode |
-| omp settings | Native | All `omp config list --json` keys (707 locally): grouped, searchable, editable, resettable, "only changed" filter |
-| Raw config files | Native | Built-in editor for `config.yml`, `config.yaml`, `models.yml`, `models.yaml`, `AGENTS.md` with line numbers, backup-before-save and errors |
+| omp settings | Native | All `omp config list --json` keys (707 locally): grouped, searchable, editable, resettable, "only changed" filter; descriptions localized in English / 简体中文 / 繁體中文; array/record values open in an inline syntax-highlighted JSON editor with validation |
+| Raw config files | Native | Built-in editor for `config.yml`, `config.yaml`, `models.yml`, `models.yaml`, `AGENTS.md` with YAML/Markdown syntax highlighting, line numbers, backup-before-save and errors |
+| Window chrome and layout | Native | Frameless window with a draggable custom title bar and platform-native controls (Windows caption buttons, macOS traffic lights, Linux Adwaita circles), edge resize grips, responsive narrow-window layouts and wrapping toolbars |
 | Command palette and shortcuts | Native | Searchable action palette plus slash-command palette in the composer |
 | Side questions (`/btw`) | Slash / config | Type `/btw <question>`; completed answers are inserted into the transcript |
-| Advanced slash commands: `/export`, `/share`, `/handoff`, `/tree`, `/fork`, `/branch`, `/retry`, `/todo`, `/jobs`, `/context`, `/mcp`, `/plugins`, `/skills`, `/schedule`, `/loop`, `/advisor`, `/prewalk`, `/collab`, etc. | Slash / config | Commands and their output flow through the composer; interactive TUI pickers are not emulated yet |
-| Slow mode, ultrafast, cache warming, auto-compaction, auto-retry, queue/interrupt semantics, provider tuning | Slash / config | Session toggles via the corresponding slash commands or omp RPC; persistent values through omp settings |
-| Subagents, background jobs, tree/fork/branch navigation | Planned | The RPC protocol exposes these; Nyx does not yet have dedicated panels. `/btw` is the one side-channel currently rendered |
-| MCP / plugins / marketplace / skills management UI | Planned | Configure through omp settings, config files, or slash commands for now |
-| Live voice, dictation, screen recording, collab hosting, desktop control | Planned | TUI/CLI-oriented surfaces; no dedicated GUI yet |
-| Host tool/URI registration, credential export/import, per-account usage reset UI | Planned | Not exposed as first-class controls |
+| Advanced slash commands: `/export`, `/share`, `/handoff`, `/tree`, `/fork`, `/branch`, `/retry`, `/todo`, `/jobs`, `/context`, `/mcp`, `/plugins`, `/skills`, `/schedule`, `/loop`, `/advisor`, `/prewalk`, `/collab`, etc. | Native + Slash / config | Commands and their output flow through the composer; session tree, fork/branch pickers, handoff, HTML export, `/share` and `/record` are exposed from the Session menu. Other slash commands remain reachable from the composer |
+| Slow mode, cache warming, auto-compaction, auto-retry, queue/interrupt semantics, provider tuning | Native | Session menu toggles slow mode, auto-compaction, auto-retry, cycles cache warming (`off → streaming → idle`), and switches steering delivery, follow-up delivery and interrupt mode over RPC; persistent values live in omp settings |
+| Subagents, background jobs, tree/fork/branch navigation | Native | Agents page lists live subagents (transcript viewer, steer, cancel) and daemon-supervised background jobs (logs, stop, restart, kill), plus collab hosts; the session tree modal navigates, forks and branches |
+| MCP / plugins / marketplace / skills management UI | Native | Integrations page: MCP servers from user/project `mcp.json` (list, add, remove), plugin install/uninstall, marketplace list/add/update/discover/install, Skillshare list/search/install/uninstall, and a desktop-control toggle |
+| Live voice, dictation, screen recording, collab hosting, desktop control | Native | Live voice and dictation buttons in the composer (RPC `live_*` / `dictation_*` with live phase, level meters, mute and transcript strip); collab hosts and links in Agents; desktop control via `computer.enabled`; recording toggles omp's `/record` when the session offers it |
+| Host tool/URI registration, credential export/import, per-account usage reset UI | Native | Nyx registers host tools (`nyx_open_url`, `nyx_notify`) and the read-only `nyx://config.json|session.json|state.json` scheme; credentials export/import live in Integrations; saved resets are listed and spendable from Usage |
 
-**Verdict:** Nyx is usable as an initial GUI client for daily omp work — conversation, models, approvals, sessions, authentication, usage, extensions, and full omp configuration are covered. It is not yet a pixel-for-pixel replacement for every interactive TUI surface, and the audit above marks those gaps explicitly.
+**Verdict:** Nyx covers daily omp work end to end — conversation, models, approvals, sessions, authentication, usage, extensions, full omp configuration, subagents/jobs, session-tree branching, integrations, voice/dictation and client-host bridging. The remaining boundaries are documented below.
 
 ## Keyboard shortcuts
 
@@ -117,15 +118,21 @@ nyx/
     icon.png                    Window icon
     logo-preview.png
     fonts/                      Bundled OFL fonts + license texts
+    i18n/omp-descriptions.tsv   Localized descriptions for omp config keys
   shots/                        In-app framebuffer screenshots
   src/
+    window_chrome.rs            frameless title bar + platform-native window controls + resize grips
+    syntax.rs                   YAML / Markdown / JSON syntax highlighting for the editors
+    extras.rs                   session tree, subagents/jobs/collab, live voice, dictation, host bridge
+    integrations.rs             MCP / plugins / marketplace / skills / credentials surfaces
+    omp_i18n.rs                 localized omp setting descriptions (assets/i18n/*.tsv)
     main.rs                     Window bootstrap, viewport, icon, CLI
     app.rs                      App state, event loop, omp RPC wiring, shell, chat, composer
     backend.rs                  omp CLI helpers, session scan, catalog, usage, file IO
     omp.rs                      omp --mode rpc-ui worker, chunk reassembly, event ring
     protocol.rs                 Transcript model, history restore, RPC frame reducer
     overlays.rs                 Popovers, modals, extension UI requests, mention picker
-    pages.rs                    Sessions / Models / Usage
+    pages.rs                    Sessions / Models / Usage pages (incl. saved usage resets)
     settings.rs                 Nyx preferences, omp settings, file editor, shortcuts
     markdown.rs                 Escaped Markdown renderer with selectable layout jobs
     theme.rs                    Palette, bundled fonts, constellation / aurora backgrounds
@@ -151,9 +158,8 @@ Geist and JetBrains Mono are Latin static subsets; Noto Sans SC Medium is a full
 ## Known boundaries
 
 - One Nyx window drives one active `omp --mode rpc-ui` worker; switching sessions or workspaces ends the previous worker.
-- Interactive TUI pickers (session tree, fork/branch selectors, marketplace browser, live voice, dictation, recording) are not emulated yet. Non-interactive slash commands still work through the composer.
+- Screen recording has no native capture pipeline in Nyx: the Session menu toggles omp's `/record` command when the live session exposes it, and playback stays with `omp play`.
 - Extension HTML forms use a lightweight parser (inputs, textarea, select, radio, checkbox, legend, label). Scripts and Web Components are not executed; complex forms degrade to a usable subset.
-- Images are attached/pasted as data; historical images appear as labels rather than thumbnails.
 - Terminal/TUI-only omp settings remain searchable and editable, but do not restyle Nyx; Nyx appearance lives in Settings → General.
 - No auto-updater, tray icon, code signing, or notarization yet.
 - Timestamps use local time; visibility is controlled in Settings.

@@ -107,11 +107,9 @@ pub fn reset_omp_setting(omp: &str, key: &str) -> Result<(), String> {
 
 #[derive(Clone, Debug)]
 pub struct FileDoc {
-    pub name: String,
     pub path: PathBuf,
     pub content: String,
     pub exists: bool,
-    pub modified: Option<u64>,
 }
 
 pub fn omp_file_path(agent_dir: &Path, name: &str) -> Option<PathBuf> {
@@ -125,12 +123,7 @@ pub fn read_omp_file(agent_dir: &Path, name: &str) -> Result<FileDoc, String> {
     let path = omp_file_path(agent_dir, name).ok_or_else(|| "file is not editable from Nyx".to_string())?;
     let exists = path.exists();
     let content = fs::read_to_string(&path).unwrap_or_default();
-    let modified = fs::metadata(&path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64);
-    Ok(FileDoc { name: name.to_string(), path, content, exists, modified })
+    Ok(FileDoc { path, content, exists })
 }
 
 pub fn write_omp_file(agent_dir: &Path, name: &str, content: &str) -> Result<(), String> {
@@ -151,7 +144,6 @@ pub struct ModelInfo {
     pub context_window: Option<u64>,
     pub image: bool,
     pub thinking_levels: Vec<String>,
-    pub kind: String,
 }
 
 impl ModelInfo {
@@ -172,7 +164,6 @@ pub struct Catalog {
     pub models: Vec<ModelInfo>,
     pub providers: BTreeMap<String, usize>,
     pub total: usize,
-    pub fetched_at: u64,
 }
 
 pub fn load_models(omp: &str) -> Result<Catalog, String> {
@@ -214,10 +205,9 @@ pub fn load_models(omp: &str) -> Result<Catalog, String> {
                     context_window: m.get("contextWindow").and_then(Value::as_u64),
                     image,
                     thinking_levels,
-                    kind: m.get("kind").and_then(Value::as_str).unwrap_or("chat").to_string(),
                 });
             }
-            Ok(Catalog { total: models.len(), models, providers, fetched_at: now_ms() })
+            Ok(Catalog { total: models.len(), models, providers })
         }
         Ok(out) => Err(format!("omp models failed: {}", first_error(&out.stdout, &out.stderr))),
         Err(e) => Err(e),
@@ -293,7 +283,6 @@ pub fn load_usage(omp: &str) -> UsageReport {
 #[derive(Clone, Debug)]
 pub struct SessionInfo {
     pub path: String,
-    pub id: String,
     pub title: String,
     pub preview: String,
     pub cwd: String,
@@ -405,7 +394,6 @@ fn session_info(path: &Path) -> Option<SessionInfo> {
     }
     Some(SessionInfo {
         path: path.to_string_lossy().to_string(),
-        id,
         title,
         preview,
         cwd,
@@ -468,7 +456,6 @@ pub fn list_dir(path: &Path) -> Result<Vec<FileEntry>, String> {
 
 #[derive(Clone, Debug)]
 pub struct Attachment {
-    pub id: String,
     pub name: String,
     pub mime: String,
     pub data: String,
@@ -505,7 +492,6 @@ pub fn read_attachment(path: &Path) -> Result<Attachment, String> {
     };
     let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     Ok(Attachment {
-        id: format!("att-{}", now_ms()),
         name: path.file_name().and_then(|s| s.to_str()).unwrap_or("image").to_string(),
         mime: mime.to_string(),
         data: encode_base64(&bytes),
@@ -591,10 +577,6 @@ pub fn rel_time(ms: u64, lang: Lang) -> String {
     } else {
         format!("{}{}", diff / 86400, tr(lang, "d ago", " 天前", " 天前"))
     }
-}
-
-pub fn current_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or_else(|_| now_ms())
 }
 
 pub fn omp_binary_info(omp_path: &str, home: &Path) -> (String, PathBuf, Option<String>) {

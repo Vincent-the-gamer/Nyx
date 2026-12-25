@@ -4,15 +4,20 @@
 mod app;
 mod backend;
 mod config;
+mod extras;
 mod i18n;
+mod integrations;
 mod markdown;
 mod omp;
+mod omp_i18n;
 mod overlays;
 mod pages;
 mod protocol;
 mod settings;
+mod syntax;
 mod theme;
 mod widgets;
+mod window_chrome;
 
 use app::NyxApp;
 use eframe::egui;
@@ -38,6 +43,7 @@ fn main() -> eframe::Result {
     let viewport = egui::ViewportBuilder::default()
         .with_title("Nyx")
         .with_app_id("nyx")
+        .with_decorations(false)
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([1024.0, 700.0])
         .with_icon(Arc::new(make_icon()));

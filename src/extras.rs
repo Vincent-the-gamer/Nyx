@@ -1,0 +1,1765 @@
+//! Interactive surfaces for the boundaries Nyx used to skip: the session tree with
+//! fork/branch/navigate pickers, live subagent + background job + collab panels, live voice
+//! and dictation, the client-side host tool/URI bridge, and session toggles.
+use crate::app::{NyxApp, RpcKind, ToastKind};
+use crate::backend;
+use crate::i18n::tr;
+use crate::theme::{self, alpha, Palette};
+use crate::widgets::{self, badge, button, button_icon, icon_button, ButtonKind, Icon};
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, FontId, Key, Layout, Margin, Pos2, RichText, ScrollArea,
+    Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
+};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+// ---------------------------------------------------------------------------
+// Session tree
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum BranchMode {
+    #[default]
+    None,
+    Fork,
+    Branch,
+}
+
+#[derive(Default)]
+pub struct TreeState {
+    pub open: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub nodes: Vec<Value>,
+    pub leaf_id: Option<String>,
+    pub selected: Option<String>,
+    pub busy: bool,
+    pub branch_mode: BranchMode,
+    pub branch_messages: Vec<Value>,
+    pub branch_loading: bool,
+    pub branch_error: Option<String>,
+}
+
+#[derive(Default)]
+pub struct LiveState {
+    pub active: bool,
+    pub starting: bool,
+    pub phase: String,
+    pub muted: bool,
+    pub input: f32,
+    pub output: f32,
+    pub transcripts: Vec<(String, String, bool)>,
+    pub error: Option<String>,
+}
+
+#[derive(Default)]
+pub struct DictationState {
+    pub active: bool,
+    pub starting: bool,
+    pub capture_id: Option<String>,
+}
+
+#[derive(Default)]
+pub struct HostState {
+    pub registered_for: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum AgentsTab {
+    #[default]
+    Subagents,
+    Jobs,
+    Collab,
+}
+
+#[derive(Default)]
+pub struct AgentsState {
+    pub tab: AgentsTab,
+    pub subagents: Vec<Value>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub transcript_id: Option<String>,
+    pub transcript: Vec<Value>,
+    pub transcript_loading: bool,
+    pub transcript_error: Option<String>,
+    pub steer_for: Option<String>,
+    pub steer_text: String,
+    pub jobs: Vec<Value>,
+    pub jobs_loading: bool,
+    pub jobs_error: Option<String>,
+    pub job_log: Option<(String, String)>,
+    pub job_log_loading: bool,
+    pub collab_hosts: Vec<Value>,
+    pub collab_loading: bool,
+    pub collab_error: Option<String>,
+    pub collab_link: Option<String>,
+    pub loaded_jobs: bool,
+    pub loaded_collab: bool,
+}
+
+impl NyxApp {
+    pub fn open_session_tree(&mut self, ctx: &egui::Context) {
+        if self.session.is_none() || self.chat.closed {
+            self.toast(
+                tr(self.lang, "No active omp session", "没有活动的 omp 会话", "沒有作用中的 omp 工作階段"),
+                ToastKind::Warning,
+            );
+            return;
+        }
+        self.tree.open = true;
+        self.tree.loading = true;
+        self.tree.error = None;
+        self.tree.selected = None;
+        self.tree.branch_mode = BranchMode::None;
+        self.tree.busy = false;
+        self.send_rpc(ctx, json!({"type": "get_tree"}), RpcKind::Tree, 15000);
+    }
+
+    pub fn open_branch_picker(&mut self, ctx: &egui::Context, mode: BranchMode) {
+        if self.session.is_none() || self.chat.closed {
+            self.toast(
+                tr(self.lang, "No active omp session", "没有活动的 omp 会话", "沒有作用中的 omp 工作階段"),
+                ToastKind::Warning,
+            );
+            return;
+        }
+        self.tree.open = true;
+        self.tree.branch_mode = mode;
+        self.tree.branch_loading = true;
+        self.tree.branch_error = None;
+        self.send_rpc(ctx, json!({"type": "get_branch_messages"}), RpcKind::BranchMessages, 15000);
+    }
+
+    pub(crate) fn on_tree_response(&mut self, ctx: &egui::Context, data: &Value) {
+        self.tree.loading = false;
+        self.tree.nodes = data.get("tree").and_then(Value::as_array).cloned().unwrap_or_default();
+        self.tree.leaf_id = data.get("leafId").and_then(Value::as_str).map(str::to_string);
+        self.tree.error = None;
+        if !self.tree.branch_messages.is_empty() && self.tree.branch_mode != BranchMode::None {
+            self.tree.branch_mode = BranchMode::None;
+        }
+        let _ = ctx;
+    }
+
+    pub(crate) fn on_branch_messages(&mut self, data: &Value) {
+        self.tree.branch_loading = false;
+        self.tree.branch_messages = data.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
+        self.tree.branch_error = None;
+    }
+
+    fn reload_conversation(&mut self, ctx: &egui::Context) {
+        self.chat.messages.clear();
+        self.chat.initialized = false;
+        self.chat.history_loaded = false;
+        self.history_raw.clear();
+        self.send_rpc(ctx, json!({"type": "get_messages_page", "limit": 200}), RpcKind::MessagesPage, 30000);
+        self.request_state(ctx);
+    }
+
+    pub(crate) fn on_fork_branch_result(&mut self, ctx: &egui::Context, _data: &Value, branch: bool) {
+        self.tree.busy = false;
+        self.tree.open = false;
+        self.tree.branch_mode = BranchMode::None;
+        self.toast(
+            if branch {
+                tr(self.lang, "Branched into a new session", "已分支到新会话", "已分支到新工作階段")
+            } else {
+                tr(self.lang, "Forked into a new session", "已派生到新会话", "已派生到新工作階段")
+            },
+            ToastKind::Success,
+        );
+        self.reload_conversation(ctx);
+        self.spawn_sessions(ctx);
+    }
+
+    pub(crate) fn on_navigate_tree(&mut self, ctx: &egui::Context, data: &Value) {
+        self.tree.busy = false;
+        self.tree.open = false;
+        if let Some(text) = data.get("editorText").and_then(Value::as_str) {
+            self.composer = text.to_string();
+            self.focus_composer = true;
+            self.slash_dismissed = false;
+        }
+        self.toast(
+            tr(self.lang, "Moved to the selected point", "已移动到所选位置", "已移動到所選位置"),
+            ToastKind::Success,
+        );
+        self.reload_conversation(ctx);
+    }
+
+    pub(crate) fn on_export_html(&mut self, _ctx: &egui::Context, data: &Value) {
+        if let Some(path) = data.get("path").and_then(Value::as_str) {
+            self.toast(
+                format!("{}: {path}", tr(self.lang, "Exported HTML", "已导出 HTML", "已匯出 HTML")),
+                ToastKind::Success,
+            );
+        } else {
+            self.toast(tr(self.lang, "Session exported", "会话已导出", "工作階段已匯出"), ToastKind::Success);
+        }
+    }
+
+    pub(crate) fn on_handoff(&mut self, ctx: &egui::Context, data: &Value) {
+        if data.is_null() {
+            self.toast(
+                tr(self.lang, "Nothing to hand off", "没有可交接的内容", "沒有可交接的內容"),
+                ToastKind::Info,
+            );
+            return;
+        }
+        if let Some(path) = data.get("savedPath").and_then(Value::as_str) {
+            self.toast(
+                format!("{}: {path}", tr(self.lang, "Handoff saved", "交接文档已保存", "交接文件已儲存")),
+                ToastKind::Success,
+            );
+        } else {
+            self.toast(tr(self.lang, "Conversation handed off", "对话已交接", "對話已交接"), ToastKind::Success);
+            self.reload_conversation(ctx);
+            self.spawn_sessions(ctx);
+        }
+    }
+
+    /// Render the session-tree / branch-picker modal. Called from `App::ui` after panels.
+    pub fn render_tree_modal(&mut self, ctx: &egui::Context) {
+        let pal = self.pal;
+        let lang = self.lang;
+        let screen = ctx.content_rect();
+        let modal_w = (screen.width() - 80.0).clamp(360.0, 760.0);
+        let modal_max_h = (screen.height() - 140.0).clamp(280.0, 640.0);
+        let mut close = false;
+        let mut action: Option<TreeAction> = None;
+
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.tree.open = false;
+            return;
+        }
+        // Dim background.
+        egui::Area::new(egui::Id::unique("nyx-tree-dim"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(140));
+                if resp.clicked() {
+                    close = true;
+                }
+            });
+
+        egui::Area::new(egui::Id::unique("nyx-tree-modal"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                theme::popup_frame(&pal).show(ui, |ui| {
+                    ui.set_width(modal_w - 28.0);
+                    let branch = self.tree.branch_mode;
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(
+                            RichText::new(match branch {
+                                BranchMode::Fork => tr(lang, "Fork session", "派生会话", "派生工作階段"),
+                                BranchMode::Branch => tr(lang, "Branch session", "分支会话", "分支工作階段"),
+                                BranchMode::None => tr(lang, "Session tree", "会话树", "工作階段樹"),
+                            })
+                            .font(pal.display(18.0))
+                            .color(pal.text),
+                        ));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icon_button(ui, Icon::X, false, true, tr(lang, "Close", "关闭", "關閉")).clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+                    ui.add_space(2.0);
+                    widgets::paragraph(
+                        ui,
+                        match branch {
+                            BranchMode::Fork => tr(
+                                lang,
+                                "Fork copies history through the chosen message into a new session file.",
+                                "派生会把所选消息之前的历史复制到新的会话文件。",
+                                "派生會把所選訊息之前的歷史複製到新的工作階段檔案。",
+                            ),
+                            BranchMode::Branch => tr(
+                                lang,
+                                "Branch creates a branch point at the chosen user message.",
+                                "分支会在所选用户消息处创建分支点。",
+                                "分支會在所選使用者訊息處建立分支點。",
+                            ),
+                            BranchMode::None => tr(
+                                lang,
+                                "Entries in this session file. Select an entry to navigate, fork or branch from it.",
+                                "此会话文件中的条目。选中条目后可从该处移动、派生或分支。",
+                                "此工作階段檔案中的條目。選取條目後可從該處移動、派生或分支。",
+                            ),
+                        },
+                        11.8,
+                        pal.muted,
+                        modal_w - 40.0,
+                    );
+                    ui.add_space(8.0);
+
+                    if branch != BranchMode::None {
+                        if self.tree.branch_loading {
+                            ui.horizontal(|ui| {
+                                widgets::spinner(ui, 15.0);
+                                ui.add(egui::Label::new(RichText::new(tr(lang, "Loading messages…", "正在加载消息…", "正在載入訊息…")).size(12.0).color(pal.muted)));
+                            });
+                        }
+                        if let Some(err) = &self.tree.branch_error {
+                            ui.add(egui::Label::new(RichText::new(err).size(12.0).color(pal.red)));
+                        }
+                        if branch == BranchMode::Fork {
+                            ui.horizontal(|ui| {
+                                if button(ui, tr(lang, "Fork whole session", "派生整个会话", "派生整個工作階段"), ButtonKind::Secondary, !self.tree.busy).clicked() {
+                                    action = Some(TreeAction::Fork(None));
+                                }
+                            });
+                            ui.add_space(6.0);
+                        }
+                        ScrollArea::vertical().id_salt("nyx-tree-branch-list").max_height(modal_max_h - 180.0).auto_shrink([false, false]).show(ui, |ui| {
+                            for (idx, m) in self.tree.branch_messages.iter().enumerate() {
+                                let text = m.get("text").and_then(Value::as_str).unwrap_or("");
+                                let entry_id = m.get("entryId").and_then(Value::as_str).unwrap_or("").to_string();
+                                egui::Frame::new()
+                                    .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 220))
+                                    .stroke(Stroke::new(1.0, pal.line))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::symmetric(12, 9))
+                                    .show(ui, |ui| {
+                                        ui.set_width((modal_w - 58.0).max(220.0));
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.add(egui::Label::new(RichText::new(format!("#{}", idx + 1)).font(pal.mono(10.5)).color(pal.dim)));
+                                                let short: String = text.chars().take(160).collect();
+                                                ui.add(egui::Label::new(RichText::new(short).size(12.4).color(pal.text2)).truncate());
+                                            });
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                let label = if branch == BranchMode::Fork {
+                                                    tr(lang, "Fork here", "在此派生", "在此派生")
+                                                } else {
+                                                    tr(lang, "Branch here", "在此分支", "在此分支")
+                                                };
+                                                if button(ui, label, ButtonKind::Primary, !self.tree.busy && !entry_id.is_empty()).clicked() {
+                                                    action = Some(if branch == BranchMode::Fork {
+                                                        TreeAction::Fork(Some(entry_id.clone()))
+                                                    } else {
+                                                        TreeAction::Branch(entry_id.clone())
+                                                    });
+                                                }
+                                            });
+                                        });
+                                    });
+                                ui.add_space(6.0);
+                            }
+                        });
+                        ui.add_space(6.0);
+                        if button(ui, tr(lang, "Back to session tree", "返回会话树", "返回工作階段樹"), ButtonKind::Ghost, true).clicked() {
+                            self.tree.branch_mode = BranchMode::None;
+                        }
+                    } else {
+                        if self.tree.loading {
+                            ui.horizontal(|ui| {
+                                widgets::spinner(ui, 15.0);
+                                ui.add(egui::Label::new(RichText::new(tr(lang, "Reading session tree…", "正在读取会话树…", "正在讀取工作階段樹…")).size(12.0).color(pal.muted)));
+                            });
+                        }
+                        if let Some(err) = &self.tree.error {
+                            ui.add(egui::Label::new(RichText::new(err).size(12.0).color(pal.red)));
+                        }
+                        let mut rows: Vec<TreeRow> = Vec::new();
+                        flatten_tree(&self.tree.nodes, 0, &self.tree.leaf_id, &mut rows);
+                        ScrollArea::vertical().id_salt("nyx-tree-list").max_height(modal_max_h - 170.0).auto_shrink([false, false]).show(ui, |ui| {
+                            for row in &rows {
+                                let selected = self.tree.selected.as_deref() == Some(row.id.as_str());
+                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+                                if selected {
+                                    ui.painter().rect_filled(rect, CornerRadius::same(8), alpha(pal.accent, 36));
+                                    ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, alpha(pal.accent, 120)), StrokeKind::Inside);
+                                } else if resp.hovered() {
+                                    ui.painter().rect_filled(rect, CornerRadius::same(8), alpha(pal.surface3, 160));
+                                }
+                                let indent = 8.0 + row.depth as f32 * 18.0;
+                                let color = match row.kind.as_str() {
+                                    "user" => pal.accent2,
+                                    "assistant" => pal.text,
+                                    "leaf" => pal.green,
+                                    _ => pal.muted,
+                                };
+                                let badge_color = if row.is_leaf { pal.green } else { pal.dim };
+                                if row.is_leaf {
+                                    ui.painter().circle_filled(Pos2::new(rect.left() + indent + 4.0, rect.center().y), 3.5, badge_color);
+                                } else {
+                                    ui.painter().circle_stroke(Pos2::new(rect.left() + indent + 4.0, rect.center().y), 3.0, Stroke::new(1.0, badge_color));
+                                }
+                                let tag = ui.painter().layout_no_wrap(row.kind.clone(), pal.mono(10.5), color);
+                                ui.painter().galley(Pos2::new(rect.left() + indent + 14.0, rect.center().y - tag.size().y / 2.0), tag, color);
+                                let text_x = rect.left() + indent + 24.0 + 64.0_f32.min(rect.width() * 0.2);
+                                let max_w = (rect.right() - 12.0 - text_x).max(40.0);
+                                let fitted = fit_text(ui, &row.text, FontId::new(12.2, egui::FontFamily::Proportional), max_w);
+                                let g = ui.painter().layout_no_wrap(fitted, FontId::new(12.2, egui::FontFamily::Proportional), pal.text2);
+                                ui.painter().galley(Pos2::new(text_x, rect.center().y - g.size().y / 2.0), g, pal.text2);
+                                if resp.clicked() {
+                                    self.tree.selected = Some(row.id.clone());
+                                }
+                                if resp.hovered() {
+                                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                            }
+                        });
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            let has_sel = self.tree.selected.is_some();
+                            if button_icon(ui, Some(Icon::ArrowRight), tr(lang, "Navigate here", "移动到这里", "移動到這裡"), ButtonKind::Primary, has_sel && !self.tree.busy).clicked() {
+                                if let Some(id) = self.tree.selected.clone() {
+                                    action = Some(TreeAction::Navigate(id));
+                                }
+                            }
+                            if button_icon(ui, Some(Icon::Sessions), tr(lang, "Fork here", "在此派生", "在此派生"), ButtonKind::Secondary, has_sel && !self.tree.busy).clicked() {
+                                if let Some(id) = self.tree.selected.clone() {
+                                    action = Some(TreeAction::Fork(Some(id)));
+                                }
+                            }
+                            if button_icon(ui, Some(Icon::Edit), tr(lang, "Branch here", "在此分支", "在此分支"), ButtonKind::Secondary, has_sel && !self.tree.busy).clicked() {
+                                if let Some(id) = self.tree.selected.clone() {
+                                    action = Some(TreeAction::Branch(id));
+                                }
+                            }
+                            if button_icon(ui, Some(Icon::Refresh), tr(lang, "Reload tree", "重新加载会话树", "重新載入工作階段樹"), ButtonKind::Ghost, !self.tree.busy && !self.tree.loading).clicked() {
+                                self.tree.loading = true;
+                                self.tree.error = None;
+                                self.send_rpc(ctx, json!({"type": "get_tree"}), RpcKind::Tree, 15000);
+                            }
+                            if button(ui, tr(lang, "Fork message picker…", "选择消息派生…", "選擇訊息派生…"), ButtonKind::Ghost, true).clicked() {
+                                self.open_branch_picker(ctx, BranchMode::Fork);
+                            }
+                            if button(ui, tr(lang, "Branch message picker…", "选择消息分支…", "選擇訊息分支…"), ButtonKind::Ghost, true).clicked() {
+                                self.open_branch_picker(ctx, BranchMode::Branch);
+                            }
+                        });
+                    }
+                });
+            });
+
+        if close {
+            self.tree.open = false;
+            self.tree.branch_mode = BranchMode::None;
+            return;
+        }
+        if let Some(act) = action {
+            if self.session.is_none() || self.chat.closed {
+                self.toast(tr(self.lang, "No active omp session", "没有活动的 omp 会话", "沒有作用中的 omp 工作階段"), ToastKind::Warning);
+                return;
+            }
+            self.tree.busy = true;
+            match act {
+                TreeAction::Navigate(id) => {
+                    self.send_rpc(ctx, json!({"type": "navigate_tree", "entryId": id}), RpcKind::NavigateTree, 0);
+                }
+                TreeAction::Fork(entry) => {
+                    let cmd = match entry {
+                        Some(id) => json!({"type": "fork", "entryId": id}),
+                        None => json!({"type": "fork"}),
+                    };
+                    self.send_rpc(ctx, cmd, RpcKind::Fork, 30000);
+                }
+                TreeAction::Branch(id) => {
+                    self.send_rpc(ctx, json!({"type": "branch", "entryId": id}), RpcKind::Branch, 30000);
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Subagents, background jobs and collab hosts
+    // -------------------------------------------------------------------------
+
+    pub(crate) fn request_subagents(&mut self, ctx: &egui::Context) {
+        if self.session.is_none() || self.chat.closed {
+            return;
+        }
+        self.agents.loading = true;
+        self.agents.error = None;
+        self.send_rpc(ctx, json!({"type": "get_subagents"}), RpcKind::Subagents, 15000);
+    }
+
+    pub(crate) fn on_subagents(&mut self, data: &Value) {
+        self.agents.loading = false;
+        // `set_subagent_subscription` shares this response kind but only returns `{level}`.
+        if let Some(arr) = data
+            .get("subagents")
+            .and_then(Value::as_array)
+            .cloned()
+            .or_else(|| data.as_array().cloned())
+        {
+            self.agents.subagents = arr;
+            self.agents.error = None;
+        }
+    }
+
+    pub(crate) fn on_subagent_messages(&mut self, id: &str, data: &Value) {
+        if self.agents.transcript_id.as_deref() != Some(id) {
+            return;
+        }
+        self.agents.transcript_loading = false;
+        self.agents.transcript = data.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
+        self.agents.transcript_error = None;
+    }
+
+    pub(crate) fn on_subagent_cancel(&mut self, id: &str) {
+        self.agents.subagents.retain(|s| s.get("id").and_then(Value::as_str) != Some(id));
+        self.toast(tr(self.lang, "Subagent cancelled", "已取消子智能体", "已取消子智慧體"), ToastKind::Info);
+    }
+
+    fn open_subagent_transcript(&mut self, ctx: &egui::Context, id: String) {
+        self.agents.transcript_id = Some(id.clone());
+        self.agents.transcript.clear();
+        self.agents.transcript_loading = true;
+        self.agents.transcript_error = None;
+        self.send_rpc(
+            ctx,
+            json!({"type": "get_subagent_messages", "subagentId": id.clone()}),
+            RpcKind::SubagentMessages { id },
+            20000,
+        );
+    }
+
+    pub(crate) fn load_agents_cli(&mut self, ctx: &egui::Context) {
+        if !self.agents.loaded_jobs && !self.agents.jobs_loading {
+            self.agents.jobs_loading = true;
+            self.spawn_cli_value(ctx, "agents_jobs", vec!["ps".into(), "list".into(), "--json".into(), "--all".into()], 20);
+        }
+        if !self.agents.loaded_collab && !self.agents.collab_loading {
+            self.agents.collab_loading = true;
+            self.spawn_cli_value(ctx, "collab_list", vec!["collab".into(), "list".into(), "--json".into()], 15);
+        }
+        if !self.chat.closed && self.session.is_some() && self.agents.subagents.is_empty() && !self.agents.loading {
+            self.request_subagents(ctx);
+        }
+    }
+
+    pub fn render_agents_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let pal = self.pal;
+        let lang = self.lang;
+        ScrollArea::vertical().id_salt("agents-page").auto_shrink([false, false]).show(ui, |ui| {
+            ui.add_space(26.0);
+            crate::pages::page_column(ui, 1140.0, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.add(egui::Label::new(RichText::new(tr(lang, "Agents", "智能体", "智慧體")).font(pal.display(33.0)).color(pal.text)));
+                        ui.add_space(4.0);
+                        widgets::paragraph(
+                            ui,
+                            tr(
+                                lang,
+                                "Live subagents, daemon-managed background jobs, and active collab hosts.",
+                                "实时子智能体、守护进程管理的后台作业，以及活动的协作宿主。",
+                                "即時子智慧體、守護程序管理的背景作業，以及活動的協作主機。",
+                            ),
+                            13.2,
+                            pal.muted,
+                            820.0,
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button_icon(ui, Some(Icon::Refresh), tr(lang, "Refresh", "刷新", "重新整理"), ButtonKind::Secondary, true).clicked() {
+                            self.agents.loaded_jobs = false;
+                            self.agents.loaded_collab = false;
+                            self.load_agents_cli(ctx);
+                            self.request_subagents(ctx);
+                        }
+                    });
+                });
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    for (tab, en, cn, tw) in [
+                        (AgentsTab::Subagents, "Subagents", "子智能体", "子智慧體"),
+                        (AgentsTab::Jobs, "Background jobs", "后台作业", "背景作業"),
+                        (AgentsTab::Collab, "Collab", "协作", "協作"),
+                    ] {
+                        let active = self.agents.tab == tab;
+                        if crate::settings::segment_button_pub(ui, &pal, tr(lang, en, cn, tw), active).clicked() {
+                            self.agents.tab = tab;
+                            if tab == AgentsTab::Jobs && !self.agents.loaded_jobs && !self.agents.jobs_loading {
+                                self.agents.jobs_loading = true;
+                                self.spawn_cli_value(ctx, "agents_jobs", vec!["ps".into(), "list".into(), "--json".into(), "--all".into()], 20);
+                            }
+                            if tab == AgentsTab::Collab && !self.agents.loaded_collab && !self.agents.collab_loading {
+                                self.agents.collab_loading = true;
+                                self.spawn_cli_value(ctx, "collab_list", vec!["collab".into(), "list".into(), "--json".into()], 15);
+                            }
+                        }
+                    }
+                });
+                ui.add_space(14.0);
+                match self.agents.tab {
+                    AgentsTab::Subagents => self.render_subagents_tab(ui, ctx),
+                    AgentsTab::Jobs => self.render_jobs_tab(ui, ctx),
+                    AgentsTab::Collab => self.render_collab_tab(ui, ctx),
+                }
+                ui.add_space(24.0);
+            });
+        });
+    }
+
+    fn render_subagents_tab(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let pal = self.pal;
+        let lang = self.lang;
+        if let Some(err) = self.agents.error.clone() {
+            ui.add(egui::Label::new(RichText::new(err).size(12.2).color(pal.red)));
+            ui.add_space(8.0);
+        }
+        if let Some(id) = self.agents.transcript_id.clone() {
+            egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 230))
+                .stroke(Stroke::new(1.0, pal.line))
+                .corner_radius(CornerRadius::same(13))
+                .inner_margin(Margin::same(14))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(RichText::new(format!("{} · {id}", tr(lang, "Subagent transcript", "子智能体对话记录", "子智慧體對話記錄"))).size(13.0).color(pal.text)));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icon_button(ui, Icon::X, false, true, tr(lang, "Close transcript", "关闭对话记录", "關閉對話記錄")).clicked() {
+                                self.agents.transcript_id = None;
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    if self.agents.transcript_loading {
+                        ui.horizontal(|ui| {
+                            widgets::spinner(ui, 14.0);
+                            ui.add(egui::Label::new(RichText::new(tr(lang, "Loading transcript…", "正在加载对话记录…", "正在載入對話記錄…")).size(11.6).color(pal.muted)));
+                        });
+                    }
+                    if let Some(err) = &self.agents.transcript_error {
+                        ui.add(egui::Label::new(RichText::new(err).size(11.8).color(pal.red)));
+                    }
+                    ScrollArea::vertical().id_salt("subagent-transcript").max_height(260.0).auto_shrink([false, false]).show(ui, |ui| {
+                        for m in &self.agents.transcript {
+                            let role = m.get("role").and_then(Value::as_str).unwrap_or("message");
+                            let text = message_text(m);
+                            if text.trim().is_empty() {
+                                continue;
+                            }
+                            ui.add(egui::Label::new(RichText::new(role.to_uppercase()).font(pal.mono(10.2)).color(pal.dim)));
+                            ui.add(egui::Label::new(RichText::new(truncate_chars(&text, 1200)).size(12.2).color(pal.text2)));
+                            ui.add_space(6.0);
+                        }
+                    });
+                });
+            ui.add_space(12.0);
+        }
+        if self.agents.subagents.is_empty() {
+            crate::widgets::empty_state(
+                ui,
+                Icon::Agents,
+                tr(lang, "No running subagents", "没有运行中的子智能体", "沒有執行中的子智慧體"),
+                tr(lang, "Subagents spawned by task calls appear here while they run.", "由 task 调用生成的子智能体会在运行期间显示在这里。", "由 task 呼叫生成的子智慧體會在執行期間顯示在這裡。"),
+            );
+            return;
+        }
+        let items = self.agents.subagents.clone();
+        for s in &items {
+            let id = s.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            let agent = s.get("agent").and_then(Value::as_str).unwrap_or("agent");
+            let status = s.get("status").and_then(Value::as_str).unwrap_or("running");
+            let desc = s
+                .get("description")
+                .or_else(|| s.get("task"))
+                .or_else(|| s.get("assignment"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let color = match status {
+                "running" => pal.blue,
+                "completed" | "done" => pal.green,
+                "error" | "failed" => pal.red,
+                _ => pal.amber,
+            };
+            egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 225))
+                .stroke(Stroke::new(1.0, pal.line))
+                .corner_radius(CornerRadius::same(13))
+                .inner_margin(Margin::symmetric(16, 12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Label::new(RichText::new(agent).size(13.6).color(pal.text)));
+                                badge(ui, status, color);
+                                ui.add(egui::Label::new(RichText::new(&id).font(pal.mono(10.4)).color(pal.dim)));
+                            });
+                            if !desc.is_empty() {
+                                ui.add_space(2.0);
+                                ui.add(egui::Label::new(RichText::new(truncate_chars(desc, 220)).size(11.8).color(pal.muted)).truncate());
+                            }
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if button(ui, tr(lang, "Cancel", "取消", "取消"), ButtonKind::Danger, true).clicked() {
+                                self.send_rpc(
+                                    ctx,
+                                    json!({"type": "cancel_subagent", "subagentId": id}),
+                                    RpcKind::SubagentCancel { id: id.clone() },
+                                    15000,
+                                );
+                            }
+                            if button(ui, tr(lang, "Steer", "引导", "引導"), ButtonKind::Secondary, true).clicked() {
+                                self.agents.steer_for = if self.agents.steer_for.as_deref() == Some(id.as_str()) {
+                                    None
+                                } else {
+                                    Some(id.clone())
+                                };
+                                self.agents.steer_text.clear();
+                            }
+                            if button(ui, tr(lang, "Transcript", "对话记录", "對話記錄"), ButtonKind::Secondary, true).clicked() {
+                                self.open_subagent_transcript(ctx, id.clone());
+                            }
+                        });
+                    });
+                });
+            if self.agents.steer_for.as_deref() == Some(id.as_str()) {
+                ui.add_space(6.0);
+                let mut text = std::mem::take(&mut self.agents.steer_text);
+                let mut send = false;
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    let w = (ui.available_width() - 110.0).max(160.0);
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(11, 10, 18))
+                        .stroke(Stroke::new(1.0, pal.line))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(w);
+                            ui.add(
+                                TextEdit::singleline(&mut text)
+                                    .frame(egui::Frame::NONE)
+                                    .desired_width((w - 20.0).max(120.0))
+                                    .font(pal.body(13.0))
+                                    .hint_text(RichText::new(tr(lang, "Message to this subagent…", "给此子智能体的消息…", "給此子智慧體的訊息…")).size(12.6).color(pal.dim))
+                                    .text_color(pal.text),
+                            );
+                        });
+                    if button(ui, tr(lang, "Send", "发送", "傳送"), ButtonKind::Primary, !text.trim().is_empty()).clicked() {
+                        send = true;
+                    }
+                });
+                if send {
+                    self.send_rpc(
+                        ctx,
+                        json!({"type": "steer_subagent", "subagentId": id, "message": text.trim()}),
+                        RpcKind::SubagentSteer,
+                        15000,
+                    );
+                    self.agents.steer_for = None;
+                } else {
+                    self.agents.steer_text = text;
+                }
+            }
+            ui.add_space(8.0);
+        }
+    }
+
+    fn render_jobs_tab(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let pal = self.pal;
+        let lang = self.lang;
+        if self.agents.jobs_loading {
+            ui.horizontal(|ui| {
+                widgets::spinner(ui, 15.0);
+                ui.add(egui::Label::new(RichText::new(tr(lang, "Reading daemon jobs…", "正在读取守护进程作业…", "正在讀取守護程序作業…")).size(12.0).color(pal.muted)));
+            });
+        }
+        if let Some(err) = self.agents.jobs_error.clone() {
+            ui.add(egui::Label::new(RichText::new(err).size(12.0).color(pal.red)));
+        }
+        if self.agents.jobs.is_empty() && !self.agents.jobs_loading {
+            crate::widgets::empty_state(
+                ui,
+                Icon::Bolt,
+                tr(lang, "No background jobs", "没有后台作业", "沒有背景作業"),
+                tr(lang, "Services and processes supervised by the omp daemon appear here.", "由 omp 守护进程监管的服务与进程会显示在这里。", "由 omp 守護程序監管的服務與程序會顯示在這裡。"),
+            );
+        }
+        let jobs = self.agents.jobs.clone();
+        for job in &jobs {
+            let id = job.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            let label = job
+                .get("label")
+                .or_else(|| job.get("key"))
+                .and_then(Value::as_str)
+                .unwrap_or("unit");
+            let kind = job.get("kind").and_then(Value::as_str).unwrap_or("");
+            let state = job.get("state").and_then(Value::as_str).unwrap_or("");
+            let pids: Vec<String> = job
+                .get("pids")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(|v| v.as_u64().map(|n| n.to_string())).collect())
+                .unwrap_or_default();
+            let color = match state {
+                "ready" | "running" => pal.green,
+                "failed" | "error" => pal.red,
+                "stopped" => pal.dim,
+                _ => pal.amber,
+            };
+            egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 225))
+                .stroke(Stroke::new(1.0, pal.line))
+                .corner_radius(CornerRadius::same(13))
+                .inner_margin(Margin::symmetric(16, 12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Label::new(RichText::new(label).size(13.6).color(pal.text)));
+                                badge(ui, state, color);
+                                if !kind.is_empty() {
+                                    ui.add(egui::Label::new(RichText::new(kind).font(pal.mono(10.4)).color(pal.dim)));
+                                }
+                            });
+                            let meta = if pids.is_empty() {
+                                format!("id {id}")
+                            } else {
+                                format!("id {id} · pid {}", pids.join(", "))
+                            };
+                            ui.add(egui::Label::new(RichText::new(meta).font(pal.mono(10.4)).color(pal.dim)).truncate());
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if button(ui, tr(lang, "Kill", "强杀", "強制終止"), ButtonKind::Danger, true).clicked() {
+                                self.spawn_cli_action(ctx, "job_action", vec!["ps".into(), "kill".into(), id.clone()]);
+                            }
+                            if button(ui, tr(lang, "Stop", "停止", "停止"), ButtonKind::Secondary, true).clicked() {
+                                self.spawn_cli_action(ctx, "job_action", vec!["ps".into(), "stop".into(), id.clone()]);
+                            }
+                            if button(ui, tr(lang, "Restart", "重启", "重新啟動"), ButtonKind::Secondary, true).clicked() {
+                                self.spawn_cli_action(ctx, "job_action", vec!["ps".into(), "restart".into(), id.clone()]);
+                            }
+                            if button(ui, tr(lang, "Logs", "日志", "記錄"), ButtonKind::Secondary, true).clicked() {
+                                self.agents.job_log_loading = true;
+                                self.spawn_cli_text(
+                                    ctx,
+                                    &format!("job_log:{id}"),
+                                    vec!["ps".into(), "logs".into(), id.clone(), "-n".into(), "200".into()],
+                                    20,
+                                );
+                            }
+                        });
+                    });
+                });
+            ui.add_space(8.0);
+        }
+        if let Some((id, text)) = self.agents.job_log.clone() {
+            ui.add_space(4.0);
+            egui::Frame::new()
+                .fill(Color32::from_rgb(10, 9, 16))
+                .stroke(Stroke::new(1.0, pal.line))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(RichText::new(format!("{} · {id}", tr(lang, "Job log", "作业日志", "作業記錄"))).size(12.4).color(pal.text2)));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icon_button(ui, Icon::X, false, true, tr(lang, "Close log", "关闭日志", "關閉記錄")).clicked() {
+                                self.agents.job_log = None;
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    if self.agents.job_log_loading {
+                        widgets::spinner(ui, 14.0);
+                    } else {
+                        ScrollArea::vertical().id_salt("job-log").max_height(260.0).auto_shrink([false, false]).show(ui, |ui| {
+                            ui.add(egui::Label::new(RichText::new(text).font(pal.mono(11.2)).color(pal.text2)).selectable(true));
+                        });
+                    }
+                });
+        }
+    }
+
+    fn render_collab_tab(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let pal = self.pal;
+        let lang = self.lang;
+        ui.horizontal_wrapped(|ui| {
+            if button(ui, tr(lang, "Refresh hosts", "刷新宿主", "重新整理主機"), ButtonKind::Secondary, true).clicked() {
+                self.agents.collab_loading = true;
+                self.spawn_cli_value(ctx, "collab_list", vec!["collab".into(), "list".into(), "--json".into()], 15);
+            }
+            if button(ui, tr(lang, "Start collab host", "启动协作宿主", "啟動協作主機"), ButtonKind::Primary, self.session.is_some() && !self.chat.closed).clicked() {
+                self.run_slash(ctx, "/collab");
+            }
+        });
+        ui.add_space(10.0);
+        if self.agents.collab_loading {
+            ui.horizontal(|ui| {
+                widgets::spinner(ui, 15.0);
+                ui.add(egui::Label::new(RichText::new(tr(lang, "Reading collab hosts…", "正在读取协作宿主…", "正在讀取協作主機…")).size(12.0).color(pal.muted)));
+            });
+        }
+        if let Some(err) = self.agents.collab_error.clone() {
+            ui.add(egui::Label::new(RichText::new(err).size(12.0).color(pal.red)));
+        }
+        if let Some(link) = self.agents.collab_link.clone() {
+            egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(17, 16, 27, 220))
+                .stroke(Stroke::new(1.0, alpha(pal.accent, 90)))
+                .corner_radius(CornerRadius::same(11))
+                .inner_margin(Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(RichText::new(tr(lang, "Collab link", "协作链接", "協作連結")).size(11.6).color(pal.muted)));
+                        if button(ui, tr(lang, "Open", "打开", "開啟"), ButtonKind::Ghost, true).clicked() {
+                            let _ = webbrowser::open(&link);
+                        }
+                        if button(ui, tr(lang, "Copy", "复制", "複製"), ButtonKind::Ghost, true).clicked() {
+                            ui.ctx().copy_text(link.clone());
+                            self.toast(tr(lang, "Link copied", "链接已复制", "連結已複製"), ToastKind::Success);
+                        }
+                    });
+                    ui.add(egui::Label::new(RichText::new(link).font(pal.mono(10.8)).color(pal.text2)).selectable(true));
+                });
+            ui.add_space(8.0);
+        }
+        if self.agents.collab_hosts.is_empty() && !self.agents.collab_loading {
+            crate::widgets::empty_state(
+                ui,
+                Icon::Globe,
+                tr(lang, "No active collab hosts", "没有活动的协作宿主", "沒有活動的協作主機"),
+                tr(lang, "Run /collab in the composer or enable collab.autoStart in omp settings.", "在输入框运行 /collab，或在 omp 设置中启用 collab.autoStart。", "在輸入框執行 /collab，或在 omp 設定中啟用 collab.autoStart。"),
+            );
+            return;
+        }
+        let hosts = self.agents.collab_hosts.clone();
+        for h in &hosts {
+            let id = h
+                .get("instanceId")
+                .or_else(|| h.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let pid = h.get("pid").and_then(Value::as_u64).unwrap_or(0);
+            let name = h
+                .get("displayName")
+                .or_else(|| h.get("name"))
+                .or_else(|| h.get("cwd"))
+                .and_then(Value::as_str)
+                .unwrap_or("collab host");
+            egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 225))
+                .stroke(Stroke::new(1.0, pal.line))
+                .corner_radius(CornerRadius::same(13))
+                .inner_margin(Margin::symmetric(16, 12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.add(egui::Label::new(RichText::new(name).size(13.4).color(pal.text)));
+                            ui.add(egui::Label::new(RichText::new(format!("pid {pid} · {id}")).font(pal.mono(10.4)).color(pal.dim)));
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if button(ui, tr(lang, "Control link", "控制链接", "控制連結"), ButtonKind::Secondary, !id.is_empty()).clicked() {
+                                self.spawn_cli_text(ctx, "collab_link", vec!["collab".into(), "link".into(), id.clone()], 15);
+                            }
+                            if button(ui, tr(lang, "View link", "只读链接", "唯讀連結"), ButtonKind::Secondary, !id.is_empty()).clicked() {
+                                self.spawn_cli_text(ctx, &format!("collab_link_view:{id}"), vec!["collab".into(), "link".into(), id.clone(), "--view".into()], 15);
+                            }
+                        });
+                    });
+                });
+            ui.add_space(8.0);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Live voice + dictation
+    // -------------------------------------------------------------------------
+
+    pub(crate) fn toggle_dictation(&mut self, ctx: &egui::Context) {
+        if self.dictation.active {
+            self.send_rpc(ctx, json!({"type": "dictation_stop"}), RpcKind::DictationStop, 0);
+        } else {
+            let capture = format!("nyx-{}", now_stamp());
+            self.dictation.starting = true;
+            self.dictation.capture_id = Some(capture.clone());
+            self.send_rpc(
+                ctx,
+                json!({"type": "dictation_start", "captureId": capture}),
+                RpcKind::DictationStart,
+                0,
+            );
+        }
+    }
+
+    pub(crate) fn toggle_live(&mut self, ctx: &egui::Context) {
+        if self.live.active || self.live.starting {
+            self.send_rpc(ctx, json!({"type": "live_stop"}), RpcKind::LiveStop, 20000);
+        } else {
+            self.live.starting = true;
+            self.live.error = None;
+            self.live.phase = "connecting".into();
+            self.live.transcripts.clear();
+            self.send_rpc(ctx, json!({"type": "live_start"}), RpcKind::LiveStart, 0);
+        }
+    }
+
+    pub(crate) fn on_dictation_start(&mut self) {
+        self.dictation.starting = false;
+        self.dictation.active = true;
+    }
+
+    pub(crate) fn on_dictation_stop(&mut self, data: &Value) {
+        self.dictation.starting = false;
+        self.dictation.active = false;
+        self.dictation.capture_id = None;
+        if let Some(text) = data.get("text").and_then(Value::as_str) {
+            let text = text.trim();
+            if !text.is_empty() {
+                if !self.composer.is_empty() && !self.composer.ends_with(' ') && !self.composer.ends_with('\n') {
+                    self.composer.push(' ');
+                }
+                self.composer.push_str(text);
+                self.focus_composer = true;
+            }
+        }
+    }
+
+    pub(crate) fn on_live_start(&mut self, _data: &Value) {
+        self.live.starting = false;
+        self.live.active = true;
+        if self.live.phase.is_empty() {
+            self.live.phase = "active".into();
+        }
+    }
+
+    pub(crate) fn on_live_stop(&mut self) {
+        self.live.starting = false;
+        self.live.active = false;
+        self.live.phase.clear();
+        self.live.input = 0.0;
+        self.live.output = 0.0;
+    }
+
+    pub(crate) fn on_live_mute(&mut self, data: &Value) {
+        if let Some(m) = data.get("muted").and_then(Value::as_bool) {
+            self.live.muted = m;
+        } else {
+            self.live.muted = !self.live.muted;
+        }
+    }
+
+    /// Compact live-voice strip rendered above the composer.
+    pub fn render_live_strip(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        if !self.live.active && !self.live.starting && self.live.error.is_none() && self.live.transcripts.is_empty() {
+            return;
+        }
+        let pal = self.pal;
+        let lang = self.lang;
+        let w = ui.available_width();
+        let mut mute = false;
+        let mut stop = false;
+        let mut dismiss = false;
+        egui::Frame::new()
+            .fill(alpha(pal.surface, 235))
+            .stroke(Stroke::new(1.0, alpha(pal.accent, 90)))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_width((w - 24.0).max(200.0));
+                ui.horizontal(|ui| {
+                    let phase = if self.live.starting {
+                        tr(lang, "connecting", "连接中", "連線中").to_string()
+                    } else if self.live.phase.is_empty() {
+                        if self.live.active { "active".to_string() } else { "ended".to_string() }
+                    } else {
+                        self.live.phase.clone()
+                    };
+                    let dot = if self.live.muted { pal.amber } else { pal.accent2 };
+                    ui.painter().circle_filled(Pos2::new(ui.cursor().min.x + 5.0, ui.cursor().min.y + 10.0), 4.0, dot);
+                    ui.add_space(12.0);
+                    ui.add(egui::Label::new(RichText::new(format!("{} · {phase}", tr(lang, "Live voice", "实时语音", "即時語音"))).size(12.0).color(pal.text2)));
+                    // Mic level bars.
+                    let (bars_rect, _) = ui.allocate_exact_size(Vec2::new(74.0, 16.0), Sense::hover());
+                    let bars = 10;
+                    for i in 0..bars {
+                        let level = if i % 2 == 0 { self.live.input } else { self.live.output };
+                        let h = (3.0 + level.clamp(0.0, 1.0) * 11.0).min(14.0);
+                        let x = bars_rect.left() + i as f32 * 7.2 + 2.0;
+                        ui.painter().rect_filled(
+                            egui::Rect::from_center_size(Pos2::new(x, bars_rect.center().y), Vec2::new(3.0, h)),
+                            CornerRadius::same(2),
+                            alpha(pal.accent2, 190),
+                        );
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, tr(lang, "Stop", "停止", "停止"), ButtonKind::Danger, true).clicked() {
+                            stop = true;
+                        }
+                        if button(
+                            ui,
+                            if self.live.muted { tr(lang, "Unmute", "取消静音", "取消靜音") } else { tr(lang, "Mute", "静音", "靜音") },
+                            ButtonKind::Secondary,
+                            self.live.active,
+                        )
+                        .clicked()
+                        {
+                            mute = true;
+                        }
+                        if !self.live.active && self.live.error.is_some() {
+                            if icon_button(ui, Icon::X, false, true, tr(lang, "Dismiss", "关闭", "關閉")).clicked() {
+                                dismiss = true;
+                            }
+                        }
+                    });
+                });
+                if let Some(err) = &self.live.error {
+                    ui.add(egui::Label::new(RichText::new(err).size(11.4).color(pal.red)));
+                }
+                for (role, text, _final) in self.live.transcripts.iter().rev().take(2).rev() {
+                    let line = format!("{}: {}", role, truncate_chars(text, 180));
+                    ui.add(egui::Label::new(RichText::new(line).size(11.4).color(pal.muted)).truncate());
+                }
+            });
+        ui.add_space(6.0);
+        if mute {
+            self.send_rpc(ctx, json!({"type": "live_mute"}), RpcKind::LiveMute, 10000);
+        }
+        if stop {
+            self.send_rpc(ctx, json!({"type": "live_stop"}), RpcKind::LiveStop, 20000);
+        }
+        if dismiss {
+            self.live.error = None;
+            self.live.transcripts.clear();
+            self.live.phase.clear();
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // App-level frame handling (subagents, live, host bridge)
+    // -------------------------------------------------------------------------
+
+    pub(crate) fn handle_app_frame(&mut self, _ctx: &egui::Context, frame: &Value) -> bool {
+        let kind = frame.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "subagent_lifecycle" => {
+                if let Some(payload) = frame.get("payload") {
+                    let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
+                    let status = payload.get("status").and_then(Value::as_str).unwrap_or("");
+                    if matches!(status, "completed" | "error" | "failed" | "cancelled" | "aborted") {
+                        self.agents.subagents.retain(|s| s.get("id").and_then(Value::as_str) != Some(id));
+                    } else if !id.is_empty() {
+                        let mut snap = json!({
+                            "id": id,
+                            "index": payload.get("index").cloned().unwrap_or(json!(0)),
+                            "agent": payload.get("agent").cloned().unwrap_or(json!("agent")),
+                            "agentSource": payload.get("agentSource").cloned().unwrap_or(Value::Null),
+                            "description": payload.get("description").cloned().unwrap_or(Value::Null),
+                            "status": if status == "started" { "running" } else { status },
+                            "task": payload.get("task").cloned().unwrap_or(Value::Null),
+                            "assignment": payload.get("assignment").cloned().unwrap_or(Value::Null),
+                            "sessionFile": payload.get("sessionFile").cloned().unwrap_or(Value::Null),
+                        });
+                        if let Some(old) = self.agents.subagents.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(id)) {
+                            // Preserve fields that lifecycle frames omit (description, task, session file).
+                            if let (Some(new_obj), Some(old_obj)) = (snap.as_object_mut(), old.as_object()) {
+                                for (k, v) in old_obj {
+                                    if new_obj.get(k).map(|x| x.is_null()).unwrap_or(true) {
+                                        new_obj.insert(k.clone(), v.clone());
+                                    }
+                                }
+                            }
+                        }
+                        upsert_subagent(&mut self.agents.subagents, snap);
+                    }
+                }
+                true
+            }
+            "subagent_progress" => {
+                if let Some(payload) = frame.get("payload") {
+                    let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
+                    if !id.is_empty() {
+                        let existing = self.agents.subagents.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(id)).cloned();
+                        let mut snap = existing.unwrap_or_else(|| json!({"id": id, "index": 0, "agent": "agent", "status": "running"}));
+                        if let Some(obj) = snap.as_object_mut() {
+                            for key in ["index", "agent", "agentSource", "description", "status", "task", "assignment", "sessionFile", "parentToolCallId", "progress"] {
+                                if let Some(v) = payload.get(key) {
+                                    obj.insert(key.to_string(), v.clone());
+                                }
+                            }
+                        }
+                        let status = snap.get("status").and_then(Value::as_str).unwrap_or("");
+                        if matches!(status, "completed" | "error" | "failed" | "cancelled" | "aborted") {
+                            self.agents.subagents.retain(|s| s.get("id").and_then(Value::as_str) != Some(id));
+                        } else {
+                            upsert_subagent(&mut self.agents.subagents, snap);
+                        }
+                    }
+                }
+                true
+            }
+            "subagent_event" => true,
+            "live_phase" => {
+                if let Some(phase) = frame.get("phase").and_then(Value::as_str) {
+                    self.live.phase = phase.to_string();
+                    if phase == "closed" || phase == "ended" {
+                        self.live.active = false;
+                    } else {
+                        self.live.active = true;
+                        self.live.starting = false;
+                    }
+                }
+                true
+            }
+            "live_levels" => {
+                self.live.input = frame.get("input").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                self.live.output = frame.get("output").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                true
+            }
+            "live_transcript" => {
+                let role = frame.get("role").and_then(Value::as_str).unwrap_or("assistant").to_string();
+                let text = frame.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+                let is_final = frame.get("final").and_then(Value::as_bool).unwrap_or(false);
+                if let Some(last) = self.live.transcripts.last_mut() {
+                    if last.0 == role && !last.2 && !is_final {
+                        last.1 = text;
+                        last.2 = false;
+                        return true;
+                    }
+                }
+                self.live.transcripts.push((role, text, is_final));
+                if self.live.transcripts.len() > 30 {
+                    self.live.transcripts.remove(0);
+                }
+                true
+            }
+            "live_end" => {
+                self.live.active = false;
+                self.live.starting = false;
+                self.live.input = 0.0;
+                self.live.output = 0.0;
+                if let Some(err) = frame.get("error").and_then(Value::as_str) {
+                    self.live.error = Some(err.to_string());
+                }
+                true
+            }
+            "host_tool_call" => {
+                self.handle_host_tool_call(frame);
+                true
+            }
+            "host_tool_cancel" | "host_uri_cancel" => true,
+            "host_uri_request" => {
+                self.handle_host_uri_request(frame);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn register_host(&mut self, ctx: &egui::Context) {
+        let session_key = self.session_id.clone().unwrap_or_default();
+        if session_key.is_empty() || self.host.registered_for.as_deref() == Some(session_key.as_str()) {
+            return;
+        }
+        self.host.registered_for = Some(session_key);
+        let tools = json!([
+            {
+                "name": "nyx_open_url",
+                "label": "Open URL",
+                "description": "Open an http(s) URL in the user's default browser and return whether it launched.",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "url": { "type": "string", "description": "http(s) URL to open" } },
+                    "required": ["url"]
+                }
+            },
+            {
+                "name": "nyx_notify",
+                "label": "Nyx toast",
+                "description": "Show a short desktop notification (toast) inside the Nyx window for the user.",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "message": { "type": "string" } },
+                    "required": ["message"]
+                }
+            }
+        ]);
+        self.send_rpc(ctx, json!({"type": "set_host_tools", "tools": tools}), RpcKind::Generic, 15000);
+        let schemes = json!([
+            {
+                "scheme": "nyx",
+                "description": "Nyx client files: nyx://config.json returns Nyx preferences",
+                "writable": false,
+                "immutable": true
+            }
+        ]);
+        self.send_rpc(
+            ctx,
+            json!({"type": "set_host_uri_schemes", "schemes": schemes}),
+            RpcKind::Generic,
+            15000,
+        );
+    }
+
+    fn reply(&self, frame: Value) {
+        if let Some(session) = &self.session {
+            let _ = session.send(&frame);
+        }
+    }
+
+    fn handle_host_tool_call(&mut self, frame: &Value) {
+        let req_id = frame.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let name = frame.get("toolName").and_then(Value::as_str).unwrap_or("");
+        let args = frame.get("arguments").cloned().unwrap_or(Value::Null);
+        let (text, is_error) = match name {
+            "nyx_open_url" => {
+                let url = args.get("url").and_then(Value::as_str).unwrap_or("");
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    ("nyx_open_url needs an http(s) URL".to_string(), true)
+                } else {
+                    match webbrowser::open(url) {
+                        Ok(_) => (format!("Opened {url}"), false),
+                        Err(e) => (format!("Could not open URL: {e}"), true),
+                    }
+                }
+            }
+            "nyx_notify" => {
+                let msg = args.get("message").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                if msg.is_empty() {
+                    ("nyx_notify needs a non-empty message".into(), true)
+                } else {
+                    self.toast(msg.clone(), ToastKind::Info);
+                    (format!("Notified: {msg}"), false)
+                }
+            }
+            other => (format!("Unknown Nyx host tool: {other}"), true),
+        };
+        let result = json!({
+            "content": [{"type": "text", "text": text}],
+        });
+        self.reply(json!({
+            "type": "host_tool_result",
+            "id": req_id,
+            "result": result,
+            "isError": is_error
+        }));
+    }
+
+    fn handle_host_uri_request(&mut self, frame: &Value) {
+        let req_id = frame.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let op = frame.get("operation").and_then(Value::as_str).unwrap_or("read");
+        let url = frame.get("url").and_then(Value::as_str).unwrap_or("");
+        if op != "read" {
+            self.reply(json!({
+                "type": "host_uri_result",
+                "id": req_id,
+                "isError": true,
+                "error": "nyx:// is read-only"
+            }));
+            return;
+        }
+        let path = url.strip_prefix("nyx://").unwrap_or("").trim_start_matches('/');
+        let content = match path {
+            "config.json" | "config" => serde_json::to_string_pretty(&self.cfg).unwrap_or_default(),
+            "session.json" => json!({
+                "sessionId": self.session_id,
+                "sessionFile": self.chat.session_file,
+                "cwd": self.session_cwd.to_string_lossy(),
+                "model": self.chat.model.as_ref().map(|m| json!({"provider": m.provider, "id": m.id})),
+                "sessionName": self.chat.session_name,
+            })
+            .to_string(),
+            "state.json" => json!({
+                "model": self.chat.model.as_ref().map(|m| json!({"provider": m.provider, "id": m.id})),
+                "thinking": self.chat.configured_thinking,
+                "approvalMode": self.approval_mode,
+                "planMode": self.chat.plan_mode,
+                "goal": self.chat.goal,
+                "slowMode": self.chat.slow_mode_enabled,
+                "autoCompaction": self.chat.auto_compaction,
+                "steeringMode": self.chat.steering_mode,
+                "followUpMode": self.chat.follow_up_mode,
+                "interruptMode": self.chat.interrupt_mode,
+                "cacheWarming": self.chat.cache_warming,
+            })
+            .to_string(),
+            _ => {
+                self.reply(json!({
+                    "type": "host_uri_result",
+                    "id": req_id,
+                    "isError": true,
+                    "error": format!("Unknown nyx:// resource: {path}")
+                }));
+                return;
+            }
+        };
+        self.reply(json!({"type": "host_uri_result", "id": req_id, "content": content}));
+    }
+
+    // -------------------------------------------------------------------------
+    // CLI helpers shared by Agents and Integrations
+    // -------------------------------------------------------------------------
+
+    /// Run an omp subcommand in the background and deliver its stdout as JSON (or raw text).
+    pub fn spawn_cli_value(&mut self, ctx: &egui::Context, tag: &str, args: Vec<String>, timeout_secs: u64) {
+        let omp = self.omp.clone();
+        let tx = self.bg_tx.clone();
+        let repaint = ctx.clone();
+        let tag = tag.to_string();
+        std::thread::spawn(move || {
+            let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+            let result = match backend::omp_capture(&omp, &argv, timeout_secs) {
+                Ok(out) if out.success => {
+                    let text = out.stdout.trim();
+                    if text.is_empty() {
+                        Ok(Value::Null)
+                    } else {
+                        Ok(serde_json::from_str::<Value>(text).unwrap_or_else(|_| Value::String(text.to_string())))
+                    }
+                }
+                Ok(out) => Err(backend::first_error(&out.stdout, &out.stderr)),
+                Err(e) => Err(e),
+            };
+            let _ = tx.send(crate::app::BgEvent::CliValue { tag, result });
+            repaint.request_repaint();
+        });
+    }
+
+    /// Run an omp subcommand whose stdout is plain text.
+    pub fn spawn_cli_text(&mut self, ctx: &egui::Context, tag: &str, args: Vec<String>, timeout_secs: u64) {
+        let omp = self.omp.clone();
+        let tx = self.bg_tx.clone();
+        let repaint = ctx.clone();
+        let tag = tag.to_string();
+        std::thread::spawn(move || {
+            let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+            let result = match backend::omp_capture(&omp, &argv, timeout_secs) {
+                Ok(out) if out.success => Ok(out.stdout.trim().to_string()),
+                Ok(out) => Err(backend::first_error(&out.stdout, &out.stderr)),
+                Err(e) => Err(e),
+            };
+            let _ = tx.send(crate::app::BgEvent::CliText { tag, result });
+            repaint.request_repaint();
+        });
+    }
+
+    /// Run a mutating omp subcommand, toast its result, then call `after` via tag-specific reload.
+    pub fn spawn_cli_action(&mut self, ctx: &egui::Context, tag: &str, args: Vec<String>) {
+        self.spawn_cli_text(ctx, tag, args, 60);
+    }
+
+    pub(crate) fn handle_cli_value(&mut self, ctx: &egui::Context, tag: &str, result: Result<Value, String>) {
+        match tag {
+            "agents_jobs" => {
+                self.agents.jobs_loading = false;
+                self.agents.loaded_jobs = true;
+                match result {
+                    Ok(v) => {
+                        let mut jobs = Vec::new();
+                        if let Some(reports) = v.get("reports").and_then(Value::as_array) {
+                            for r in reports {
+                                if let Some(units) = r.get("units").and_then(Value::as_array) {
+                                    jobs.extend(units.iter().cloned());
+                                }
+                            }
+                        } else if let Some(units) = v.get("units").and_then(Value::as_array) {
+                            jobs.extend(units.iter().cloned());
+                        }
+                        self.agents.jobs = jobs;
+                        self.agents.jobs_error = None;
+                    }
+                    Err(e) => self.agents.jobs_error = Some(e),
+                }
+            }
+            "collab_list" => {
+                self.agents.collab_loading = false;
+                self.agents.loaded_collab = true;
+                match result {
+                    Ok(v) => {
+                        self.agents.collab_hosts = v.get("hosts").and_then(Value::as_array).cloned().unwrap_or_default();
+                        self.agents.collab_error = None;
+                    }
+                    Err(e) => self.agents.collab_error = Some(e),
+                }
+            }
+            other => self.handle_integrations_value(ctx, other, result),
+        }
+    }
+
+    pub(crate) fn handle_cli_text(&mut self, ctx: &egui::Context, tag: &str, result: Result<String, String>) {
+        match tag {
+            t if t.starts_with("job_log:") => {
+                let id = t.trim_start_matches("job_log:").to_string();
+                self.agents.job_log_loading = false;
+                match result {
+                    Ok(text) => self.agents.job_log = Some((id, text)),
+                    Err(e) => self.toast(e, ToastKind::Error),
+                }
+            }
+            "job_action" => {
+                match result {
+                    Ok(msg) => {
+                        if !msg.trim().is_empty() {
+                            self.toast(msg, ToastKind::Success);
+                        }
+                    }
+                    Err(e) => self.toast(e, ToastKind::Error),
+                }
+                self.agents.loaded_jobs = false;
+                self.load_agents_cli(ctx);
+            }
+            "usage_resets" => {
+                self.usage.reset_loading = false;
+                match result {
+                    Ok(text) => {
+                        self.usage.reset_text = Some(text);
+                        self.usage.reset_error = None;
+                    }
+                    Err(e) => self.usage.reset_error = Some(e),
+                }
+            }
+            "usage_reset_action" => {
+                match result {
+                    Ok(msg) => {
+                        let msg = msg.trim();
+                        self.toast(
+                            if msg.is_empty() {
+                                tr(self.lang, "Reset spent", "已使用重置", "已使用重設").to_string()
+                            } else {
+                                msg.to_string()
+                            },
+                            ToastKind::Success,
+                        );
+                    }
+                    Err(e) => {
+                        self.usage.reset_error = Some(e.clone());
+                        self.toast(e, ToastKind::Error);
+                    }
+                }
+                self.usage.loaded = false;
+                self.usage.reset_loading = true;
+                self.spawn_cli_text(ctx, "usage_resets", vec!["usage".into(), "reset".into()], 30);
+                self.spawn_usage(ctx);
+            }
+            t if t == "collab_link" || t.starts_with("collab_link_view:") => {
+                match result {
+                    Ok(link) => {
+                        let link = link.trim().to_string();
+                        if link.is_empty() {
+                            self.toast(tr(self.lang, "No link returned", "未返回链接", "未傳回連結"), ToastKind::Warning);
+                        } else {
+                            self.agents.collab_link = Some(link);
+                        }
+                    }
+                    Err(e) => self.toast(e, ToastKind::Error),
+                }
+            }
+            other => self.handle_integrations_text(ctx, other, result),
+        }
+    }
+}
+
+enum TreeAction {
+    Navigate(String),
+    Fork(Option<String>),
+    Branch(String),
+}
+
+struct TreeRow {
+    id: String,
+    depth: usize,
+    kind: String,
+    text: String,
+    is_leaf: bool,
+}
+
+fn flatten_tree(nodes: &[Value], depth: usize, leaf_id: &Option<String>, out: &mut Vec<TreeRow>) {
+    for n in nodes {
+        let entry = n.get("entry");
+        let id = entry.and_then(|e| e.get("id")).and_then(Value::as_str).unwrap_or("").to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let ty = entry.and_then(|e| e.get("type")).and_then(Value::as_str).unwrap_or("entry");
+        let (kind, text) = match ty {
+            "message" => {
+                let msg = entry.and_then(|e| e.get("message"));
+                let role = msg.and_then(|m| m.get("role")).and_then(Value::as_str).unwrap_or("message");
+                let body = msg.map(message_text).unwrap_or_default();
+                let preview = if body.trim().is_empty() {
+                    "(no text)".to_string()
+                } else {
+                    truncate_chars(body.trim(), 140)
+                };
+                (role.to_string(), preview)
+            }
+            "branch_summary" => (
+                "summary".into(),
+                truncate_chars(entry.and_then(|e| e.get("summary")).and_then(Value::as_str).unwrap_or("branch summary"), 140),
+            ),
+            "compaction" => ("compact".into(), "context compaction".into()),
+            "label" => (
+                "label".into(),
+                n.get("label").and_then(Value::as_str).unwrap_or("").to_string(),
+            ),
+            "custom" | "custom_message" => ("custom".into(), truncate_chars(ty, 40)),
+            other => (other.to_string(), String::new()),
+        };
+        let is_leaf = leaf_id.as_deref() == Some(id.as_str());
+        out.push(TreeRow { id, depth, kind, text, is_leaf });
+        if let Some(children) = n.get("children").and_then(Value::as_array) {
+            flatten_tree(children, depth + 1, leaf_id, out);
+        }
+    }
+}
+
+fn upsert_subagent(list: &mut Vec<Value>, snap: Value) {
+    let id = snap.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    if let Some(existing) = list.iter_mut().find(|s| s.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+        *existing = snap;
+    } else {
+        list.push(snap);
+    }
+    list.sort_by(|a, b| {
+        let ai = a.get("index").and_then(Value::as_i64).unwrap_or(0);
+        let bi = b.get("index").and_then(Value::as_i64).unwrap_or(0);
+        ai.cmp(&bi)
+    });
+}
+
+fn message_text(m: &Value) -> String {
+    let content = m.get("content");
+    match content {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|p| {
+                if p.get("type").and_then(Value::as_str) == Some("text") {
+                    p.get("text").and_then(Value::as_str).map(str::to_string)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => m.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
+    }
+}
+
+fn fit_text(ui: &Ui, text: &str, font: FontId, max_width: f32) -> String {
+    if ui.painter().layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x <= max_width {
+        return text.to_string();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while chars.len() > 1 {
+        chars.pop();
+        let cand = format!("{}…", chars.iter().collect::<String>());
+        if ui.painter().layout_no_wrap(cand.clone(), font.clone(), Color32::WHITE).size().x <= max_width {
+            return cand;
+        }
+    }
+    "…".into()
+}
+
+pub fn truncate_chars(s: &str, max: usize) -> String {
+    let count = s.chars().count();
+    if count <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+pub fn now_stamp() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// Image thumbnails (historical images + attachments)
+// ---------------------------------------------------------------------------
+
+/// Decode an image block into a cached texture and draw a bounded thumbnail.
+pub fn image_thumb(
+    ui: &mut Ui,
+    cache: &mut HashMap<String, egui::TextureHandle>,
+    pal: &Palette,
+    data: &str,
+    mime: &str,
+) {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(data, &mut hasher);
+    let key = format!("{}:{}:{:x}", mime, data.len(), std::hash::Hasher::finish(&hasher));
+    if !cache.contains_key(&key) {
+        if let Some(bytes) = decode_base64(data) {
+            if let Ok(img) = image::load_from_memory(&bytes) {
+                let rgba = img.to_rgba8();
+                let (w, h) = rgba.dimensions();
+                let color = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
+                let tex = ui.ctx().load_texture(
+                    format!("nyx-img-{w}x{h}-{}", data.len()),
+                    color,
+                    egui::TextureOptions::LINEAR,
+                );
+                cache.insert(key.clone(), tex);
+            }
+        }
+    }
+    match cache.get(&key) {
+        Some(tex) => {
+            let (w, h) = (tex.resolution()[0] as f32, tex.resolution()[1] as f32);
+            let max_w = 300.0_f32.min(ui.available_width().max(80.0));
+            let scale = (max_w / w).min(220.0 / h).min(1.0);
+            let size = Vec2::new((w * scale).max(24.0), (h * scale).max(24.0));
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            ui.painter().rect_filled(rect.expand(1.0), CornerRadius::same(8), alpha(pal.line, 200));
+            let uv = egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
+            ui.add_space(3.0);
+            ui.add(egui::Label::new(RichText::new(format!("{}×{} · {}", tex.resolution()[0], tex.resolution()[1], mime)).size(10.2).color(pal.dim)));
+        }
+        None => {
+            badge(ui, &format!("Image · {}", mime.rsplit('/').next().unwrap_or("img")), pal.accent2);
+        }
+    }
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    // Accept both raw base64 and data: URIs.
+    let cleaned = if let Some(pos) = cleaned.windows(7).position(|w| w == b"base64,") {
+        cleaned[pos + 7..].to_vec()
+    } else {
+        cleaned
+    };
+    let mut out = Vec::with_capacity(cleaned.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for b in cleaned {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => break,
+            _ => continue,
+        };
+        buf = (buf << 6) | val as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+

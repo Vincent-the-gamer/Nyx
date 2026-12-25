@@ -58,6 +58,12 @@ pub struct IntegrationsState {
     pub cred_path: String,
     pub cred_busy: bool,
     pub cred_status: Option<String>,
+    pub secrets: Vec<(String, String)>,
+    pub secrets_loading: bool,
+    pub secrets_loaded: bool,
+    pub secret_name: String,
+    pub secret_value: String,
+    pub secrets_status: Option<String>,
 }
 
 impl Default for IntegrationsState {
@@ -93,6 +99,12 @@ impl Default for IntegrationsState {
             cred_path: String::new(),
             cred_busy: false,
             cred_status: None,
+            secrets: Vec::new(),
+            secrets_loading: false,
+            secrets_loaded: false,
+            secret_name: String::new(),
+            secret_value: String::new(),
+            secrets_status: None,
         }
     }
 }
@@ -888,6 +900,106 @@ impl NyxApp {
                     ui.add(egui::Label::new(RichText::new(status).size(11.8).color(pal.text2)));
                 }
             });
+        ui.add_space(10.0);
+        if !self.integrations.secrets_loaded && !self.integrations.secrets_loading {
+            self.integrations.secrets_loading = true;
+            self.spawn_cli_text(ctx, "secrets_list", vec!["secrets".into(), "list".into()], 20);
+        }
+        egui::Frame::new()
+            .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 225))
+            .stroke(Stroke::new(1.0, pal.line))
+            .corner_radius(CornerRadius::same(13))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(RichText::new(tr(lang, "Named secrets", "命名密钥", "命名密鑰")).font(pal.display(16.0)).color(pal.text)));
+                ui.add_space(4.0);
+                widgets::paragraph(
+                    ui,
+                    tr(
+                        lang,
+                        "Encrypted named values stored by omp (`omp secrets`). Values are sent over stdin and never shown again.",
+                        "omp 保存的加密命名值（`omp secrets`）。值通过 stdin 写入，之后不会再次显示。",
+                        "omp 儲存的加密命名值（`omp secrets`）。值透過 stdin 寫入，之後不會再次顯示。",
+                    ),
+                    11.8,
+                    pal.muted,
+                    ui.available_width(),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let name_w = 180.0f32.min(ui.available_width() * 0.32);
+                    ui.add(
+                        TextEdit::singleline(&mut self.integrations.secret_name)
+                            .id_salt("secret-name")
+                            .desired_width(name_w)
+                            .font(pal.mono(11.6))
+                            .hint_text(RichText::new(tr(lang, "Name", "名称", "名稱")).color(pal.dim)),
+                    );
+                    let val_w = (ui.available_width() - 200.0).clamp(140.0, 420.0);
+                    ui.add(
+                        TextEdit::singleline(&mut self.integrations.secret_value)
+                            .id_salt("secret-value")
+                            .desired_width(val_w)
+                            .password(true)
+                            .font(pal.mono(11.6))
+                            .hint_text(RichText::new(tr(lang, "Secret value", "密钥值", "密鑰值")).color(pal.dim)),
+                    );
+                    if button(
+                        ui,
+                        tr(lang, "Save secret", "保存密钥", "儲存密鑰"),
+                        ButtonKind::Primary,
+                        !self.integrations.secret_name.trim().is_empty()
+                            && !self.integrations.secret_value.is_empty(),
+                    )
+                    .clicked()
+                    {
+                        let name = self.integrations.secret_name.trim().to_string();
+                        let value = std::mem::take(&mut self.integrations.secret_value);
+                        self.integrations.secrets_status = None;
+                        self.spawn_cli_text_stdin(
+                            ctx,
+                            "secret_add",
+                            vec!["secrets".into(), "add".into(), name, "--stdin".into()],
+                            30,
+                            value,
+                        );
+                    }
+                    if button(ui, tr(lang, "Refresh", "刷新", "重新整理"), ButtonKind::Ghost, !self.integrations.secrets_loading).clicked() {
+                        self.integrations.secrets_loaded = false;
+                        self.integrations.secrets_loading = true;
+                        self.spawn_cli_text(ctx, "secrets_list", vec!["secrets".into(), "list".into()], 20);
+                    }
+                    if self.integrations.secrets_loading {
+                        widgets::spinner(ui, 14.0);
+                    }
+                });
+                ui.add_space(8.0);
+                if self.integrations.secrets.is_empty() {
+                    ui.add(egui::Label::new(
+                        RichText::new(tr(lang, "No named secrets yet.", "还没有命名密钥。", "還沒有命名密鑰。"))
+                            .size(11.8)
+                            .color(pal.muted),
+                    ));
+                } else {
+                    let secrets = self.integrations.secrets.clone();
+                    for (name, meta) in secrets {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Label::new(RichText::new(&name).font(pal.mono(11.8)).color(pal.text)).selectable(true));
+                            ui.add(egui::Label::new(RichText::new(meta).font(pal.mono(10.4)).color(pal.dim)));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if button(ui, tr(lang, "Remove", "移除", "移除"), ButtonKind::Ghost, true).clicked() {
+                                    self.spawn_cli_action(ctx, "secret_remove", vec!["secrets".into(), "rm".into(), name.clone()]);
+                                }
+                            });
+                        });
+                    }
+                }
+                if let Some(status) = self.integrations.secrets_status.clone() {
+                    ui.add_space(6.0);
+                    ui.add(egui::Label::new(RichText::new(status).size(11.4).color(pal.text2)));
+                }
+            });
     }
 
     // ---- CLI result handlers shared from extras.rs -------------------------
@@ -1042,6 +1154,58 @@ impl NyxApp {
                         self.toast(e, ToastKind::Error);
                     }
                 }
+            }
+            "secrets_list" => {
+                self.integrations.secrets_loading = false;
+                self.integrations.secrets_loaded = true;
+                match result {
+                    Ok(text) => {
+                        let mut rows = Vec::new();
+                        for line in text.lines() {
+                            if let Some((name, meta)) = line.split_once('\t') {
+                                let name = name.trim();
+                                if !name.is_empty() {
+                                    rows.push((name.to_string(), meta.trim().to_string()));
+                                }
+                            }
+                        }
+                        self.integrations.secrets = rows;
+                        self.integrations.secrets_status = None;
+                    }
+                    Err(e) => {
+                        self.integrations.secrets_status = Some(e);
+                    }
+                }
+            }
+            "secret_add" => {
+                match result {
+                    Ok(_) => {
+                        self.integrations.secret_name.clear();
+                        self.integrations.secrets_status = Some(tr(self.lang, "Secret saved", "密钥已保存", "密鑰已儲存").to_string());
+                        self.toast(tr(self.lang, "Secret saved", "密钥已保存", "密鑰已儲存"), ToastKind::Success);
+                    }
+                    Err(e) => {
+                        self.integrations.secrets_status = Some(e.clone());
+                        self.toast(e, ToastKind::Error);
+                    }
+                }
+                self.integrations.secrets_loaded = false;
+                self.integrations.secrets_loading = true;
+                self.spawn_cli_text(ctx, "secrets_list", vec!["secrets".into(), "list".into()], 20);
+            }
+            "secret_remove" => {
+                match result {
+                    Ok(_) => {
+                        self.integrations.secrets_status = Some(tr(self.lang, "Secret removed", "密钥已移除", "密鑰已移除").to_string());
+                    }
+                    Err(e) => {
+                        self.integrations.secrets_status = Some(e.clone());
+                        self.toast(e, ToastKind::Error);
+                    }
+                }
+                self.integrations.secrets_loaded = false;
+                self.integrations.secrets_loading = true;
+                self.spawn_cli_text(ctx, "secrets_list", vec!["secrets".into(), "list".into()], 20);
             }
             "creds_import" => {
                 self.integrations.cred_busy = false;

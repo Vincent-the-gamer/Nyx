@@ -10,6 +10,7 @@ mod integrations;
 mod markdown;
 mod omp;
 mod omp_i18n;
+mod ompcast;
 mod overlays;
 mod pages;
 mod protocol;
@@ -102,6 +103,7 @@ fn parse_startup_args(args: &[String]) -> Result<(app::StartupOptions, (f32, f32
                 let raw = next("--view")?;
                 startup.view = Some(app::View::from_name(&raw).ok_or_else(|| format!("unknown view `{raw}`"))?);
             }
+            "--play" => startup.play = Some(next("--play")?.into()),
             "--settings-tab" => {
                 let raw = next("--settings-tab")?;
                 startup.settings_tab = Some(
@@ -154,6 +156,7 @@ OPTIONS:
     -V, --version            Show version
     --screenshot <PATH>      Render the framebuffer to a PNG and exit (QA / headless capture)
     --view <VIEW>            Startup view: chat|sessions|models|usage|agents|workers|integrations|settings
+    --play <PATH>            Open a .nyxcast or .ompcast recording in the player on startup
     --settings-tab <TAB>     Settings tab: general|omp|files|shortcuts|updates
     --lang <CODE>            Override UI language: en|zh-CN|zh-TW
     --delay-ms <N>           Delay before --screenshot capture (default 2500)

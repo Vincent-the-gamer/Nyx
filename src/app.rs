@@ -82,6 +82,7 @@ pub struct StartupOptions {
     pub screenshot: Option<PathBuf>,
     pub screenshot_delay_ms: u64,
     pub view: Option<View>,
+    pub play: Option<PathBuf>,
     pub settings_tab: Option<crate::settings::SettingsTab>,
     pub lang: Option<Lang>,
 }
@@ -135,6 +136,13 @@ pub enum RpcKind {
     // Worker-local session lifecycle (new/switch inside one omp process).
     NewSession,
     SwitchSession,
+    // Direct omp RPC features exposed in Nyx's session menu / composer.
+    Bash { command: String },
+    ClearContext,
+    CopyLastReply,
+    AbortAndDeliver,
+    AbortAndRestore,
+    ExtendedContext { want: bool },
 }
 
 pub struct PendingRpc {
@@ -632,7 +640,7 @@ impl NyxApp {
             cfg,
             lang,
             home,
-            omp: omp_bin,
+            omp: omp_bin.clone(),
             agent_dir,
             omp_version: version,
             defaults,
@@ -698,7 +706,11 @@ impl NyxApp {
             tray_error: None,
             tray_lang: lang,
             update: crate::update::UpdateState::new(),
-            recording: crate::recording::RecordingController::default(),
+            recording: {
+                let mut rec = crate::recording::RecordingController::default();
+                rec.set_omp(omp_bin);
+                rec
+            },
             quitting: false,
             last_ctx: None,
             startup_view_pending: startup.view.is_some(),
@@ -712,6 +724,11 @@ impl NyxApp {
         };
         if let Some(view) = startup.view {
             app.view = view;
+        }
+        if let Some(path) = startup.play {
+            if let Err(e) = app.recording.open_player(ctx, &path) {
+                app.toast(format!("Could not open recording: {e}"), ToastKind::Error);
+            }
         }
         if let Some(tab) = startup.settings_tab {
             app.settings.tab = tab;
@@ -1755,7 +1772,8 @@ impl NyxApp {
                 }
             }
             BgEvent::OmpPath { omp, agent_dir, version } => {
-                self.omp = omp;
+                self.omp = omp.clone();
+                self.recording.set_omp(omp);
                 self.agent_dir = agent_dir;
                 self.omp_version = version;
                 self.settings.omp_loaded = false;
@@ -2228,6 +2246,13 @@ impl NyxApp {
                 RpcKind::NewSession | RpcKind::SwitchSession => {
                     self.toast(format!("{}: {err}", tr(self.lang, "Session action failed", "会话操作失败", "工作階段操作失敗")), ToastKind::Error);
                 }
+                RpcKind::Bash { .. } => {
+                    self.chat.bash_running = false;
+                    self.toast(format!("{}: {err}", tr(self.lang, "Shell command failed", "Shell 命令失败", "Shell 命令失敗")), ToastKind::Error);
+                }
+                RpcKind::ClearContext | RpcKind::CopyLastReply | RpcKind::AbortAndDeliver | RpcKind::AbortAndRestore | RpcKind::ExtendedContext { .. } => {
+                    self.toast(format!("{}: {err}", tr(self.lang, "omp command failed", "omp 命令失败", "omp 命令失敗")), ToastKind::Error);
+                }
                 _ => {
                     self.toast(format!("{}: {err}", tr(self.lang, "omp command failed", "omp 命令失败", "omp 命令失敗")), ToastKind::Error);
                 }
@@ -2458,6 +2483,62 @@ impl NyxApp {
                 self.toast(tr(self.lang, "Session opened", "会话已打开", "工作階段已開啟"), ToastKind::Success);
                 self.view = View::Chat;
             }
+            RpcKind::Bash { command } => {
+                self.chat.bash_running = false;
+                let output = data.get("output").and_then(Value::as_str).unwrap_or("").to_string();
+                let exit = data.get("exitCode").and_then(Value::as_i64).unwrap_or(0);
+                let cancelled = data.get("cancelled").and_then(Value::as_bool).unwrap_or(false);
+                let mut text = format!("$ {command}");
+                if !output.trim().is_empty() {
+                    text.push('\n');
+                    text.push_str(output.trim_end());
+                }
+                if cancelled {
+                    text.push_str("\n[cancelled]");
+                } else if exit != 0 {
+                    text.push_str(&format!("\n[exit {exit}]"));
+                }
+                self.chat.messages.push(Message::system(text, "command", now_ms()));
+            }
+            RpcKind::ClearContext => {
+                self.chat.messages.clear();
+                self.history_raw.clear();
+                self.chat.btw_done.clear();
+                self.toast(
+                    tr(self.lang, "Context cleared for the next turn", "已清空后续回合的上下文", "已清空後續回合的上下文"),
+                    ToastKind::Success,
+                );
+                self.request_state(ctx);
+            }
+            RpcKind::CopyLastReply => {
+                let text = data.get("text").and_then(Value::as_str).unwrap_or("");
+                if text.is_empty() {
+                    self.toast(tr(self.lang, "No assistant reply to copy yet", "还没有可复制的助手回复", "還沒有可複製的助手回覆"), ToastKind::Warning);
+                } else {
+                    ctx.copy_text(text.to_string());
+                    self.toast(tr(self.lang, "Copied last reply", "已复制最新回复", "已複製最新回覆"), ToastKind::Success);
+                }
+            }
+            RpcKind::AbortAndDeliver => {
+                self.toast(tr(self.lang, "Stopped; queued messages were sent", "已停止并发送排队消息", "已停止並傳送排隊訊息"), ToastKind::Info);
+                self.request_state(ctx);
+            }
+            RpcKind::AbortAndRestore => {
+                self.toast(tr(self.lang, "Stopped; queued messages restored to the composer", "已停止，排队消息已恢复到输入框", "已停止，排隊訊息已恢復到輸入框"), ToastKind::Info);
+                self.request_state(ctx);
+            }
+            RpcKind::ExtendedContext { want } => {
+                self.chat.extended_context = want;
+                self.toast(
+                    if want {
+                        tr(self.lang, "Extended context on", "已开启扩展上下文", "已開啟擴展上下文")
+                    } else {
+                        tr(self.lang, "Extended context off", "已关闭扩展上下文", "已關閉擴展上下文")
+                    },
+                    ToastKind::Success,
+                );
+                self.request_state(ctx);
+            }
             RpcKind::Generic => {}
         }
     }
@@ -2490,6 +2571,7 @@ impl NyxApp {
                     }
                     RpcKind::Login { .. } => self.models.login_pending = None,
                     RpcKind::LoginProviders => self.models.login_loading = false,
+                    RpcKind::Bash { .. } => self.chat.bash_running = false,
                     _ => {}
                 }
                 self.toast(tr(self.lang, "omp did not reply in time", "omp 未在规定时间内回复", "omp 未在時間內回覆"), ToastKind::Warning);
@@ -3061,14 +3143,54 @@ impl NyxApp {
                     self.toast(format!("Could not open recording: {e}"), ToastKind::Error);
                 }
             }
+            crate::recording::RecordingEvent::ClipRecording(path) => {
+                self.open_clip_for(path, None);
+            }
             crate::recording::RecordingEvent::ClosePlayer => self.recording.close_player(),
             crate::recording::RecordingEvent::CloseLibrary => self.recording.close_library(),
+            crate::recording::RecordingEvent::CloseClip => self.recording.close_clip(),
         }
     }
 
-    pub fn run_slash(&mut self, ctx: &egui::Context, text: &str) {
-        if text.trim() == "/record" {
+    fn open_clip_for(&mut self, path: PathBuf, title: Option<String>) {
+        self.recording.open_clip_for(path, title);
+    }
+
+    pub fn open_clip_latest(&mut self, title: Option<String>) {
+        if let Err(e) = self.recording.open_clip_latest(title) {
+            self.toast(e, ToastKind::Warning);
+        }
+    }
+
+    fn handle_nyx_slash(&mut self, ctx: &egui::Context, text: &str) -> bool {
+        let trimmed = text.trim();
+        if trimmed == "/record" {
             self.toggle_recording(ctx);
+            return true;
+        }
+        if trimmed == "/play" {
+            self.recording.open_library();
+            return true;
+        }
+        if let Some(rest) = trimmed.strip_prefix("/clip") {
+            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                let arg = rest.trim();
+                if !arg.is_empty() {
+                    let candidate = PathBuf::from(arg);
+                    if candidate.is_file() {
+                        self.recording.open_clip_for(candidate, None);
+                        return true;
+                    }
+                }
+                self.open_clip_latest(if arg.is_empty() { None } else { Some(arg.to_string()) });
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn run_slash(&mut self, ctx: &egui::Context, text: &str) {
+        if self.handle_nyx_slash(ctx, text) {
             return;
         }
         if self.session.is_none() || self.chat.closed {
@@ -3122,7 +3244,11 @@ impl NyxApp {
             ("goal", "Set, pause or clear the active goal", "omp"),
             ("compact", "Summarize and compact the conversation context", "omp"),
             ("btw", "Add a side note without changing the main task", "omp"),
+            ("collab", "Start a collab host for this session", "omp"),
+            ("join", "Join a shared collab session by link", "omp"),
             ("record", "Start or stop a native Nyx screen recording", "nyx"),
+            ("play", "Open saved Nyx and omp recordings", "nyx"),
+            ("clip", "Upload the latest recording with omp clip", "nyx"),
         ] {
             if seen.insert(name.into()) {
                 all.push((name.into(), desc.into(), source.into()));
@@ -3156,7 +3282,7 @@ impl NyxApp {
                     .then(a.1.cmp(&b.1))
             }
         });
-        scored.into_iter().take(9).map(|x| x.2).collect()
+        scored.into_iter().take(160).map(|x| x.2).collect()
     }
 
     pub fn slash_open(&self) -> bool {
@@ -3177,9 +3303,32 @@ impl NyxApp {
         self.composer_cursor = 0;
         self.slash_dismissed = false;
         self.focus_composer = true;
-        if text == "/record" && atts.is_empty() {
-            self.toggle_recording(ctx);
+        if atts.is_empty() && self.handle_nyx_slash(ctx, &text) {
             return;
+        }
+        if atts.is_empty() {
+            if let Some(command) = text.strip_prefix('!') {
+                let command = command.trim();
+                if !command.is_empty() {
+                    if self.session.is_none() || self.chat.closed {
+                        self.toast(tr(self.lang, "No active omp session", "没有活动的 omp 会话", "沒有作用中的 omp 工作階段"), ToastKind::Warning);
+                        self.composer = text;
+                        return;
+                    }
+                    self.chat.bash_running = true;
+                    let sent = self.send_rpc(
+                        ctx,
+                        json!({"type": "bash", "command": command}),
+                        RpcKind::Bash { command: command.to_string() },
+                        0,
+                    );
+                    if !sent {
+                        self.chat.bash_running = false;
+                        self.composer = text;
+                    }
+                    return;
+                }
+            }
         }
         if self.session.is_none() || self.chat.closed {
             self.toast(tr(self.lang, "No active omp session", "没有活动的 omp 会话", "沒有作用中的 omp 工作階段"), ToastKind::Warning);
@@ -3230,7 +3379,14 @@ impl NyxApp {
     }
 
     pub fn handle_abort(&mut self, ctx: &egui::Context) {
-        if self.session.is_some() && self.chat.streaming {
+        if self.session.is_none() {
+            return;
+        }
+        if self.chat.bash_running {
+            self.chat.bash_running = false;
+            self.send_rpc(ctx, json!({"type": "abort_bash"}), RpcKind::Generic, 15000);
+        }
+        if self.chat.streaming {
             self.send_rpc(ctx, json!({"type": "abort"}), RpcKind::Generic, 15000);
         }
     }
@@ -4517,21 +4673,28 @@ impl NyxApp {
                 let follow = self.chat.queued_follow.clone();
                 if !steering.is_empty() || !follow.is_empty() {
                     let mut remove: Option<(String, String)> = None;
+                    let mut promote: Option<String> = None;
                     ui.horizontal_wrapped(|ui| {
                         if !steering.is_empty() {
                             ui.add(egui::Label::new(egui::RichText::new(tr(lang, "Steer", "引导", "引導")).size(10.5).color(pal.muted)));
                         }
                         for msg in &steering {
-                            if queued_chip(ui, &pal, msg, pal.accent2).clicked() {
+                            let resp = queued_chip(ui, &pal, msg, pal.accent2);
+                            if resp.clicked() {
                                 remove = Some((msg.clone(), "steering".into()));
+                            } else if resp.secondary_clicked() {
+                                promote = Some(msg.clone());
                             }
                         }
                         if !follow.is_empty() {
                             ui.add(egui::Label::new(egui::RichText::new(tr(lang, "Follow up", "后续", "後續")).size(10.5).color(pal.muted)));
                         }
                         for msg in &follow {
-                            if queued_chip(ui, &pal, msg, pal.blue).clicked() {
+                            let resp = queued_chip(ui, &pal, msg, pal.blue);
+                            if resp.clicked() {
                                 remove = Some((msg.clone(), "followUp".into()));
+                            } else if resp.secondary_clicked() {
+                                promote = Some(msg.clone());
                             }
                         }
                     });
@@ -4539,6 +4702,13 @@ impl NyxApp {
                         self.send_rpc(
                             ctx,
                             json!({"type": "remove_queued_message", "message": message, "queue": queue}),
+                            RpcKind::Generic,
+                            15000,
+                        );
+                    } else if let Some(message) = promote {
+                        self.send_rpc(
+                            ctx,
+                            json!({"type": "promote_queued_message", "message": message}),
                             RpcKind::Generic,
                             15000,
                         );
@@ -4566,12 +4736,21 @@ impl NyxApp {
                                     });
                                 });
                                 ui.add_space(3.0);
-                                for (i, (name, desc, source)) in items.iter().enumerate() {
-                                    let resp = slash_row(ui, &pal, name, desc, source, i == idx, content_w - 12.0);
-                                    if resp.clicked() {
-                                        pick = Some(name.clone());
-                                    }
-                                }
+                                ScrollArea::vertical()
+                                    .id_salt("nyx-slash-palette")
+                                    .max_height(306.0)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        for (i, (name, desc, source)) in items.iter().enumerate() {
+                                            let resp = slash_row(ui, &pal, name, desc, source, i == idx, content_w - 12.0);
+                                            if i == idx {
+                                                ui.scroll_to_rect(resp.rect, Some(Align::Center));
+                                            }
+                                            if resp.clicked() {
+                                                pick = Some(name.clone());
+                                            }
+                                        }
+                                    });
                             });
                         if let Some(name) = pick {
                             self.composer = format!("/{name} ");
@@ -4750,7 +4929,7 @@ impl NyxApp {
                                 if circle_send(ui, &pal, enabled, ctx).clicked() {
                                     self.send_current(ctx);
                                 }
-                                if self.chat.streaming {
+                                if self.chat.streaming || self.chat.bash_running {
                                     ui.add_space(2.0);
                                     if circle_stop(ui, &pal, ctx).clicked() {
                                         self.handle_abort(ctx);
@@ -5295,7 +5474,7 @@ fn queued_chip(ui: &mut Ui, pal: &Palette, text: &str, color: Color32) -> egui::
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    resp.on_hover_text(tr(ui.ctx().data(|d| d.get_temp::<Lang>(Id::unique("nyx-lang")).unwrap_or(Lang::En)), "Remove queued message", "移除排队消息", "移除排隊訊息"))
+    resp.on_hover_text(tr(ui.ctx().data(|d| d.get_temp::<Lang>(Id::unique("nyx-lang")).unwrap_or(Lang::En)), "Click to remove · right-click to send first", "点击移除 · 右键优先发送", "點擊移除 · 右鍵優先傳送"))
 }
 
 fn attachment_chip(ui: &mut Ui, pal: &Palette, name: &str) -> egui::Response {
@@ -5371,6 +5550,7 @@ fn circle_stop(ui: &mut Ui, pal: &Palette, ctx: &egui::Context) -> egui::Respons
 
 impl Drop for NyxApp {
     fn drop(&mut self) {
+        self.stop_stream();
         if self.cfg.auto_update && !self.update.install_started {
             if let Some(staged) = self.update.staged.clone() {
                 let newer = self
@@ -5421,6 +5601,20 @@ impl eframe::App for NyxApp {
         });
         self.refresh_theme_if_changed(&ctx);
         self.handle_global_shortcuts(&ctx);
+        if self.recording.has_overlay() && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.recording.dismiss_top_overlay();
+            ctx.input_mut(|i| {
+                i.events.retain(|ev| {
+                    !matches!(
+                        ev,
+                        egui::Event::Key {
+                            key: Key::Escape,
+                            ..
+                        }
+                    )
+                })
+            });
+        }
         self.tick_modal(&ctx);
         self.handle_modal_key(&ctx);
         self.process_bg(&ctx);

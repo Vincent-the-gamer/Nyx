@@ -296,6 +296,12 @@ impl NyxApp {
                             if has && pop_option(ui, &pal, Icon::ArrowRight, tr(lang, "Handoff conversation", "交接对话", "交接對話"), tr(lang, "Fresh session with a summary", "带摘要的新会话", "帶摘要的新工作階段"), false, w).clicked() {
                                 pick_menu = Some(MenuAction::Handoff);
                             }
+                            if has && pop_option(ui, &pal, Icon::Trash, tr(lang, "Clear context", "清空上下文", "清空上下文"), "clear_context", false, w).clicked() {
+                                pick_menu = Some(MenuAction::ClearContext);
+                            }
+                            if has && pop_option(ui, &pal, Icon::Copy, tr(lang, "Copy last reply", "复制最新回复", "複製最新回覆"), "get_last_assistant_text", false, w).clicked() {
+                                pick_menu = Some(MenuAction::CopyLastReply);
+                            }
                             if has && pop_option(ui, &pal, Icon::Save, tr(lang, "Export session to HTML", "导出会话为 HTML", "匯出工作階段為 HTML"), "export_html", false, w).clicked() {
                                 pick_menu = Some(MenuAction::ExportHtml);
                             }
@@ -332,9 +338,53 @@ impl NyxApp {
                             if pop_option(ui, &pal, Icon::File, tr(lang, "Recordings…", "录制列表…", "錄製列表…"), tr(lang, "Play saved captures", "播放已保存的录制", "播放已儲存的錄製"), false, w).clicked() {
                                 pick_menu = Some(MenuAction::Recordings);
                             }
+                            if pop_option(ui, &pal, Icon::Broadcast, tr(lang, "Share latest clip…", "分享最新录制为片段…", "分享最新錄製為片段…"), "omp clip", false, w).clicked() {
+                                pick_menu = Some(MenuAction::ClipLatest);
+                            }
                             ui.separator();
                             widgets::eyebrow(ui, tr(lang, "SESSION MODE", "会话模式", "工作階段模式"), pal.dim);
                             if has {
+                                if self.chat.streaming
+                                    && pop_option(
+                                        ui,
+                                        &pal,
+                                        Icon::ArrowDown,
+                                        tr(lang, "Stop and deliver queued", "停止并发送排队消息", "停止並傳送排隊訊息"),
+                                        "abort_and_deliver_queue",
+                                        false,
+                                        w,
+                                    )
+                                    .clicked()
+                                {
+                                    pick_menu = Some(MenuAction::AbortDeliverQueue);
+                                }
+                                if self.chat.streaming
+                                    && pop_option(
+                                        ui,
+                                        &pal,
+                                        Icon::ArrowDown,
+                                        tr(lang, "Stop and restore queue", "停止并恢复排队消息", "停止並恢復排隊訊息"),
+                                        "abort_and_restore_queue",
+                                        false,
+                                        w,
+                                    )
+                                    .clicked()
+                                {
+                                    pick_menu = Some(MenuAction::AbortRestoreQueue);
+                                }
+                                if pop_option(
+                                    ui,
+                                    &pal,
+                                    if self.chat.extended_context { Icon::Check } else { Icon::Plan },
+                                    tr(lang, "Extended context", "扩展上下文", "擴展上下文"),
+                                    if self.chat.extended_context { tr(lang, "On", "开", "開") } else { tr(lang, "Off", "关", "關") },
+                                    self.chat.extended_context,
+                                    w,
+                                )
+                                .clicked()
+                                {
+                                    pick_menu = Some(MenuAction::ExtendedContextToggle);
+                                }
                                 if pop_option(
                                     ui,
                                     &pal,
@@ -623,6 +673,56 @@ impl NyxApp {
                 MenuAction::Recordings => {
                     close = true;
                     self.recording.open_library();
+                }
+                MenuAction::ClipLatest => {
+                    close = true;
+                    self.open_clip_latest(None);
+                }
+                MenuAction::ClearContext => {
+                    close = true;
+                    self.send_rpc(
+                        ctx,
+                        json!({"type": "clear_context"}),
+                        crate::app::RpcKind::ClearContext,
+                        30000,
+                    );
+                }
+                MenuAction::CopyLastReply => {
+                    close = true;
+                    self.send_rpc(
+                        ctx,
+                        json!({"type": "get_last_assistant_text"}),
+                        crate::app::RpcKind::CopyLastReply,
+                        15000,
+                    );
+                }
+                MenuAction::AbortDeliverQueue => {
+                    close = true;
+                    self.send_rpc(
+                        ctx,
+                        json!({"type": "abort_and_deliver_queue"}),
+                        crate::app::RpcKind::AbortAndDeliver,
+                        30000,
+                    );
+                }
+                MenuAction::AbortRestoreQueue => {
+                    close = true;
+                    self.send_rpc(
+                        ctx,
+                        json!({"type": "abort_and_restore_queue"}),
+                        crate::app::RpcKind::AbortAndRestore,
+                        30000,
+                    );
+                }
+                MenuAction::ExtendedContextToggle => {
+                    close = true;
+                    let want = !self.chat.extended_context;
+                    self.send_rpc(
+                        ctx,
+                        json!({"type": "prompt", "message": format!("/extended-context {}", if want { "on" } else { "off" })}),
+                        crate::app::RpcKind::ExtendedContext { want },
+                        30000,
+                    );
                 }
                 MenuAction::SlowToggle => {
                     let want = !self.chat.slow_mode_enabled;
@@ -1267,6 +1367,12 @@ enum MenuAction {
     Share,
     Record,
     Recordings,
+    ClipLatest,
+    ClearContext,
+    CopyLastReply,
+    AbortDeliverQueue,
+    AbortRestoreQueue,
+    ExtendedContextToggle,
     SlowToggle,
     AutoCompactionToggle,
     AutoRetryToggle,

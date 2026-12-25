@@ -75,6 +75,8 @@ pub struct SettingsState {
     pub file_loading: bool,
     pub file_error: Option<String>,
     pub file_saving: bool,
+    pub omp_update_busy: bool,
+    pub omp_update_status: Option<String>,
 }
 
 impl SettingsState {
@@ -378,6 +380,40 @@ impl NyxApp {
                                             ui.add(egui::Label::new(RichText::new(value).font(pal.mono(10.8)).color(pal.text2)).selectable(true));
                                         });
                                     });
+                                }
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    if button(
+                                        ui,
+                                        tr(lang, "Check omp update", "检查 omp 更新", "檢查 omp 更新"),
+                                        ButtonKind::Secondary,
+                                        !self.settings.omp_update_busy,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.settings.omp_update_busy = true;
+                                        self.settings.omp_update_status = None;
+                                        self.spawn_cli_text(ctx, "omp_update_check", vec!["update".into(), "--check".into()], 40);
+                                    }
+                                    if button(
+                                        ui,
+                                        tr(lang, "Update omp", "更新 omp", "更新 omp"),
+                                        ButtonKind::Primary,
+                                        !self.settings.omp_update_busy,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.settings.omp_update_busy = true;
+                                        self.settings.omp_update_status = None;
+                                        self.spawn_cli_text(ctx, "omp_update_install", vec!["update".into()], 600);
+                                    }
+                                    if self.settings.omp_update_busy {
+                                        widgets::spinner(ui, 14.0);
+                                    }
+                                });
+                                if let Some(status) = self.settings.omp_update_status.clone() {
+                                    ui.add_space(4.0);
+                                    ui.add(egui::Label::new(RichText::new(status).size(11.0).color(pal.text2)));
                                 }
                             });
                     });

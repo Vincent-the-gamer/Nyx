@@ -19,6 +19,23 @@ pub enum TrayAction {
     Quit,
 }
 
+const ID_SHOW: &str = "nyx.show";
+const ID_NEW_SESSION: &str = "nyx.new_session";
+const ID_NEW_WORKER: &str = "nyx.new_worker";
+const ID_CHECK_UPDATE: &str = "nyx.check_update";
+const ID_QUIT: &str = "nyx.quit";
+
+fn action_for_id(id: &str) -> Option<TrayAction> {
+    match id {
+        ID_SHOW => Some(TrayAction::Show),
+        ID_NEW_SESSION => Some(TrayAction::NewSession),
+        ID_NEW_WORKER => Some(TrayAction::NewWorker),
+        ID_CHECK_UPDATE => Some(TrayAction::CheckUpdate),
+        ID_QUIT => Some(TrayAction::Quit),
+        _ => None,
+    }
+}
+
 // Process-wide event channel + handlers. `tray-icon` only allows installing its event handlers
 // once per process, so rebuilding the icon (language change, toggling the setting) must reuse
 // the same handlers and route events through this channel.
@@ -97,15 +114,7 @@ fn ensure_handlers() {
     HANDLERS.call_once(|| {
         let menu_tx = channel().0.clone();
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-            let action = match event.id.as_ref() {
-                "nyx.show" => Some(TrayAction::Show),
-                "nyx.new_session" => Some(TrayAction::NewSession),
-                "nyx.new_worker" => Some(TrayAction::NewWorker),
-                "nyx.check_update" => Some(TrayAction::CheckUpdate),
-                "nyx.quit" => Some(TrayAction::Quit),
-                _ => None,
-            };
-            if let Some(a) = action {
+            if let Some(a) = action_for_id(event.id.as_ref()) {
                 let _ = menu_tx.send(a);
                 request_repaint();
             }
@@ -131,28 +140,28 @@ pub fn init(ctx: &egui::Context, lang: Lang) -> Result<TrayHandle, String> {
     ensure_handlers();
     let _ = drain_actions();
 
-    let show = MenuItem::with_id("nyx.show", tr(lang, "Show Nyx", "显示 Nyx", "顯示 Nyx"), true, None);
+    let show = MenuItem::with_id(ID_SHOW, tr(lang, "Show Nyx", "显示 Nyx", "顯示 Nyx"), true, None);
     let new_session = MenuItem::with_id(
-        "nyx.new_session",
+        ID_NEW_SESSION,
         tr(lang, "New session", "新建会话", "新增工作階段"),
         true,
         None,
     );
     let new_worker = MenuItem::with_id(
-        "nyx.new_worker",
+        ID_NEW_WORKER,
         tr(lang, "New worker…", "新建工作进程…", "新增工作程序…"),
         true,
         None,
     );
     let check_update = MenuItem::with_id(
-        "nyx.check_update",
+        ID_CHECK_UPDATE,
         tr(lang, "Check for updates…", "检查更新…", "檢查更新…"),
         true,
         None,
     );
     let sep_top = PredefinedMenuItem::separator();
     let sep_bottom = PredefinedMenuItem::separator();
-    let quit = MenuItem::with_id("nyx.quit", tr(lang, "Quit Nyx", "退出 Nyx", "結束 Nyx"), true, None);
+    let quit = MenuItem::with_id(ID_QUIT, tr(lang, "Quit Nyx", "退出 Nyx", "結束 Nyx"), true, None);
 
     let menu = Menu::new();
     menu.append_items(&[
@@ -167,14 +176,21 @@ pub fn init(ctx: &egui::Context, lang: Lang) -> Result<TrayHandle, String> {
     .map_err(|e| format!("build tray menu: {e}"))?;
 
     let icon = tray_icon_image()?;
+    // All platforms share the same menu and click behaviour: left click restores the window,
+    // right click opens the tray menu.
     let mut builder = TrayIconBuilder::new()
         .with_tooltip("Nyx")
         .with_menu(Box::new(menu.clone()))
-        .with_menu_on_left_click(false);
+        .with_menu_on_left_click(false)
+        .with_menu_on_right_click(true);
     #[cfg(target_os = "macos")]
     {
         // Template image + text title guarantees a visible, identifiable menu-bar item.
-        builder = builder.with_icon_templated(icon).with_title("Nyx");
+        // The autosave name keeps its position stable across launches despite the title.
+        builder = builder
+            .with_icon_templated(icon)
+            .with_title("Nyx")
+            .with_autosave_name("nyx");
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -198,4 +214,19 @@ pub fn init(ctx: &egui::Context, lang: Lang) -> Result<TrayHandle, String> {
 /// Drop a tray handle (used when disabling the tray setting or rebuilding for a new language).
 pub fn teardown(handle: Option<TrayHandle>) {
     drop(handle);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_menu_item_maps_to_its_action() {
+        assert_eq!(action_for_id(ID_SHOW), Some(TrayAction::Show));
+        assert_eq!(action_for_id(ID_NEW_SESSION), Some(TrayAction::NewSession));
+        assert_eq!(action_for_id(ID_NEW_WORKER), Some(TrayAction::NewWorker));
+        assert_eq!(action_for_id(ID_CHECK_UPDATE), Some(TrayAction::CheckUpdate));
+        assert_eq!(action_for_id(ID_QUIT), Some(TrayAction::Quit));
+        assert_eq!(action_for_id("nyx.unknown"), None);
+    }
 }

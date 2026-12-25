@@ -10,6 +10,103 @@ use eframe::egui::{
 };
 
 pub const TITLEBAR_H: f32 = 38.0;
+pub const WINDOW_RADIUS: f32 = 10.0;
+
+/// Ask the host compositor to clip the frameless window to rounded corners.
+///
+/// Windows 11 uses DWM's corner preference; macOS masks the content layer. Linux/X11
+/// compositors vary by WM, so the inset rounded border remains the visual fallback.
+pub fn apply_platform_shape(cc: &eframe::CreationContext<'_>) {
+    #[cfg(target_os = "windows")]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = cc.window_handle() {
+            if let RawWindowHandle::Win32(h) = handle.as_raw() {
+                let hwnd = h.hwnd.get() as isize as *mut core::ffi::c_void;
+                const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+                const DWMWCP_ROUND: i32 = 2;
+                #[link(name = "dwmapi")]
+                unsafe extern "system" {
+                    fn DwmSetWindowAttribute(
+                        hwnd: *mut core::ffi::c_void,
+                        attr: u32,
+                        pv: *const core::ffi::c_void,
+                        cb: u32,
+                    ) -> i32;
+                }
+                let pref = DWMWCP_ROUND;
+                unsafe {
+                    DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_WINDOW_CORNER_PREFERENCE,
+                        &pref as *const i32 as *const core::ffi::c_void,
+                        std::mem::size_of::<i32>() as u32,
+                    );
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use core::ffi::c_void;
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        #[link(name = "objc")]
+        unsafe extern "C" {
+            fn objc_msgSend();
+            fn sel_registerName(name: *const i8) -> *const c_void;
+            fn objc_getClass(name: *const i8) -> *mut c_void;
+        }
+        unsafe fn send0(obj: *mut c_void, name: &[u8]) -> *mut c_void {
+            let sel = unsafe { sel_registerName(name.as_ptr() as *const i8) };
+            let f: unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void =
+                unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+            unsafe { f(obj, sel) }
+        }
+        unsafe fn send_bool(obj: *mut c_void, name: &[u8], value: bool) {
+            let sel = unsafe { sel_registerName(name.as_ptr() as *const i8) };
+            let f: unsafe extern "C" fn(*mut c_void, *const c_void, i8) =
+                unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+            unsafe { f(obj, sel, i8::from(value)) };
+        }
+        unsafe fn send_f64(obj: *mut c_void, name: &[u8], value: f64) {
+            let sel = unsafe { sel_registerName(name.as_ptr() as *const i8) };
+            let f: unsafe extern "C" fn(*mut c_void, *const c_void, f64) =
+                unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+            unsafe { f(obj, sel, value) };
+        }
+        unsafe fn send_ptr(obj: *mut c_void, name: &[u8], value: *mut c_void) {
+            let sel = unsafe { sel_registerName(name.as_ptr() as *const i8) };
+            let f: unsafe extern "C" fn(*mut c_void, *const c_void, *mut c_void) =
+                unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+            unsafe { f(obj, sel, value) };
+        }
+        if let Ok(handle) = cc.window_handle() {
+            if let RawWindowHandle::AppKit(h) = handle.as_raw() {
+                let view = h.ns_view.as_ptr() as *mut c_void;
+                unsafe {
+                    send_bool(view, b"setWantsLayer:\0", true);
+                    let layer = send0(view, b"layer\0");
+                    if !layer.is_null() {
+                        send_f64(layer, b"setCornerRadius:\0", WINDOW_RADIUS as f64);
+                        send_bool(layer, b"setMasksToBounds:\0", true);
+                    }
+                    let window = send0(view, b"window\0");
+                    if !window.is_null() {
+                        send_bool(window, b"setOpaque:\0", false);
+                        let clear = send0(objc_getClass(b"NSColor\0".as_ptr() as *const i8), b"clearColor\0");
+                        if !clear.is_null() {
+                            send_ptr(window, b"setBackgroundColor:\0", clear);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = cc;
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
@@ -363,7 +460,7 @@ pub fn window_border(ctx: &egui::Context, pal: &Palette) {
     let painter = ctx.layer_painter(layer);
     painter.rect_stroke(
         screen.shrink(0.5),
-        CornerRadius::ZERO,
+        CornerRadius::same(WINDOW_RADIUS as u8),
         Stroke::new(1.0, alpha(pal.line_strong, 170)),
         StrokeKind::Inside,
     );

@@ -44,6 +44,8 @@ cargo run --release
 
 `nyx --help` and `nyx -V` are available. On first launch Nyx creates `~/.nyx/config.json`; omp keeps its own configuration under `omp config path` (normally `~/.omp/agent`).
 
+For visual QA and issue reports, `nyx --screenshot out.png --view settings --settings-tab omp --size 1440x900` reads back the egui/wgpu framebuffer directly and exits, so it works even when OS window captures come back blank. `--view` accepts `chat|sessions|models|usage|agents|workers|integrations|settings`, and `--lang` overrides the UI language for the capture.
+
 ## Feature audit
 
 The goal is a GUI that fits omp as it actually exists, not a reduced toy client. This audit records the current coverage honestly.
@@ -53,22 +55,22 @@ Legend: **Native** = direct GUI controls; **Slash / config** = reachable by typi
 | Area | Status | Notes |
 | --- | --- | --- |
 | Streaming conversation, thinking cards, tool cards, usage metadata | Native | Markdown headings, lists, quotes, tables, links, inline code, fenced code with copy; expandable tool input/output and thought blocks |
-| Composer controls: model, thinking level, fast mode, plan mode, approval mode | Native | Model picker from omp's own `get_model_picker`; approvals restart and resume the session |
+| Composer controls: model, thinking level, fast mode, plan mode, approval mode | Native | Compact single-row chips; provider-specific model glyph; context-window meter along the model chip with a hover card for used %, token totals, last-reply cache hit, cost and tool calls; model picker from omp's own `get_model_picker`; approvals restart and resume the session |
 | Images, clipboard images, `@file` mentions | Native | Up to 4 images per message; type `@` or use the file button to insert a workspace-relative `@path`; historical images render as cached, bounded thumbnails |
 | Queued steering / follow-up messages, stop / abort | Native | Remove individual queued messages; choose whether busy sends steer or follow up |
 | Goal mode | Native | Show, create, pause, resume, remove; objective is rendered from omp state |
 | Extension UI requests | Native | `confirm`, `select`, `input`, `editor`, `ask`, `form` (HTML subset parser), notifications, status, title, editor text, URLs, timeouts |
-| Sessions and workspaces | Native | Scan `~/.omp/agent/sessions`, search, open/resume (re-opening the active session returns to chat without respawning; sessions in the same worker switch via `switch_session`), new (new conversation inside the same worker via `new_session`), delete (including the active session, which starts a fresh conversation), rename, compact, workspace picker + native folder browser |
+| Sessions and workspaces | Native | Scan `~/.omp/agent/sessions`, search, open/resume (re-opening the active session returns to chat without respawning; sessions in the same worker switch via `switch_session`), new (new conversation inside the same worker via `new_session`), delete (including the active session, which starts a fresh conversation; recent-session rows in the sidebar also have a hover/visible trash button), rename, compact, workspace picker + native folder browser |
 | Multi-worker manager | Native | Workers page, workspace switcher and palette create one `omp --mode rpc-ui` process per workspace folder; switch between workers without killing background turns, run `New session` inside each, inspect its sessions, branch, approval mode and status, and close a worker independently |
-| System tray | Native | Tray icon with Show Nyx, New session, New worker, Check for updates and Quit; click restores the window; closing hides to tray (toggle in Settings → General) |
+| System tray | Native | Tray icon with Show Nyx, New session, New worker, Check for updates and Quit; click restores the window; closing hides to tray (toggle in Settings → General). macOS uses a templated menu-bar glyph plus title and creates the item after the event loop is live |
 | Updates | Native | GitHub Releases check, release notes, platform asset download, detached install-and-restart helper; optional automatic check/download/install-on-exit (Settings → Updates) |
-| Model catalog and model roles | Native | Live `omp models --json` catalog, provider filters, role shortcuts (`smol`, `slow`, `plan`, `default`, `vision`, `commit`, `title`, `memory`, `advisor`, `task`) |
+| Model catalog and model roles | Native | Live `omp models --json` catalog with provider glyphs, provider filters, role shortcuts (`smol`, `slow`, `plan`, `default`, `vision`, `commit`, `title`, `memory`, `advisor`, `task`) |
 | Provider sign-in / sign-out | Native | RPC login/logout flows; authorization URLs and prompts appear as dialogs |
-| Usage and stats | Native | Provider limits from `omp usage --json`; tokens, spend, cache savings and per-model table from `omp stats --json` |
+| Usage and stats | Native | Full-width provider limit cards from `omp usage --json` (nested `amount.usedFraction`/`remainingFraction`, percent and token windows, reset countdowns, status badges), tokens/spend/cache savings and per-model table from `omp stats --json`, and a full-width expandable raw JSON viewer |
 | Nyx preferences | Native | Language (English / 简体中文 / 繁體中文), accent, background, motion, font scale, density, send key, queue mode |
 | omp settings | Native | All `omp config list --json` keys (707 locally): grouped, searchable, editable, resettable, "only changed" filter; descriptions localized in English / 简体中文 / 繁體中文; enum settings use choice dropdowns populated from omp's own allowed values; array/record values open in an inline syntax-highlighted JSON editor with validation |
 | Raw config files | Native | Built-in editor for `config.yml`, `config.yaml`, `models.yml`, `models.yaml`, `AGENTS.md` with YAML/Markdown syntax highlighting, line numbers, backup-before-save and errors |
-| Window chrome and layout | Native | Frameless window with a draggable custom title bar and platform-native controls (Windows caption buttons, macOS traffic lights, Linux Adwaita circles), edge resize grips, responsive narrow-window layouts and wrapping toolbars |
+| Window chrome and layout | Native | Frameless rounded window (Windows 11 DWM corners / macOS content-layer mask) with a draggable custom title bar and platform-native controls (Windows caption buttons, macOS traffic lights, Linux Adwaita circles), edge resize grips, compact one-row composer chips, centered placeholders, pinned sidebar footer, responsive narrow-window layouts and wrapping toolbars |
 | Command palette and shortcuts | Native | Searchable action palette plus slash-command palette in the composer |
 | Side questions (`/btw`) | Slash / config | Type `/btw <question>`; completed answers are inserted into the transcript |
 | Advanced slash commands: `/export`, `/share`, `/handoff`, `/tree`, `/fork`, `/branch`, `/retry`, `/todo`, `/jobs`, `/context`, `/mcp`, `/plugins`, `/skills`, `/schedule`, `/loop`, `/advisor`, `/prewalk`, `/collab`, etc. | Native + Slash / config | Commands and their output flow through the composer; session tree, fork/branch pickers, handoff, HTML export, `/share` and `/record` are exposed from the Session menu. Other slash commands remain reachable from the composer |

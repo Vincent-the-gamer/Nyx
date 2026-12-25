@@ -51,6 +51,20 @@ pub enum Icon {
     Broadcast,
     Workers,
     Download,
+    ProviderAnthropic,
+    ProviderOpenAi,
+    ProviderGoogle,
+    ProviderDeepSeek,
+    ProviderXAi,
+    ProviderOpenCode,
+    ProviderOpenRouter,
+    ProviderMistral,
+    ProviderQwen,
+    ProviderMoonshot,
+    ProviderZai,
+    ProviderMeta,
+    ProviderCerebras,
+    ProviderOllama,
 }
 
 fn p(center: Pos2, u: f32, x: f32, y: f32) -> Pos2 {
@@ -333,6 +347,81 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             poly(painter, &[(-4.0, -1.2), (0.0, 2.8), (4.0, -1.2)]);
             poly(painter, &[(-6.6, 4.4), (-6.6, 7.2), (6.6, 7.2), (6.6, 4.4)]);
         }
+        Icon::ProviderAnthropic => {
+            for i in 0..6 {
+                let a = i as f32 * std::f32::consts::PI / 3.0 + 0.22;
+                let (sa, ca) = a.sin_cos();
+                painter.line_segment([p(c, u, ca * 2.1, sa * 2.1), p(c, u, ca * 7.6, sa * 7.6)], s);
+            }
+            dot(painter, 0.0, 0.0, 1.25);
+        }
+        Icon::ProviderOpenAi => {
+            let hex: Vec<(f32, f32)> = (0..7)
+                .map(|i| {
+                    let a = i as f32 * std::f32::consts::TAU / 6.0 - std::f32::consts::FRAC_PI_2;
+                    (a.cos() * 7.2, a.sin() * 7.2)
+                })
+                .collect();
+            poly(painter, &hex);
+            circle(painter, 0.0, 0.0, 2.3);
+        }
+        Icon::ProviderGoogle => {
+            poly(
+                painter,
+                &[(0.0, -8.0), (2.0, -2.0), (8.0, 0.0), (2.0, 2.0), (0.0, 8.0), (-2.0, 2.0), (-8.0, 0.0), (-2.0, -2.0), (0.0, -8.0)],
+            );
+            dot(painter, 5.6, -5.6, 1.0);
+        }
+        Icon::ProviderDeepSeek => {
+            poly(painter, &[(-8.0, 2.2), (-5.4, -1.6), (-2.4, 0.8), (0.6, 2.8), (3.8, 0.2), (8.0, -1.4)]);
+            poly(painter, &[(-6.4, 6.0), (-3.4, 3.2), (-0.4, 5.6), (2.8, 3.8), (6.2, 5.8)]);
+            dot(painter, -4.4, -5.0, 1.25);
+        }
+        Icon::ProviderXAi => {
+            poly(painter, &[(-6.6, -6.6), (6.6, 6.6)]);
+            poly(painter, &[(6.6, -6.6), (-6.6, 6.6)]);
+        }
+        Icon::ProviderOpenCode => {
+            poly(painter, &[(-6.4, -5.2), (-0.8, 0.0), (-6.4, 5.2)]);
+            poly(painter, &[(0.6, 5.2), (6.8, 5.2)]);
+        }
+        Icon::ProviderOpenRouter => {
+            painter.line_segment([p(c, u, -7.2, 0.0), p(c, u, -2.0, 0.0)], s);
+            poly(painter, &[(-2.0, 0.0), (4.6, -5.0)]);
+            poly(painter, &[(-2.0, 0.0), (4.6, 5.0)]);
+            dot(painter, 5.6, -5.4, 1.3);
+            dot(painter, 5.6, 5.4, 1.3);
+        }
+        Icon::ProviderMistral => {
+            poly(painter, &[(-7.0, 6.2), (-7.0, -6.2), (-2.4, -1.0), (0.0, 1.2), (2.4, -1.0), (7.0, -6.2), (7.0, 6.2)]);
+        }
+        Icon::ProviderQwen => {
+            circle(painter, 0.0, 0.0, 6.5);
+            poly(painter, &[(3.2, -5.2), (6.2, 0.0), (3.2, 5.2)]);
+            dot(painter, 0.0, 0.0, 1.35);
+        }
+        Icon::ProviderMoonshot => {
+            poly(painter, &[(2.4, -7.4), (6.0, -4.2), (7.4, 0.0), (6.0, 4.2), (2.4, 7.4), (4.0, 4.0), (5.0, 0.0), (4.0, -4.0), (2.4, -7.4)]);
+            dot(painter, -4.6, -3.2, 1.0);
+        }
+        Icon::ProviderZai => {
+            poly(painter, &[(-6.2, -6.0), (6.2, -6.0), (-6.2, 6.0), (6.2, 6.0)]);
+        }
+        Icon::ProviderMeta => {
+            circle(painter, -3.6, 0.0, 3.6);
+            circle(painter, 3.6, 0.0, 3.6);
+        }
+        Icon::ProviderCerebras => {
+            for (x, y) in [(-4.4, -4.4), (4.4, -4.4), (-4.4, 4.4), (4.4, 4.4)] {
+                let r = Rect::from_center_size(p(c, u, x, y), Vec2::splat(3.4 * u));
+                painter.rect_filled(r, CornerRadius::same(1), color);
+            }
+        }
+        Icon::ProviderOllama => {
+            circle(painter, 0.0, 1.6, 5.8);
+            poly(painter, &[(-4.6, -3.2), (-4.0, -7.2), (-1.6, -4.6)]);
+            poly(painter, &[(4.6, -3.2), (4.0, -7.2), (1.6, -4.6)]);
+        }
         Icon::Broadcast => {
             dot(painter, 0.0, 0.0, 1.9);
             for radius in [4.6_f32, 7.6_f32] {
@@ -392,8 +481,28 @@ fn measure(ui: &Ui, text: &str, font: FontId) -> f32 {
     ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), font, Color32::WHITE).size().x)
 }
 
-/// A compact composer chip. Returns click response (disabled chips only hover).
-pub fn chip(
+fn fit_text(ui: &Ui, text: &str, font: &FontId, max_w: f32) -> String {
+    if measure(ui, text, font.clone()) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let candidate: String = chars[..mid].iter().collect();
+        if measure(ui, &candidate, font.clone()) <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut out: String = chars[..lo].iter().collect();
+    out.push('…');
+    out
+}
+
+fn chip_inner(
     ui: &mut Ui,
     which: Icon,
     label: &str,
@@ -401,12 +510,23 @@ pub fn chip(
     caret: bool,
     enabled: bool,
     tooltip: &str,
+    height: f32,
+    font_size: f32,
+    pad_x: f32,
+    icon_size: f32,
+    gap: f32,
+    caret_w: f32,
+    max_text_w: Option<f32>,
+    meter: Option<(f32, Color32)>,
 ) -> Response {
     let pal = ui.palette();
-    let font = FontId::new(12.8, egui::FontFamily::Proportional);
-    let tw = measure(ui, label, font.clone());
-    let height = 32.0;
-    let width = 11.0 + 15.0 + 7.0 + tw + if caret { 15.0 } else { 2.0 } + 9.0;
+    let font = FontId::new(font_size, egui::FontFamily::Proportional);
+    let shown = match max_text_w {
+        Some(max_w) => fit_text(ui, label, &font, max_w),
+        None => label.to_string(),
+    };
+    let tw = measure(ui, &shown, font.clone());
+    let width = pad_x + icon_size + gap + tw + if caret { caret_w } else { 2.0 } + pad_x;
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), sense);
     let hover = ui.ctx().animate_bool_with_time(response.id.with("h"), response.hovered() && enabled, 0.1);
@@ -425,8 +545,8 @@ pub fn chip(
     } else {
         alpha(pal.line, 205)
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
-    ui.painter().rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, stroke), StrokeKind::Inside);
+    ui.painter().rect_filled(rect, CornerRadius::same(if height < 30.0 { 8 } else { 10 }), fill);
+    ui.painter().rect_stroke(rect, CornerRadius::same(if height < 30.0 { 8 } else { 10 }), Stroke::new(1.0, stroke), StrokeKind::Inside);
     let color = if !enabled {
         pal.dim
     } else if active {
@@ -436,13 +556,25 @@ pub fn chip(
     } else {
         pal.text2
     };
-    let icon_rect = Rect::from_min_size(Pos2::new(rect.left() + 11.0, rect.center().y - 7.5), Vec2::splat(15.0));
+    let icon_rect = Rect::from_min_size(Pos2::new(rect.left() + pad_x, rect.center().y - icon_size / 2.0), Vec2::splat(icon_size));
     paint_icon(ui.painter(), icon_rect, which, if active { pal.accent2 } else { color });
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, color);
-    let text_pos = Pos2::new(icon_rect.right() + 7.0, rect.center().y - galley.size().y / 2.0);
+    let galley = ui.painter().layout_no_wrap(shown, font, color);
+    let text_pos = Pos2::new(icon_rect.right() + gap, rect.center().y - galley.size().y / 2.0 - if meter.is_some() { 0.8 } else { 0.0 });
     ui.painter().galley(text_pos, galley, color);
+    if let Some((ratio, meter_color)) = meter {
+        let track = Rect::from_min_max(
+            Pos2::new(rect.left() + 7.0, rect.bottom() - 4.2),
+            Pos2::new(rect.right() - 7.0, rect.bottom() - 1.6),
+        );
+        ui.painter().rect_filled(track, CornerRadius::same(1), alpha(pal.surface3, 230));
+        let frac = ratio.clamp(0.0, 1.0);
+        if frac > 0.0 {
+            let fill = Rect::from_min_size(track.min, Vec2::new((track.width() * frac).max(2.0), track.height()));
+            ui.painter().rect_filled(fill, CornerRadius::same(1), meter_color);
+        }
+    }
     if caret {
-        let cr = Rect::from_center_size(Pos2::new(rect.right() - 14.5, rect.center().y), Vec2::splat(11.0));
+        let cr = Rect::from_center_size(Pos2::new(rect.right() - caret_w / 2.0 - 1.0, rect.center().y), Vec2::splat(if height < 30.0 { 9.0 } else { 11.0 }));
         paint_icon(ui.painter(), cr, Icon::ChevronDown, alpha(color, 190));
     }
     let _ = bg_lift;
@@ -450,6 +582,84 @@ pub fn chip(
         response
     } else {
         response.on_hover_text(tooltip)
+    }
+}
+
+/// A compact composer chip. Returns click response (disabled chips only hover).
+pub fn chip(
+    ui: &mut Ui,
+    which: Icon,
+    label: &str,
+    active: bool,
+    caret: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> Response {
+    chip_inner(ui, which, label, active, caret, enabled, tooltip, 32.0, 12.8, 11.0, 15.0, 7.0, 15.0, None, None)
+}
+
+/// Slimmer chip variant used inside the composer so all controls fit on one row and leave
+/// more vertical room for the conversation.
+pub fn chip_compact(
+    ui: &mut Ui,
+    which: Icon,
+    label: &str,
+    active: bool,
+    caret: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> Response {
+    chip_inner(ui, which, label, active, caret, enabled, tooltip, 27.0, 11.9, 8.0, 13.0, 5.0, 12.0, Some(150.0), None)
+}
+
+/// Compact chip with a thin context-window meter along its lower edge.
+pub fn chip_compact_meter(
+    ui: &mut Ui,
+    which: Icon,
+    label: &str,
+    active: bool,
+    caret: bool,
+    enabled: bool,
+    meter: (f32, Color32),
+) -> Response {
+    chip_inner(ui, which, label, active, caret, enabled, "", 27.0, 11.9, 8.0, 13.0, 5.0, 12.0, Some(150.0), Some(meter))
+}
+
+/// Provider glyphs so the model chip reads at a glance across omp providers.
+pub fn provider_icon(provider: &str) -> Icon {
+    let p = provider.to_ascii_lowercase();
+    if p.contains("anthropic") || p.contains("claude") {
+        Icon::ProviderAnthropic
+    } else if p.contains("openai") || p.contains("codex") || p.contains("azure") {
+        Icon::ProviderOpenAi
+    } else if p.contains("google") || p.contains("gemini") || p.contains("vertex") {
+        Icon::ProviderGoogle
+    } else if p.contains("deepseek") {
+        Icon::ProviderDeepSeek
+    } else if p.contains("xai") || p.contains("grok") {
+        Icon::ProviderXAi
+    } else if p.contains("opencode") {
+        Icon::ProviderOpenCode
+    } else if p.contains("openrouter") {
+        Icon::ProviderOpenRouter
+    } else if p.contains("mistral") {
+        Icon::ProviderMistral
+    } else if p.contains("qwen") || p.contains("dashscope") || p.contains("alibaba") {
+        Icon::ProviderQwen
+    } else if p.contains("moonshot") || p.contains("kimi") {
+        Icon::ProviderMoonshot
+    } else if p.contains("zai") || p.contains("zhipu") || p.contains("glm") {
+        Icon::ProviderZai
+    } else if p.contains("meta") || p.contains("llama") {
+        Icon::ProviderMeta
+    } else if p.contains("cerebras") {
+        Icon::ProviderCerebras
+    } else if p.contains("ollama") {
+        Icon::ProviderOllama
+    } else if p.contains("groq") {
+        Icon::Bolt
+    } else {
+        Icon::Models
     }
 }
 
@@ -691,12 +901,12 @@ pub fn spinner(ui: &mut Ui, size: f32) {
 
 pub fn progress_bar(ui: &mut Ui, width: f32, ratio: f32, color: Color32) {
     let pal = ui.palette();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(3), pal.surface3);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 8.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(4), pal.surface3);
     let r = ratio.clamp(0.0, 1.0);
     if r > 0.0 {
-        let fill = Rect::from_min_size(rect.min, Vec2::new((rect.width() * r).max(4.0), rect.height()));
-        ui.painter().rect_filled(fill, CornerRadius::same(3), color);
+        let fill = Rect::from_min_size(rect.min, Vec2::new((rect.width() * r).max(6.0), rect.height()));
+        ui.painter().rect_filled(fill, CornerRadius::same(4), color);
     }
 }
 

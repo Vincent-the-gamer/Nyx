@@ -71,13 +71,26 @@ impl TrayHandle {
 }
 
 fn tray_icon_image() -> Result<tray_icon::Icon, String> {
-    let bytes = include_bytes!("../assets/icon.png");
-    let img = image::load_from_memory(bytes)
-        .map_err(|e| format!("decode tray icon: {e}"))?
-        .resize(32, 32, image::imageops::FilterType::Lanczos3)
-        .to_rgba8();
-    let (w, h) = img.dimensions();
-    tray_icon::Icon::from_rgba(img.into_raw(), w, h).map_err(|e| format!("build tray icon: {e}"))
+    #[cfg(target_os = "macos")]
+    {
+        // Monochrome template glyph (22pt @2x): macOS tints it to match the menu bar and
+        // keeps it visible in both light and dark appearances.
+        let img = image::load_from_memory(include_bytes!("../assets/tray-template.png"))
+            .map_err(|e| format!("decode tray icon: {e}"))?
+            .to_rgba8();
+        let (w, h) = img.dimensions();
+        return tray_icon::Icon::from_rgba(img.into_raw(), w, h).map_err(|e| format!("build tray icon: {e}"));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let bytes = include_bytes!("../assets/icon.png");
+        let img = image::load_from_memory(bytes)
+            .map_err(|e| format!("decode tray icon: {e}"))?
+            .resize(32, 32, image::imageops::FilterType::Lanczos3)
+            .to_rgba8();
+        let (w, h) = img.dimensions();
+        tray_icon::Icon::from_rgba(img.into_raw(), w, h).map_err(|e| format!("build tray icon: {e}"))
+    }
 }
 
 fn ensure_handlers() {
@@ -154,13 +167,20 @@ pub fn init(ctx: &egui::Context, lang: Lang) -> Result<TrayHandle, String> {
     .map_err(|e| format!("build tray menu: {e}"))?;
 
     let icon = tray_icon_image()?;
-    let tray = TrayIconBuilder::new()
+    let mut builder = TrayIconBuilder::new()
         .with_tooltip("Nyx")
-        .with_icon(icon)
         .with_menu(Box::new(menu.clone()))
-        .with_menu_on_left_click(false)
-        .build()
-        .map_err(|e| format!("create tray icon: {e}"))?;
+        .with_menu_on_left_click(false);
+    #[cfg(target_os = "macos")]
+    {
+        // Template image + text title guarantees a visible, identifiable menu-bar item.
+        builder = builder.with_icon_templated(icon).with_title("Nyx");
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.with_icon(icon);
+    }
+    let tray = builder.build().map_err(|e| format!("create tray icon: {e}"))?;
 
     Ok(TrayHandle {
         _icon: tray,

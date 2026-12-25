@@ -44,6 +44,8 @@ cargo run --release
 
 支持 `nyx --help` 与 `nyx -V`。首次启动会创建 `~/.nyx/config.json`；omp 的配置仍保存在 `omp config path`（通常是 `~/.omp/agent`）。
 
+用于界面检查与问题反馈：`nyx --screenshot out.png --view settings --settings-tab omp --size 1440x900` 会直接回读 egui/wgpu 帧缓冲并退出，不依赖系统窗口截图，因此系统截图空白时仍可用。`--view` 支持 `chat|sessions|models|usage|agents|workers|integrations|settings`，`--lang` 可覆盖界面语言。
+
 ## 功能对照
 
 目标不是做缩水版终端，而是让 omp 的真实能力都能在 GUI 里顺手使用。下表如实记录当前覆盖情况。
@@ -53,22 +55,22 @@ cargo run --release
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
 | 流式对话、思考卡片、工具卡片、用量信息 | 原生界面 | Markdown 标题、列表、引用、表格、链接、行内代码、带复制按钮的代码块；工具输入输出与思考块可展开 |
-| 输入框控制：模型、推理强度、快速模式、Plan、权限审批 | 原生界面 | 模型选择器来自 omp 的 `get_model_picker`；切换权限会重启并恢复当前会话 |
+| 输入框控制：模型、推理强度、快速模式、Plan、权限审批 | 原生界面 | 单行紧凑控件；模型按 Provider 显示专属图标；模型芯片底部带上下文窗口指示条，悬停显示已用百分比、Token 总量、上次回复缓存命中、费用与工具调用；模型选择器来自 omp 的 `get_model_picker`；切换权限会重启并恢复当前会话 |
 | 图片、剪贴板图片、`@` 文件提及 | 原生界面 | 单条消息最多 4 张图片；输入 `@` 或点击文件按钮插入相对工作区的 `@路径`；历史图片以缓存、限尺寸缩略图显示 |
 | 排队引导 / 后续消息、停止回合 | 原生界面 | 可移除单条排队消息；可切换忙碌时 Steer / Follow up |
 | Goal 目标模式 | 原生界面 | 查看、新建、暂停、继续、移除；目标文案读取自 omp 状态 |
 | 扩展 UI 请求 | 原生界面 | `confirm`、`select`、`input`、`editor`、`ask`、`form`（HTML 子集解析），以及通知、状态、标题、编辑器文本、URL 与超时处理 |
-| 会话与工作区 | 原生界面 | 扫描 `~/.omp/agent/sessions`，搜索、打开/恢复（重开当前会话只返回对话，不重启进程；同一工作进程内用 `switch_session` 切换）、新建（在同一工作进程内用 `new_session` 新开会话）、删除（当前会话也可删除，随后新开对话）、重命名、压缩上下文；工作区弹层与原生文件夹浏览器 |
+| 会话与工作区 | 原生界面 | 扫描 `~/.omp/agent/sessions`，搜索、打开/恢复（重开当前会话只返回对话，不重启进程；同一工作进程内用 `switch_session` 切换）、新建（在同一工作进程内用 `new_session` 新开会话）、删除（当前会话也可删除，随后新开对话；侧栏最近会话行也提供删除按钮）、重命名、压缩上下文；工作区弹层与原生文件夹浏览器 |
 | 多工作进程管理 | 原生界面 | 工作进程页面、工作区切换弹层与命令面板可为一个工作区文件夹创建一个 `omp --mode rpc-ui` 进程；切换工作进程不会中断后台回合；可在每个工作进程内新建/查看多个会话，查看分支、权限模式与状态，并独立关闭 |
-| 系统托盘 | 原生界面 | 托盘菜单：显示 Nyx、新建会话、新建工作进程、检查更新、退出；左键恢复窗口；关闭窗口默认隐藏到托盘（设置 → 通用 可关闭） |
+| 系统托盘 | 原生界面 | 托盘菜单：显示 Nyx、新建会话、新建工作进程、检查更新、退出；左键恢复窗口；关闭窗口默认隐藏到托盘（设置 → 通用 可关闭）。macOS 使用模板菜单栏图标加标题，并在事件循环就绪后创建托盘项 |
 | 更新 | 原生界面 | 检查 GitHub Releases、显示更新日志、下载当前平台产物、退出后由独立辅助脚本安装并重启；可选择自动检查/下载/退出安装（设置 → 更新） |
-| 模型目录与模型角色 | 原生界面 | 实时 `omp models --json` 目录、按 provider 筛选，以及 `smol`、`slow`、`plan`、`default`、`vision`、`commit`、`title`、`memory`、`advisor`、`task` 角色快捷入口 |
+| 模型目录与模型角色 | 原生界面 | 实时 `omp models --json` 目录（按 Provider 显示专属图标）、按 provider 筛选，以及 `smol`、`slow`、`plan`、`default`、`vision`、`commit`、`title`、`memory`、`advisor`、`task` 角色快捷入口 |
 | 厂商登录 / 登出 | 原生界面 | RPC 登录与登出流程；授权链接与提示均以对话框呈现 |
-| 用量与统计 | 原生界面 | `omp usage --json` 的额度报告；`omp stats --json` 的请求、Token、费用、缓存节省及分模型统计 |
+| 用量与统计 | 原生界面 | 全宽提供商额度卡片（支持嵌套 `amount.usedFraction`/`remainingFraction`、百分比与 token 窗口、重置倒计时、状态标签）；`omp stats --json` 的请求、Token、费用、缓存节省及分模型表格；全宽可展开原始 JSON 查看器 |
 | Nyx 偏好设置 | 原生界面 | 语言（English / 简体中文 / 繁體中文）、强调色、背景、动态效果、字号比例、密度、发送键、排队方式 |
 | omp 设置 | 原生界面 | `omp config list --json` 的全部键（本机 707 项）：分组、搜索、编辑、重置、仅看已修改；说明按 English / 简体中文 / 繁體中文 本地化；枚举项使用来自 omp 合法值的下拉选择；数组/对象值可在内联 JSON 高亮编辑器中修改并校验 |
 | 原始配置文件 | 原生界面 | 内置编辑器支持 `config.yml`、`config.yaml`、`models.yml`、`models.yaml`、`AGENTS.md`，带 YAML/Markdown 语法高亮、行号、保存前备份与错误提示 |
-| 窗口外观与布局 | 原生界面 | 无边框窗口、可拖拽自定义标题栏与平台原生窗口按钮（Windows 标题按钮、macOS 红绿灯、Linux Adwaita 圆形按钮）、边缘缩放手柄、窄窗口自适应布局与自动换行工具栏 |
+| 窗口外观与布局 | 原生界面 | 无边框圆角窗口（Windows 11 DWM 圆角 / macOS 内容层遮罩）、可拖拽自定义标题栏与平台原生窗口按钮（Windows 标题按钮、macOS 红绿灯、Linux Adwaita 圆形按钮）、边缘缩放手柄、单行紧凑输入框控件、占位文字垂直居中、固定底部的侧栏页脚、窄窗口自适应布局与自动换行工具栏 |
 | 命令面板与快捷键 | 原生界面 | 可搜索操作面板 + 输入框斜杠命令面板 |
 | 旁问（`/btw`） | 斜杠 / 配置 | 输入 `/btw <问题>`；完成的回答会写入对话记录 |
 | 进阶斜杠命令：`/export`、`/share`、`/handoff`、`/tree`、`/fork`、`/branch`、`/retry`、`/todo`、`/jobs`、`/context`、`/mcp`、`/plugins`、`/skills`、`/schedule`、`/loop`、`/advisor`、`/prewalk`、`/collab` 等 | 原生界面 + 斜杠 / 配置 | 命令及输出仍可通过输入框执行；会话树、Fork/Branch 选择器、交接、HTML 导出、`/share` 与 `/record` 已放入会话菜单。其他斜杠命令仍可在输入框运行 |

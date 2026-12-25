@@ -55,6 +55,7 @@ pub struct UsageState {
     pub reset_text: Option<String>,
     pub reset_loading: bool,
     pub reset_error: Option<String>,
+    pub reset_no_accounts: bool,
 }
 
 pub fn page_column(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui)) {
@@ -825,7 +826,20 @@ impl NyxApp {
                 if let Some(err) = self.usage.reset_error.clone() {
                     ui.add(egui::Label::new(RichText::new(err).size(11.8).color(pal.red)));
                 }
-                if let Some(text) = self.usage.reset_text.clone() {
+                if self.usage.reset_no_accounts {
+                    widgets::paragraph(
+                        ui,
+                        tr(
+                            lang,
+                            "No OAuth subscription account is signed in. API-key providers don't need a login for usage or reset checks — only Codex / Claude / Stencil subscription reset credits use `/login` accounts.",
+                            "当前未登录 OAuth 订阅账号。使用 API Key 的 provider 无需登录即可查询用量或重置；只有 Codex / Claude / Stencil 订阅账号的重置额度需要通过 `/login` 登录。",
+                            "目前未登入 OAuth 訂閱帳號。使用 API Key 的 provider 無需登入即可查詢用量或重設；只有 Codex / Claude / Stencil 訂閱帳號的重設額度需要透過 `/login` 登入。",
+                        ),
+                        11.8,
+                        pal.muted,
+                        ui.available_width(),
+                    );
+                } else if let Some(text) = self.usage.reset_text.clone() {
                     let accounts = parse_reset_accounts(&text);
                     if accounts.is_empty() {
                         let msg = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");

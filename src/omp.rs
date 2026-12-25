@@ -16,7 +16,7 @@ pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-fn hide_console(cmd: &mut Command) {
+pub fn hide_console(cmd: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -347,6 +347,10 @@ impl OmpSession {
             "ready": self.ready.load(Ordering::SeqCst),
             "closed": self.closed.load(Ordering::SeqCst),
         })
+    }
+
+    pub fn latest_seq(&self) -> u64 {
+        self.seq.load(Ordering::SeqCst)
     }
 
     pub fn stderr_tail(&self) -> String {

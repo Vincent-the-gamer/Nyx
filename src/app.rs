@@ -29,6 +29,25 @@ use std::time::{Duration, Instant};
 
 pub(crate) const MAX_W: f32 = 940.0;
 
+pub(crate) fn worker_name(cwd: &Path) -> String {
+    cwd.file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| cwd.to_string_lossy().to_string())
+}
+
+/// Compare workspace directories tolerant of canonicalization, trailing separators and Windows case.
+pub(crate) fn same_workspace(a: &Path, b: &Path) -> bool {
+    let ca = std::fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let cb = std::fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    if cfg!(windows) {
+        ca.to_string_lossy().eq_ignore_ascii_case(&cb.to_string_lossy())
+    } else {
+        ca == cb
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Chat,
@@ -36,6 +55,7 @@ pub enum View {
     Models,
     Usage,
     Agents,
+    Workers,
     Integrations,
     Settings,
 }
@@ -85,6 +105,9 @@ pub enum RpcKind {
     SetSteeringMode,
     SetFollowUpMode,
     SetInterruptMode,
+    // Worker-local session lifecycle (new/switch inside one omp process).
+    NewSession,
+    SwitchSession,
 }
 
 pub struct PendingRpc {
@@ -94,6 +117,7 @@ pub struct PendingRpc {
 
 pub enum BgEvent {
     SessionReady {
+        worker_id: u64,
         result: Result<Arc<OmpSession>, String>,
         resume: Option<String>,
         approval: Option<String>,
@@ -103,7 +127,7 @@ pub enum BgEvent {
     Models(Result<Catalog, String>),
     ModelsRefresh(Result<String, String>),
     Usage(UsageReport),
-    OmpConfig { all: Result<Value, String>, global: Result<Value, String> },
+    OmpConfig { all: Result<Value, String>, global: Result<Value, String>, enums: HashMap<String, Vec<String>> },
     OmpSet { key: String, reset: bool, result: Result<(), String> },
     FileRead(Result<FileDoc, String>),
     FileWritten { name: String, result: Result<(), String> },
@@ -112,6 +136,66 @@ pub enum BgEvent {
     CliValue { tag: String, result: Result<Value, String> },
     /// Result of an omp CLI call that is plain text.
     CliText { tag: String, result: Result<String, String> },
+    /// Latest GitHub release check result.
+    UpdateCheck(Result<Option<crate::update::Release>, String>),
+    /// Downloaded update staged for install.
+    UpdateDownloaded(Result<std::path::PathBuf, String>),
+}
+
+/// Full state owned by one workspace-bound `omp --mode rpc-ui` worker.
+///
+/// The active worker's state lives in `NyxApp`'s top-level fields (so the large amount of UI
+/// code reads `self.chat`, `self.session`, ... unchanged); when switching workers these fields
+/// are swapped into/out of the inactive `WorkerEntry` stored in `NyxApp::workers`.
+pub struct WorkerRuntime {
+    pub session: Option<Arc<OmpSession>>,
+    pub session_id: Option<String>,
+    pub branch: Option<String>,
+    pub approval_mode: String,
+    pub active_resume: Option<String>,
+    pub starting: bool,
+    pub starting_since: Option<Instant>,
+    pub session_ready: bool,
+    pub bootstrap_started: bool,
+    pub last_poll: Instant,
+    pub since: u64,
+    pub chat: ChatState,
+    pub history_raw: Vec<Value>,
+    pub pending: HashMap<String, PendingRpc>,
+    pub cmd_seq: u64,
+    pub last_error: Option<String>,
+    pub composer: String,
+}
+
+impl Default for WorkerRuntime {
+    fn default() -> Self {
+        Self {
+            session: None,
+            session_id: None,
+            branch: None,
+            approval_mode: "always-ask".into(),
+            active_resume: None,
+            starting: false,
+            starting_since: None,
+            session_ready: false,
+            bootstrap_started: false,
+            last_poll: Instant::now() - Duration::from_secs(1),
+            since: 0,
+            chat: ChatState::default(),
+            history_raw: Vec::new(),
+            pending: HashMap::new(),
+            cmd_seq: 0,
+            last_error: None,
+            composer: String::new(),
+        }
+    }
+}
+
+pub struct WorkerEntry {
+    pub id: u64,
+    pub name: String,
+    pub cwd: PathBuf,
+    pub runtime: WorkerRuntime,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -273,6 +357,7 @@ pub struct FormField {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PickerMode {
     Workspace,
+    NewWorker,
     Attach,
     Mention,
 }
@@ -299,6 +384,9 @@ pub enum PaletteAction {
     Language(Lang),
     ReloadSessions,
     SessionTree,
+    NewWorker,
+    CheckUpdate,
+    Quit,
 }
 
 pub struct PaletteItem {
@@ -404,6 +492,17 @@ pub struct NyxApp {
     pub host: crate::extras::HostState,
     pub integrations: crate::integrations::IntegrationsState,
     pub image_cache: HashMap<String, egui::TextureHandle>,
+    // Multi-worker management: each worker is a workspace-bound omp process with its own sessions.
+    pub workers: Vec<WorkerEntry>,
+    pub active_worker: u64,
+    pub next_worker_id: u64,
+    // System tray, self-update, lifecycle.
+    pub tray: Option<crate::tray::TrayHandle>,
+    pub tray_error: Option<String>,
+    pub tray_lang: Lang,
+    pub update: crate::update::UpdateState,
+    pub quitting: bool,
+    pub last_ctx: Option<egui::Context>,
 }
 
 impl NyxApp {
@@ -492,10 +591,28 @@ impl NyxApp {
             host: crate::extras::HostState::default(),
             integrations: crate::integrations::IntegrationsState::default(),
             image_cache: HashMap::new(),
+            workers: vec![WorkerEntry {
+                id: 1,
+                name: worker_name(&cwd),
+                cwd: cwd.clone(),
+                runtime: WorkerRuntime { approval_mode: approval.clone(), ..Default::default() },
+            }],
+            active_worker: 1,
+            next_worker_id: 2,
+            tray: None,
+            tray_error: None,
+            tray_lang: lang,
+            update: crate::update::UpdateState::new(),
+            quitting: false,
+            last_ctx: None,
         };
         app.sidebar_collapsed = app.cfg.sidebar_collapsed;
+        app.init_tray(ctx);
         app.spawn_sessions(ctx);
         app.start_session(ctx, cwd, None, Some(approval), None, None);
+        if app.cfg.auto_update {
+            app.spawn_update_check(ctx);
+        }
         app
     }
 
@@ -621,7 +738,8 @@ impl NyxApp {
         std::thread::spawn(move || {
             let all = backend::load_omp_settings(&omp, "all");
             let global = backend::load_omp_settings(&omp, "global");
-            let _ = tx.send(BgEvent::OmpConfig { all, global });
+            let enums = backend::load_omp_enum_values(&omp);
+            let _ = tx.send(BgEvent::OmpConfig { all, global, enums });
             repaint_ctx.request_repaint();
         });
     }
@@ -699,6 +817,7 @@ impl NyxApp {
         self.starting = true;
         self.starting_since = Some(Instant::now());
         self.last_error = None;
+        let worker_id = self.active_worker;
         let omp = self.omp.clone();
         let opts = SpawnOptions {
             cwd: cwd.clone(),
@@ -715,13 +834,294 @@ impl NyxApp {
         std::thread::spawn(move || {
             let result = OmpSession::spawn(&omp, opts)
                 .and_then(|s| s.wait_ready(Duration::from_secs(30)).map(|_| s));
-            let _ = tx.send(BgEvent::SessionReady { result, resume, approval });
+            let _ = tx.send(BgEvent::SessionReady { worker_id, result, resume, approval });
             ctx.request_repaint();
         });
     }
 
+    /// Spawn an omp process bound to `cwd` for a new worker and make it active.
+    pub fn create_worker(&mut self, ctx: &egui::Context, cwd: PathBuf) -> u64 {
+        self.create_worker_with(ctx, cwd, None)
+    }
+
+    pub fn create_worker_with(&mut self, ctx: &egui::Context, cwd: PathBuf, resume: Option<String>) -> u64 {
+        if let Some(existing) = self
+            .workers
+            .iter()
+            .find(|w| same_workspace(&w.cwd, &cwd))
+            .map(|w| w.id)
+        {
+            if existing != self.active_worker {
+                self.switch_worker(ctx, existing);
+            }
+            return existing;
+        }
+        let id = self.next_worker_id;
+        self.next_worker_id += 1;
+        let runtime = WorkerRuntime {
+            approval_mode: self.approval_mode.clone(),
+            active_resume: resume,
+            ..Default::default()
+        };
+        self.workers.push(WorkerEntry { id, name: worker_name(&cwd), cwd, runtime });
+        self.switch_worker(ctx, id);
+        id
+    }
+
+    pub fn close_worker(&mut self, ctx: &egui::Context, id: u64) {
+        let Some(name) = self.workers.iter().find(|w| w.id == id).map(|w| w.name.clone()) else { return };
+        let was_active = id == self.active_worker;
+        if was_active {
+            if let Some(session) = self.session.take() {
+                session.kill();
+            }
+            self.chat.reset();
+            self.history_raw.clear();
+            self.pending.clear();
+            self.active_resume = None;
+            self.workers.retain(|w| w.id != id);
+            if self.workers.is_empty() {
+                let new_id = self.next_worker_id;
+                self.next_worker_id += 1;
+                let cwd = self.session_cwd.clone();
+                self.workers.push(WorkerEntry {
+                    id: new_id,
+                    name: worker_name(&cwd),
+                    cwd,
+                    runtime: WorkerRuntime { approval_mode: self.approval_mode.clone(), ..Default::default() },
+                });
+            }
+            let next = self.workers[0].id;
+            // Sentinel: the removed worker's runtime is gone, so switch_worker must not save into it.
+            self.active_worker = 0;
+            self.switch_worker(ctx, next);
+        } else if let Some(idx) = self.worker_index(id) {
+            if let Some(session) = self.workers[idx].runtime.session.take() {
+                session.kill();
+            }
+            self.workers.remove(idx);
+        }
+        self.toast(
+            format!("{} · {name}", tr(self.lang, "Worker closed", "工作进程已关闭", "工作程序已關閉")),
+            ToastKind::Info,
+        );
+    }
+
+    pub fn worker_index(&self, id: u64) -> Option<usize> {
+        self.workers.iter().position(|w| w.id == id)
+    }
+
+    fn take_active_runtime(&mut self) -> WorkerRuntime {
+        WorkerRuntime {
+            session: self.session.take(),
+            session_id: self.session_id.take(),
+            branch: std::mem::take(&mut self.branch),
+            approval_mode: std::mem::take(&mut self.approval_mode),
+            active_resume: self.active_resume.take(),
+            starting: std::mem::replace(&mut self.starting, false),
+            starting_since: self.starting_since.take(),
+            session_ready: std::mem::replace(&mut self.session_ready, false),
+            bootstrap_started: std::mem::replace(&mut self.bootstrap_started, false),
+            last_poll: std::mem::replace(&mut self.last_poll, Instant::now() - Duration::from_secs(1)),
+            since: std::mem::replace(&mut self.since, 0),
+            chat: std::mem::take(&mut self.chat),
+            history_raw: std::mem::take(&mut self.history_raw),
+            pending: std::mem::take(&mut self.pending),
+            cmd_seq: std::mem::replace(&mut self.cmd_seq, 0),
+            last_error: self.last_error.take(),
+            composer: std::mem::take(&mut self.composer),
+        }
+    }
+
+    fn put_active_runtime(&mut self, rt: WorkerRuntime) {
+        self.session = rt.session;
+        self.session_id = rt.session_id;
+        self.branch = rt.branch;
+        self.approval_mode = if rt.approval_mode.is_empty() { "always-ask".into() } else { rt.approval_mode };
+        self.active_resume = rt.active_resume;
+        self.starting = rt.starting;
+        self.starting_since = rt.starting_since;
+        self.session_ready = rt.session_ready;
+        self.bootstrap_started = rt.bootstrap_started;
+        self.last_poll = rt.last_poll;
+        self.since = rt.since;
+        self.chat = rt.chat;
+        self.history_raw = rt.history_raw;
+        self.pending = rt.pending;
+        self.cmd_seq = rt.cmd_seq;
+        self.last_error = rt.last_error;
+        self.composer = rt.composer;
+        self.composer_cursor = self.composer.len();
+    }
+
+    pub fn switch_worker(&mut self, ctx: &egui::Context, id: u64) {
+        if self.workers.is_empty() || id == self.active_worker || self.worker_index(id).is_none() {
+            return;
+        }
+        if let Some(old_idx) = self.worker_index(self.active_worker) {
+            let rt = self.take_active_runtime();
+            self.workers[old_idx].runtime = rt;
+        } else {
+            // Active worker was already removed; drop its live view state without saving.
+            self.session = None;
+            self.chat.reset();
+            self.history_raw.clear();
+            self.pending.clear();
+        }
+        let Some(idx) = self.worker_index(id) else { return };
+        self.active_worker = id;
+        self.session_cwd = self.workers[idx].cwd.clone();
+        let rt = std::mem::take(&mut self.workers[idx].runtime);
+        let had_session = rt.session.is_some();
+        self.put_active_runtime(rt);
+        if self.branch.is_none() {
+            self.branch = git_branch(&self.session_cwd);
+        }
+        self.popover = None;
+        self.composer_focused = false;
+        self.focus_composer = true;
+        self.attachments.clear();
+        self.slash_dismissed = false;
+        self.view = View::Chat;
+        self.cfg.last_cwd = self.session_cwd.to_string_lossy().to_string();
+        self.save_cfg();
+        if !had_session && !self.starting {
+            let resume = self.active_resume.clone();
+            self.start_session(ctx, self.session_cwd.clone(), resume, None, None, None);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Self-update and tray helpers
+    // ------------------------------------------------------------------
+    pub fn spawn_update_check(&mut self, ctx: &egui::Context) {
+        if self.update.checking {
+            return;
+        }
+        self.update.checking = true;
+        self.update.error = None;
+        let tx = self.bg_tx.clone();
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let result = crate::update::check();
+            let _ = tx.send(BgEvent::UpdateCheck(result));
+            repaint.request_repaint();
+        });
+    }
+
+    pub fn spawn_update_download(&mut self, ctx: &egui::Context) {
+        if self.update.downloading || self.update.staged.is_some() {
+            return;
+        }
+        let Some(release) = self.update.latest.clone() else {
+            self.toast(tr(self.lang, "No update release to download", "没有可下载的更新版本", "沒有可下載的更新版本"), ToastKind::Warning);
+            return;
+        };
+        if release.asset.is_none() {
+            self.toast(tr(self.lang, "This release has no binary for this platform", "该版本没有适用于此平台的二进制文件", "該版本沒有適用於此平台的二進位檔"), ToastKind::Warning);
+            return;
+        }
+        self.update.downloading = true;
+        self.update.error = None;
+        let tx = self.bg_tx.clone();
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let result = crate::update::download(&release);
+            let _ = tx.send(BgEvent::UpdateDownloaded(result));
+            repaint.request_repaint();
+        });
+    }
+
+    pub fn install_staged_update(&mut self, ctx: &egui::Context) {
+        let Some(staged) = self.update.staged.clone() else { return };
+        match crate::update::launch_install(&staged) {
+            Ok(_) => {
+                self.update.install_started = true;
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(e) => {
+                self.update.install_error = Some(e.clone());
+                self.toast(e, ToastKind::Error);
+            }
+        }
+    }
+
+    pub fn init_tray(&mut self, ctx: &egui::Context) {
+        if !self.cfg.tray {
+            crate::tray::teardown(self.tray.take());
+            return;
+        }
+        crate::tray::teardown(self.tray.take());
+        match crate::tray::init(ctx, self.lang) {
+            Ok(handle) => {
+                self.tray = Some(handle);
+                self.tray_error = None;
+                self.tray_lang = self.lang;
+            }
+            Err(e) => {
+                eprintln!("nyx: system tray unavailable: {e}");
+                self.tray = None;
+                self.tray_error = Some(e);
+            }
+        }
+    }
+
+    pub fn set_tray_enabled(&mut self, ctx: &egui::Context, on: bool) {
+        self.cfg.tray = on;
+        self.save_cfg();
+        if on {
+            self.init_tray(ctx);
+        } else {
+            crate::tray::teardown(self.tray.take());
+        }
+    }
+
+    fn show_main_window(&self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    fn process_tray(&mut self, ctx: &egui::Context) {
+        let actions = self.tray.as_ref().map(|t| t.drain()).unwrap_or_default();
+        for action in actions {
+            match action {
+                crate::tray::TrayAction::Show => self.show_main_window(ctx),
+                crate::tray::TrayAction::NewSession => {
+                    self.show_main_window(ctx);
+                    self.new_session(ctx);
+                }
+                crate::tray::TrayAction::NewWorker => {
+                    self.show_main_window(ctx);
+                    self.open_file_picker(PickerMode::NewWorker, self.home.clone());
+                }
+                crate::tray::TrayAction::CheckUpdate => {
+                    self.show_main_window(ctx);
+                    self.view = View::Settings;
+                    self.settings.tab = crate::settings::SettingsTab::Updates;
+                    self.on_view_enter(ctx);
+                    self.spawn_update_check(ctx);
+                }
+                crate::tray::TrayAction::Quit => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
     pub fn new_session(&mut self, ctx: &egui::Context) {
-        if self.chat.streaming {
+        self.new_session_impl(ctx, false)
+    }
+
+    /// Force a new session after the confirmation modal was accepted.
+    pub fn new_session_confirmed(&mut self, ctx: &egui::Context) {
+        self.new_session_impl(ctx, true)
+    }
+
+    fn new_session_impl(&mut self, ctx: &egui::Context, confirmed: bool) {
+        if self.chat.streaming && !confirmed {
             self.open_confirm(
                 ctx,
                 tr(self.lang, "Start a new session?", "开始新会话？", "開始新工作階段？"),
@@ -737,11 +1137,37 @@ impl NyxApp {
             );
             return;
         }
+        if self.starting {
+            self.toast(tr(self.lang, "The worker is still starting", "工作进程仍在启动中", "工作程序仍在啟動中"), ToastKind::Info);
+            return;
+        }
+        if self.session.is_some() && !self.chat.closed {
+            if self.chat.ready {
+                // omp keeps one process per workspace; new_session gives the same worker another
+                // conversation without restarting it.
+                if self.send_rpc(ctx, json!({"type": "new_session"}), RpcKind::NewSession, 30000) {
+                    self.view = View::Chat;
+                }
+            } else {
+                self.toast(tr(self.lang, "The worker is still loading", "工作进程仍在加载中", "工作程序仍在載入中"), ToastKind::Info);
+            }
+            return;
+        }
         let cwd = self.session_cwd.clone();
+        self.active_resume = None;
         self.start_session(ctx, cwd, None, None, None, None);
+        self.view = View::Chat;
     }
 
     pub fn resume_session(&mut self, ctx: &egui::Context, path: String, cwd: String) {
+        self.resume_session_impl(ctx, path, cwd, false)
+    }
+
+    pub fn resume_session_confirmed(&mut self, ctx: &egui::Context, path: String, cwd: String) {
+        self.resume_session_impl(ctx, path, cwd, true)
+    }
+
+    fn resume_session_impl(&mut self, ctx: &egui::Context, path: String, cwd: String, confirmed: bool) {
         // Re-opening the session that is already active must never relaunch omp: a second
         // worker resuming the same file can fork it into a duplicate. Just return to chat.
         if self.active_file().as_deref() == Some(path.as_str()) {
@@ -750,7 +1176,28 @@ impl NyxApp {
             self.focus_composer = true;
             return;
         }
-        if self.chat.streaming {
+        let cwd_buf = if cwd.is_empty() {
+            self.session_cwd.clone()
+        } else {
+            PathBuf::from(&cwd)
+        };
+        let target = self
+            .workers
+            .iter()
+            .find(|w| same_workspace(&w.cwd, &cwd_buf))
+            .map(|w| w.id);
+        let target_streaming = match target {
+            Some(id) if id == self.active_worker => self.chat.streaming,
+            Some(id) => self
+                .workers
+                .iter()
+                .find(|w| w.id == id)
+                .map(|w| w.runtime.chat.streaming)
+                .unwrap_or(false),
+            None => false,
+        };
+        let target_id = target.unwrap_or(self.active_worker);
+        if target_streaming && !confirmed {
             self.open_confirm(
                 ctx,
                 tr(self.lang, "Open another session?", "打开其他会话？", "開啟其他工作階段？"),
@@ -766,23 +1213,67 @@ impl NyxApp {
             );
             return;
         }
-        let cwd_buf = if cwd.is_empty() {
-            self.session_cwd.clone()
-        } else {
-            PathBuf::from(cwd)
-        };
-        self.start_session(ctx, cwd_buf, Some(path), None, None, None);
+        if target.is_none() {
+            // A session from a folder with no live worker gets its own workspace-bound worker.
+            self.create_worker_with(ctx, cwd_buf, Some(path));
+            self.view = View::Chat;
+            return;
+        }
+        if target_id != self.active_worker {
+            if let Some(idx) = self.worker_index(target_id) {
+                if self.workers[idx].runtime.session.is_none() {
+                    // switch_worker auto-starts an offline worker; give it this session to resume.
+                    self.workers[idx].runtime.active_resume = Some(path.clone());
+                }
+            }
+            self.switch_worker(ctx, target_id);
+            if self.starting {
+                self.view = View::Chat;
+                return;
+            }
+        }
+        self.switch_active_session(ctx, path);
+    }
+
+    /// Switch the active worker to another session file (or resume it if no worker is running).
+    fn switch_active_session(&mut self, ctx: &egui::Context, path: String) {
+        if self.starting {
+            // The pending SessionReady handler will notice active_resume differs from the
+            // process launch flags and issue switch_session once the worker is ready.
+            self.active_resume = Some(path);
+            self.view = View::Chat;
+            return;
+        }
+        if self.session.is_none() || self.chat.closed {
+            self.active_resume = Some(path.clone());
+            let cwd = self.session_cwd.clone();
+            self.start_session(ctx, cwd, Some(path), None, None, None);
+            self.view = View::Chat;
+            return;
+        }
+        self.active_resume = Some(path.clone());
+        self.send_rpc(
+            ctx,
+            json!({"type": "switch_session", "sessionPath": path}),
+            RpcKind::SwitchSession,
+            30000,
+        );
+    }
+
+    fn reload_active_session_view(&mut self, resume: Option<String>) {
+        self.chat.reset();
+        self.history_raw.clear();
+        self.pending.clear();
+        self.active_resume = resume;
+        self.bootstrap_started = false;
+        self.session_ready = false;
+        if let Some(session) = &self.session {
+            self.since = session.latest_seq();
+        }
     }
 
     pub fn switch_workspace(&mut self, ctx: &egui::Context, path: String) {
         if path.trim().is_empty() {
-            return;
-        }
-        if self.chat.streaming {
-            self.toast(
-                tr(self.lang, "Stop the current turn before switching workspaces.", "请先停止当前回合再切换工作区。", "請先停止目前回合再切換工作區。"),
-                ToastKind::Warning,
-            );
             return;
         }
         let p = PathBuf::from(&path);
@@ -790,13 +1281,17 @@ impl NyxApp {
             self.toast(format!("Not a folder: {path}"), ToastKind::Error);
             return;
         }
-        if path == self.session_cwd.to_string_lossy() {
+        if same_workspace(&p, &self.session_cwd) {
             self.view = View::Chat;
             self.popover = None;
             return;
         }
+        if let Some(existing) = self.workers.iter().find(|w| same_workspace(&w.cwd, &p)).map(|w| w.id) {
+            self.switch_worker(ctx, existing);
+        } else {
+            self.create_worker(ctx, p);
+        }
         self.view = View::Chat;
-        self.start_session(ctx, p, None, None, None, None);
     }
 
     pub fn restart_with_approval(&mut self, ctx: &egui::Context, mode: String) {
@@ -831,7 +1326,47 @@ impl NyxApp {
 
     fn handle_bg_event(&mut self, ctx: &egui::Context, ev: BgEvent) {
         match ev {
-            BgEvent::SessionReady { result, resume, approval } => {
+            BgEvent::SessionReady { worker_id, result, resume, approval } => {
+                if worker_id != self.active_worker {
+                    // A background worker finished starting after the user switched away.
+                    if let Some(idx) = self.worker_index(worker_id) {
+                        let rt = &mut self.workers[idx].runtime;
+                        rt.starting = false;
+                        rt.starting_since = None;
+                        match result {
+                            Ok(session) => {
+                                if let Some(old) = rt.session.take() {
+                                    if old.id != session.id {
+                                        old.kill();
+                                    }
+                                }
+                                rt.session = Some(session.clone());
+                                rt.session_id = Some(session.id.clone());
+                                rt.active_resume = resume;
+                                if let Some(mode) = approval {
+                                    rt.approval_mode = mode;
+                                }
+                                rt.since = 0;
+                                rt.bootstrap_started = false;
+                                rt.session_ready = false;
+                                rt.history_raw.clear();
+                                rt.pending.clear();
+                                rt.chat.reset();
+                                rt.last_error = None;
+                                rt.composer.clear();
+                                rt.last_poll = Instant::now() - Duration::from_secs(1);
+                                let name = self.workers[idx].name.clone();
+                                self.toast(format!("{} · {name}", tr(self.lang, "Worker ready", "工作进程已就绪", "工作程序已就緒")), ToastKind::Success);
+                            }
+                            Err(e) => {
+                                rt.last_error = Some(e.clone());
+                                let name = self.workers[idx].name.clone();
+                                self.toast(format!("{} · {name}: {e}", tr(self.lang, "Failed to start worker", "启动工作进程失败", "啟動工作程序失敗")), ToastKind::Error);
+                            }
+                        }
+                    }
+                    return;
+                }
                 self.starting = false;
                 self.starting_since = None;
                 match result {
@@ -845,9 +1380,15 @@ impl NyxApp {
                         self.session_id = Some(session.id.clone());
                         self.session_cwd = session.cwd.clone();
                         self.branch = git_branch(&session.cwd);
+                        let desired_session = self.active_resume.clone();
                         self.active_resume = resume.clone();
+                        let pending_switch = desired_session.filter(|p| resume.as_deref() != Some(p.as_str()));
                         if let Some(mode) = approval {
                             self.approval_mode = mode;
+                        }
+                        if let Some(idx) = self.worker_index(worker_id) {
+                            self.workers[idx].cwd = session.cwd.clone();
+                            self.workers[idx].name = worker_name(&session.cwd);
                         }
                         self.since = 0;
                         self.bootstrap_started = false;
@@ -859,6 +1400,7 @@ impl NyxApp {
                         self.slash_dismissed = false;
                         self.composer_focused = false;
                         self.last_poll = Instant::now() - Duration::from_secs(1);
+                        self.cfg.last_cwd = self.session_cwd.to_string_lossy().to_string();
                         if let Err(e) = save_nyx_config(&self.cfg) {
                             self.toast(format!("Could not save preferences: {e}"), ToastKind::Error);
                         }
@@ -875,6 +1417,9 @@ impl NyxApp {
                         );
                         self.agent_dir = omp::find_agent_dir(&self.omp, &self.home);
                         self.spawn_sessions(ctx);
+                        if let Some(path) = pending_switch {
+                            self.switch_active_session(ctx, path);
+                        }
                     }
                     Err(e) => {
                         self.last_error = Some(e.clone());
@@ -950,8 +1495,9 @@ impl NyxApp {
                 self.usage.fetched_at = report.fetched_at;
                 self.usage.loaded = true;
             }
-            BgEvent::OmpConfig { all, global } => {
+            BgEvent::OmpConfig { all, global, enums } => {
                 self.settings.omp_loading = false;
+                self.settings.omp_enums = enums;
                 match (all, global) {
                     (Ok(all), Ok(global)) => {
                         self.settings.omp_all = all
@@ -1040,8 +1586,193 @@ impl NyxApp {
                 self.models.catalog = None;
                 self.spawn_sessions(ctx);
             }
+            BgEvent::UpdateCheck(result) => {
+                self.update.checking = false;
+                self.update.checked = true;
+                match result {
+                    Ok(Some(release)) => {
+                        let newer = crate::update::is_newer(&release.version, &self.update.current);
+                        let version = release.version.clone();
+                        self.update.latest = Some(release);
+                        self.update.error = None;
+                        if newer {
+                            self.update.dismissed = false;
+                            if self.cfg.auto_update && self.update.staged.is_none() && !self.update.downloading {
+                                self.toast(
+                                    format!("{} v{version}", tr(self.lang, "Downloading Nyx update", "正在下载 Nyx 更新", "正在下載 Nyx 更新")),
+                                    ToastKind::Info,
+                                );
+                                self.spawn_update_download(ctx);
+                            } else if !self.cfg.auto_update {
+                                self.toast(
+                                    format!("{} v{version}", tr(self.lang, "Update available", "有可用更新", "有可用更新")),
+                                    ToastKind::Info,
+                                );
+                            }
+                        }
+                    }
+                    Ok(None) => {
+                        self.update.latest = None;
+                        self.update.error = None;
+                    }
+                    Err(e) => {
+                        self.update.error = Some(e.clone());
+                    }
+                }
+            }
+            BgEvent::UpdateDownloaded(result) => {
+                self.update.downloading = false;
+                match result {
+                    Ok(path) => {
+                        self.update.staged = Some(path);
+                        self.update.install_error = None;
+                        self.update.dismissed = false;
+                        self.toast(
+                            if self.cfg.auto_update {
+                                tr(self.lang, "Update ready — it installs when Nyx exits", "更新已就绪，退出 Nyx 时安装", "更新已就緒，結束 Nyx 時安裝")
+                            } else {
+                                tr(self.lang, "Update downloaded — restart to install", "更新已下载，重启即可安装", "更新已下載，重新啟動即可安裝")
+                            },
+                            ToastKind::Success,
+                        );
+                    }
+                    Err(e) => {
+                        self.update.install_error = Some(e.clone());
+                        self.update.error = Some(e.clone());
+                        self.toast(e, ToastKind::Error);
+                    }
+                }
+            }
             BgEvent::CliValue { tag, result } => self.handle_cli_value(ctx, &tag, result),
             BgEvent::CliText { tag, result } => self.handle_cli_text(ctx, &tag, result),
+        }
+    }
+
+    fn process_inactive_workers(&mut self, _ctx: &egui::Context) {
+        let ids: Vec<u64> = self
+            .workers
+            .iter()
+            .filter(|w| w.id != self.active_worker)
+            .map(|w| w.id)
+            .collect();
+        for id in ids {
+            let Some(idx) = self.worker_index(id) else { continue };
+            let Some(session) = self.workers[idx].runtime.session.clone() else { continue };
+            if self.workers[idx].runtime.last_poll.elapsed() < Duration::from_millis(80) {
+                continue;
+            }
+            self.workers[idx].runtime.last_poll = Instant::now();
+            let since = self.workers[idx].runtime.since;
+            let poll = session.poll(since);
+            if let Some(next) = poll.get("next").and_then(Value::as_u64) {
+                self.workers[idx].runtime.since = next;
+            }
+            if poll.get("reset").and_then(Value::as_bool).unwrap_or(false) {
+                // Keep the worker alive; when it is activated again the active loop bootstraps
+                // state/history fresh instead of replaying a truncated ring.
+                let rt = &mut self.workers[idx].runtime;
+                rt.chat.reset();
+                rt.history_raw.clear();
+                rt.pending.clear();
+                rt.bootstrap_started = false;
+                rt.session_ready = false;
+                continue;
+            }
+            let frames: Vec<Value> = poll
+                .get("frames")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let mut send_after: Vec<(String, Value, RpcKind)> = Vec::new();
+            {
+                let rt = &mut self.workers[idx].runtime;
+                for frame in frames {
+                    let kind = frame.get("type").and_then(Value::as_str).unwrap_or("");
+                    if kind != "response" {
+                        rt.chat.handle_frame(&frame);
+                        continue;
+                    }
+                    let rid = frame.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                    let Some(pending) = rt.pending.remove(&rid) else { continue };
+                    let success = frame.get("success").and_then(Value::as_bool).unwrap_or(true);
+                    if !success {
+                        continue;
+                    }
+                    let data = frame.get("data").cloned().unwrap_or(Value::Null);
+                    match pending.kind {
+                        RpcKind::State => {
+                            rt.chat.apply_state(&data);
+                            if let Some(sf) = data.get("sessionFile").and_then(Value::as_str) {
+                                rt.chat.session_file = Some(sf.to_string());
+                                if !rt.chat.messages.is_empty() {
+                                    rt.active_resume = Some(sf.to_string());
+                                }
+                            }
+                            rt.chat.maybe_initialized();
+                        }
+                        RpcKind::Commands => {
+                            rt.chat.commands = data
+                                .get("commands")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                            rt.chat.commands_loaded = true;
+                            rt.chat.maybe_initialized();
+                        }
+                        RpcKind::MessagesPage => {
+                            if let Some(arr) = data.get("messages").and_then(Value::as_array) {
+                                rt.history_raw.extend(arr.iter().cloned());
+                            }
+                            let cursor = data.get("nextCursor").and_then(Value::as_str).unwrap_or("").to_string();
+                            if !cursor.is_empty() {
+                                rt.cmd_seq += 1;
+                                let cid = format!("w{}-{}", id, rt.cmd_seq);
+                                rt.pending.insert(cid.clone(), PendingRpc {
+                                    kind: RpcKind::MessagesPage,
+                                    deadline: None,
+                                });
+                                send_after.push((cid, json!({"type": "get_messages_page", "limit": 200, "cursor": cursor}), RpcKind::Generic));
+                            } else {
+                                rt.chat.messages = build_history(&rt.history_raw);
+                                rt.history_raw.clear();
+                                rt.chat.history_loaded = true;
+                                rt.chat.maybe_initialized();
+                            }
+                        }
+                        RpcKind::NewSession => {
+                            rt.chat.reset();
+                            rt.history_raw.clear();
+                            rt.pending.clear();
+                            rt.active_resume = None;
+                            rt.bootstrap_started = false;
+                            rt.session_ready = false;
+                            rt.since = session.latest_seq();
+                        }
+                        RpcKind::SwitchSession => {
+                            rt.chat.reset();
+                            rt.history_raw.clear();
+                            rt.pending.clear();
+                            rt.bootstrap_started = false;
+                            rt.session_ready = false;
+                            rt.since = session.latest_seq();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            for (cid, cmd, _) in send_after {
+                let mut cmd = cmd;
+                if let Some(obj) = cmd.as_object_mut() {
+                    obj.insert("id".into(), json!(cid));
+                }
+                let _ = session.send(&cmd);
+            }
+            if poll.get("closed").and_then(Value::as_bool).unwrap_or(false) {
+                let rt = &mut self.workers[idx].runtime;
+                rt.chat.closed = true;
+                rt.chat.streaming = false;
+                rt.chat.ready = false;
+            }
         }
     }
 
@@ -1049,6 +1780,7 @@ impl NyxApp {
         while let Ok(ev) = self.bg_rx.try_recv() {
             self.handle_bg_event(ctx, ev);
         }
+        self.process_inactive_workers(ctx);
         let Some(session) = self.session.clone() else { return };
         if self.last_poll.elapsed() < Duration::from_millis(28) {
             return;
@@ -1060,17 +1792,25 @@ impl NyxApp {
         }
         let closed = poll.get("closed").and_then(Value::as_bool).unwrap_or(false);
         let ready = poll.get("ready").and_then(Value::as_bool).unwrap_or(false);
-        let frames: Vec<Value> = poll
+        let reset = poll.get("reset").and_then(Value::as_bool).unwrap_or(false);
+        let mut frames: Vec<Value> = poll
             .get("frames")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        if reset {
+            // The worker kept running while this view was inactive and its event ring wrapped.
+            // Drop truncated frames and re-read the authoritative state/history from omp.
+            self.chat.reset();
+            self.history_raw.clear();
+            self.pending.clear();
+            self.bootstrap_started = false;
+            self.session_ready = false;
+            frames.clear();
+        }
         if ready && !self.bootstrap_started {
             self.bootstrap_started = true;
             self.bootstrap_session(ctx);
-        }
-        if poll.get("reset").and_then(Value::as_bool).unwrap_or(false) && frames.is_empty() {
-            self.since = 0;
         }
         for frame in frames {
             let kind = frame.get("type").and_then(Value::as_str).unwrap_or("");
@@ -1280,6 +2020,9 @@ impl NyxApp {
                 RpcKind::SubagentMessages { id: _ } => {
                     self.agents.transcript_loading = false;
                     self.agents.transcript_error = Some(err.clone());
+                }
+                RpcKind::NewSession | RpcKind::SwitchSession => {
+                    self.toast(format!("{}: {err}", tr(self.lang, "Session action failed", "会话操作失败", "工作階段操作失敗")), ToastKind::Error);
                 }
                 _ => {
                     self.toast(format!("{}: {err}", tr(self.lang, "omp command failed", "omp 命令失败", "omp 命令失敗")), ToastKind::Error);
@@ -1495,6 +2238,18 @@ impl NyxApp {
             RpcKind::SetInterruptMode => {
                 self.chat.interrupt_mode = if self.chat.interrupt_mode == "immediate" { "wait".into() } else { "immediate".into() };
                 self.chat.refresh_state = true;
+            }
+            RpcKind::NewSession => {
+                self.reload_active_session_view(None);
+                self.toast(tr(self.lang, "New session started", "已开始新会话", "已開始新工作階段"), ToastKind::Success);
+                self.view = View::Chat;
+                self.spawn_sessions(ctx);
+            }
+            RpcKind::SwitchSession => {
+                let path = self.active_resume.clone();
+                self.reload_active_session_view(path);
+                self.toast(tr(self.lang, "Session opened", "会话已打开", "工作階段已開啟"), ToastKind::Success);
+                self.view = View::Chat;
             }
             RpcKind::Generic => {}
         }
@@ -1770,10 +2525,34 @@ impl NyxApp {
                 action: PaletteAction::View(View::Agents),
             },
             PaletteItem {
+                label: tr(l, "Workers", "工作进程", "工作程序").into(),
+                hint: "Workspace-bound omp processes and their sessions".into(),
+                icon: Icon::Workers,
+                action: PaletteAction::View(View::Workers),
+            },
+            PaletteItem {
+                label: tr(l, "New worker", "新建工作进程", "新增工作程序").into(),
+                hint: "Pick a workspace folder and start an omp worker there".into(),
+                icon: Icon::Folder,
+                action: PaletteAction::NewWorker,
+            },
+            PaletteItem {
                 label: tr(l, "Integrations", "集成", "整合").into(),
                 hint: "MCP, plugins, marketplace, skills, credentials".into(),
                 icon: Icon::Integrations,
                 action: PaletteAction::View(View::Integrations),
+            },
+            PaletteItem {
+                label: tr(l, "Check for updates", "检查更新", "檢查更新").into(),
+                hint: "GitHub releases, auto-update and install".into(),
+                icon: Icon::Download,
+                action: PaletteAction::CheckUpdate,
+            },
+            PaletteItem {
+                label: tr(l, "Quit Nyx", "退出 Nyx", "結束 Nyx").into(),
+                hint: "Close the window and all workers".into(),
+                icon: Icon::X,
+                action: PaletteAction::Quit,
             },
             PaletteItem {
                 label: tr(l, "Session tree", "会话树", "工作階段樹").into(),
@@ -1901,6 +2680,17 @@ impl NyxApp {
             PaletteAction::Language(lang) => self.set_language(lang),
             PaletteAction::ReloadSessions => self.spawn_sessions(ctx),
             PaletteAction::SessionTree => self.open_session_tree(ctx),
+            PaletteAction::NewWorker => self.open_file_picker(PickerMode::NewWorker, self.home.clone()),
+            PaletteAction::CheckUpdate => {
+                self.view = View::Settings;
+                self.settings.tab = crate::settings::SettingsTab::Updates;
+                self.on_view_enter(ctx);
+                self.spawn_update_check(ctx);
+            }
+            PaletteAction::Quit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
     }
 
@@ -1935,6 +2725,12 @@ impl NyxApp {
             View::Agents => {
                 self.load_agents_cli(ctx);
             }
+            View::Workers => {
+                if !self.sessions.loaded && !self.sessions.loading {
+                    self.sessions.loaded = true;
+                    self.spawn_sessions(ctx);
+                }
+            }
             View::Integrations => {
                 self.load_integrations(ctx);
             }
@@ -1952,6 +2748,12 @@ impl NyxApp {
                     let name = self.settings.file_name.clone();
                     self.spawn_file_read(ctx, name);
                 }
+                if self.settings.tab == crate::settings::SettingsTab::Updates
+                    && !self.update.checked
+                    && !self.update.checking
+                {
+                    self.spawn_update_check(ctx);
+                }
             }
             View::Chat => {}
         }
@@ -1961,6 +2763,12 @@ impl NyxApp {
         self.lang = lang;
         self.cfg.lang = lang.code().to_string();
         self.save_cfg();
+        if self.cfg.tray && self.tray_lang != lang {
+            let ctx = self.last_ctx.clone();
+            if let Some(ctx) = ctx {
+                self.init_tray(&ctx);
+            }
+        }
     }
 
     pub fn open_rename_modal(&mut self) {
@@ -2213,6 +3021,18 @@ impl NyxApp {
             self.view = View::Usage;
             self.on_view_enter(ctx);
         }
+        if ctx.input(|i| i.key_pressed(Key::Num5) && alt) {
+            self.view = View::Agents;
+            self.on_view_enter(ctx);
+        }
+        if ctx.input(|i| i.key_pressed(Key::Num6) && alt) {
+            self.view = View::Workers;
+            self.on_view_enter(ctx);
+        }
+        if ctx.input(|i| i.key_pressed(Key::Num7) && alt) {
+            self.view = View::Integrations;
+            self.on_view_enter(ctx);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -2245,7 +3065,7 @@ impl NyxApp {
                 ui.add_space(10.0);
                 ui.vertical(|ui| {
                     ui.add(egui::Label::new(
-                        egui::RichText::new("nyx").font(pal.display(24.0)).color(pal.text),
+                        egui::RichText::new("Nyx").font(pal.display(24.0)).color(pal.text),
                     ));
                     ui.add_space(-2.0);
                     widgets::eyebrow(ui, tr(lang, "A NOCTURNE FOR OMP", "为 omp 而作的夜曲", "為 omp 而作的夜曲"), pal.dim);
@@ -2280,6 +3100,7 @@ impl NyxApp {
                 (View::Models, Icon::Models, "Models", "模型", "模型"),
                 (View::Usage, Icon::Usage, "Usage", "用量", "用量"),
                 (View::Agents, Icon::Agents, "Agents", "智能体", "智慧體"),
+                (View::Workers, Icon::Workers, "Workers", "工作进程", "工作程序"),
                 (View::Integrations, Icon::Integrations, "Integrations", "集成", "整合"),
             ] {
                 let active = self.view == view;
@@ -2355,6 +3176,7 @@ impl NyxApp {
             (View::Models, Icon::Models, "Models", "模型", "模型", None),
             (View::Usage, Icon::Usage, "Usage", "用量", "用量", None),
             (View::Agents, Icon::Agents, "Agents", "智能体", "智慧體", Some(self.agents.subagents.len())),
+            (View::Workers, Icon::Workers, "Workers", "工作进程", "工作程序", Some(self.workers.len())),
             (View::Integrations, Icon::Integrations, "Integrations", "集成", "整合", None),
         ];
         for (view, icon, en, cn, tw, count) in nav {
@@ -2574,6 +3396,22 @@ impl NyxApp {
                 if icon_button(ui, Icon::Bolt, motion_active, true, tr(lang, "Toggle background motion", "切换背景动效", "切換背景動效")).clicked() {
                     self.cfg.bg_motion = !self.cfg.bg_motion;
                     self.save_cfg();
+                }
+                if self.update.update_available() && !self.update.dismissed {
+                    let ver = self.update.latest.as_ref().map(|r| r.version.clone()).unwrap_or_default();
+                    let label = format!("{} v{ver}", tr(lang, "Update", "更新", "更新"));
+                    if chip(ui, Icon::Download, &label, true, true, true, tr(lang, "Update available", "有可用更新", "有可用更新")).clicked() {
+                        self.view = View::Settings;
+                        self.settings.tab = crate::settings::SettingsTab::Updates;
+                        self.on_view_enter(ctx);
+                    }
+                }
+                if !self.workers.is_empty() && self.workers.len() > 1 {
+                    let wlabel = format!("{} {}", tr(lang, "Workers", "工作进程", "工作程序"), self.workers.len());
+                    if chip(ui, Icon::Workers, &wlabel, false, true, true, tr(lang, "Manage workers", "管理工作进程", "管理工作程序")).clicked() {
+                        self.view = View::Workers;
+                        self.on_view_enter(ctx);
+                    }
                 }
                 if let Some((_label, text)) = self.ui_status_text() {
                     let label = format!("● {text}");
@@ -4057,13 +4895,42 @@ fn circle_stop(ui: &mut Ui, pal: &Palette, ctx: &egui::Context) -> egui::Respons
     resp
 }
 
+impl Drop for NyxApp {
+    fn drop(&mut self) {
+        if self.cfg.auto_update && !self.update.install_started {
+            if let Some(staged) = self.update.staged.clone() {
+                let newer = self
+                    .update
+                    .latest
+                    .as_ref()
+                    .map(|r| crate::update::is_newer(&r.version, &self.update.current))
+                    .unwrap_or(false);
+                if newer {
+                    if let Err(e) = crate::update::launch_install(&staged) {
+                        eprintln!("nyx: auto-update install failed: {e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ----------------------------------------------------------------------
 // eframe App
 // ----------------------------------------------------------------------
 impl eframe::App for NyxApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.last_ctx = Some(ctx.clone());
         self.frame_no += 1;
+        // Close-to-tray: hide the window instead of exiting while the tray icon is alive.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if self.cfg.tray && self.tray.is_some() && !self.quitting {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
+        }
+        self.process_tray(&ctx);
         self.now = ctx.input(|i| i.time);
         ctx.data_mut(|d| {
             d.insert_temp(Id::unique("nyx-palette"), self.pal);
@@ -4144,6 +5011,7 @@ impl eframe::App for NyxApp {
             View::Models => self.render_models_page(ui, &ctx),
             View::Usage => self.render_usage_page(ui, &ctx),
             View::Agents => self.render_agents_page(ui, &ctx),
+            View::Workers => self.render_workers_page(ui, &ctx),
             View::Integrations => self.render_integrations_page(ui, &ctx),
             View::Settings => self.render_settings_page(ui, &ctx),
         });

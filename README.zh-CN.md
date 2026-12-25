@@ -4,7 +4,7 @@
 
 [English](README.md) | **简体中文**
 
-**面向 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生跨平台桌面客户端。** 一个进程、一个窗口、一个真实的 `omp --mode rpc-ui` 工作进程 —— 没有本地 HTTP 服务，没有 WebView，也没有浏览器。
+**面向 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生跨平台桌面客户端。** 一个窗口统一调度多个真实的 `omp --mode rpc-ui` 工作进程 —— 每个工作进程绑定一个工作区文件夹，内部可开多个会话 —— 没有本地 HTTP 服务，没有 WebView，也没有浏览器。
 
 > [!WARNING]
 > **Nyx 仍处于积极开发阶段。** 当前是可供试用的初版：界面、配置格式与构建产物在 1.0 前都可能调整。尚未提供独立界面的能力见[功能对照](#功能对照)；交互式 TUI 流程暂未模拟。
@@ -32,6 +32,7 @@
 - 稳定版 Rust（本机验证：rustc / cargo 1.100.0）
 - 已安装 `omp`（本机验证：`omp 19.7.0`；需在 `PATH` 中，或在 设置 → 通用 里手动指定可执行文件）
 - 支持 Vulkan、DX12 或 Metal 的桌面环境（eframe / wgpu 原生窗口）
+- `PATH` 中有 `curl` 用于检查和下载更新（Windows 10+、macOS 及多数 Linux 桌面自带）
 
 仓库内置全部字体，Windows、macOS、Linux 使用同一套排版，不依赖系统字体。
 
@@ -57,12 +58,15 @@ cargo run --release
 | 排队引导 / 后续消息、停止回合 | 原生界面 | 可移除单条排队消息；可切换忙碌时 Steer / Follow up |
 | Goal 目标模式 | 原生界面 | 查看、新建、暂停、继续、移除；目标文案读取自 omp 状态 |
 | 扩展 UI 请求 | 原生界面 | `confirm`、`select`、`input`、`editor`、`ask`、`form`（HTML 子集解析），以及通知、状态、标题、编辑器文本、URL 与超时处理 |
-| 会话与工作区 | 原生界面 | 扫描 `~/.omp/agent/sessions`，搜索、打开/恢复（重开当前会话只返回对话，不重启进程）、新建、删除（当前会话也可删除，随后启动新进程）、重命名、压缩上下文；工作区弹层与原生文件夹浏览器 |
+| 会话与工作区 | 原生界面 | 扫描 `~/.omp/agent/sessions`，搜索、打开/恢复（重开当前会话只返回对话，不重启进程；同一工作进程内用 `switch_session` 切换）、新建（在同一工作进程内用 `new_session` 新开会话）、删除（当前会话也可删除，随后新开对话）、重命名、压缩上下文；工作区弹层与原生文件夹浏览器 |
+| 多工作进程管理 | 原生界面 | 工作进程页面、工作区切换弹层与命令面板可为一个工作区文件夹创建一个 `omp --mode rpc-ui` 进程；切换工作进程不会中断后台回合；可在每个工作进程内新建/查看多个会话，查看分支、权限模式与状态，并独立关闭 |
+| 系统托盘 | 原生界面 | 托盘菜单：显示 Nyx、新建会话、新建工作进程、检查更新、退出；左键恢复窗口；关闭窗口默认隐藏到托盘（设置 → 通用 可关闭） |
+| 更新 | 原生界面 | 检查 GitHub Releases、显示更新日志、下载当前平台产物、退出后由独立辅助脚本安装并重启；可选择自动检查/下载/退出安装（设置 → 更新） |
 | 模型目录与模型角色 | 原生界面 | 实时 `omp models --json` 目录、按 provider 筛选，以及 `smol`、`slow`、`plan`、`default`、`vision`、`commit`、`title`、`memory`、`advisor`、`task` 角色快捷入口 |
 | 厂商登录 / 登出 | 原生界面 | RPC 登录与登出流程；授权链接与提示均以对话框呈现 |
 | 用量与统计 | 原生界面 | `omp usage --json` 的额度报告；`omp stats --json` 的请求、Token、费用、缓存节省及分模型统计 |
 | Nyx 偏好设置 | 原生界面 | 语言（English / 简体中文 / 繁體中文）、强调色、背景、动态效果、字号比例、密度、发送键、排队方式 |
-| omp 设置 | 原生界面 | `omp config list --json` 的全部键（本机 707 项）：分组、搜索、编辑、重置、仅看已修改；说明按 English / 简体中文 / 繁體中文 本地化；数组/对象值可在内联 JSON 高亮编辑器中修改并校验 |
+| omp 设置 | 原生界面 | `omp config list --json` 的全部键（本机 707 项）：分组、搜索、编辑、重置、仅看已修改；说明按 English / 简体中文 / 繁體中文 本地化；枚举项使用来自 omp 合法值的下拉选择；数组/对象值可在内联 JSON 高亮编辑器中修改并校验 |
 | 原始配置文件 | 原生界面 | 内置编辑器支持 `config.yml`、`config.yaml`、`models.yml`、`models.yaml`、`AGENTS.md`，带 YAML/Markdown 语法高亮、行号、保存前备份与错误提示 |
 | 窗口外观与布局 | 原生界面 | 无边框窗口、可拖拽自定义标题栏与平台原生窗口按钮（Windows 标题按钮、macOS 红绿灯、Linux Adwaita 圆形按钮）、边缘缩放手柄、窄窗口自适应布局与自动换行工具栏 |
 | 命令面板与快捷键 | 原生界面 | 可搜索操作面板 + 输入框斜杠命令面板 |
@@ -85,6 +89,7 @@ cargo run --release
 | 设置 | `Ctrl/⌘ + ,` |
 | 展开/收起侧栏 | `Ctrl/⌘ + B` |
 | 对话 / 会话 / 模型 / 用量 | `Alt + 1 / 2 / 3 / 4` |
+| 智能体 / 工作进程 / 集成 | `Alt + 5 / 6 / 7` |
 | 发送（发送键 = Enter） | `Enter`（`Shift+Enter` 换行；`Ctrl/⌘+Enter` 也可发送） |
 | 发送（发送键 = Ctrl+Enter） | `Ctrl/⌘ + Enter` |
 | 中止当前回合 | `Ctrl/⌘ + .` |
@@ -122,6 +127,8 @@ nyx/
   shots/                        应用内 framebuffer 截图
   src/
     window_chrome.rs            无边框标题栏、平台原生窗口按钮与缩放手柄
+    tray.rs                     系统托盘图标、菜单与事件分发
+    update.rs                   GitHub Release 检查、下载与退出后安装辅助
     syntax.rs                   YAML / Markdown / JSON 编辑器语法高亮
     extras.rs                   会话树、子智能体/作业/协作、实时语音、听写、宿主桥接
     integrations.rs             MCP / 插件 / 市场 / Skills / 凭据页面
@@ -157,11 +164,12 @@ Geist 与 JetBrains Mono 为拉丁静态子集；Noto Sans SC Medium 由官方�
 
 ## 已知边界
 
-- 单个 Nyx 窗口只驱动一个活动 `omp --mode rpc-ui` 工作进程；切换会话或工作区会结束旧进程。
+- 每个工作进程是一个绑定到工作区文件夹的 `omp --mode rpc-ui` 进程；一个窗口可同时托管多个工作进程，每个工作进程内可通过 `new_session` / `switch_session` 托管多个会话。工作进程仅在当前运行期间保留；重启 Nyx 会重新打开上次活动的工作区。
+- 更新下载与安装依赖 `curl`；覆盖正在运行的可执行文件会延迟到 Nyx 退出后由独立辅助进程执行，安装到受保护目录时可能需要写入权限。
 - 屏幕录制在 Nyx 中没有原生捕获管线：当会话提供该命令时，会话菜单会切换 omp 的 `/record`，回放仍由 `omp play` 负责。
 - 扩展 HTML 表单使用轻量解析器（input、textarea、select、radio、checkbox、legend、label）；不执行脚本与 Web Components，复杂表单会退化为可用子集。
 - 终端/TUI 专属的 omp 配置仍可搜索修改，但不会改变 Nyx 外观；Nyx 外观在 设置 → 通用 中控制。
-- 暂无自动更新、托盘图标、代码签名与公证。
+- 暂无代码签名与公证。
 - 时间戳使用本地时区，可在设置中开关。
 
 ## 许可证

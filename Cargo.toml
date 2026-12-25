@@ -29,6 +29,7 @@ chrono = { version = "0.4", default-features = false, features = [
     "clock",
     "std",
 ] }
+tray-icon = { version = "0.29", default-features = false, features = ["ksni"] }
 
 [profile.release]
 opt-level = 2

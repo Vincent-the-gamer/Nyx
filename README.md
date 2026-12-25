@@ -4,7 +4,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-**A native, cross-platform GUI client for [oh-my-pi](https://github.com/can1357/oh-my-pi) (`omp`).** One process, one window, one real `omp --mode rpc-ui` worker — no local HTTP server, no WebView, no browser.
+**A native, cross-platform GUI client for [oh-my-pi](https://github.com/can1357/oh-my-pi) (`omp`).** One window orchestrating real `omp --mode rpc-ui` workers — one workspace-bound process per worker, many sessions inside each — no local HTTP server, no WebView, no browser.
 
 > [!WARNING]
 > **Nyx is under active development.** This is an initial usable release: the UI, configuration format, and build artifacts may change before 1.0. Features without a dedicated GUI surface are documented in the [feature audit](#feature-audit); interactive TUI-only flows are not yet emulated.
@@ -32,6 +32,7 @@ Chinese interface:
 - Stable Rust (built locally with rustc / cargo 1.100.0)
 - `omp` installed (verified against `omp 19.7.0`; found on `PATH`, or set an explicit executable path in Settings → General)
 - A desktop environment with Vulkan, DX12, or Metal support (eframe / wgpu native window)
+- `curl` on `PATH` for update checks and downloads (ships with Windows 10+, macOS, and most Linux desktops)
 
 The repository embeds its fonts, so Windows, macOS, and Linux render the same typography without system font dependencies.
 
@@ -57,12 +58,15 @@ Legend: **Native** = direct GUI controls; **Slash / config** = reachable by typi
 | Queued steering / follow-up messages, stop / abort | Native | Remove individual queued messages; choose whether busy sends steer or follow up |
 | Goal mode | Native | Show, create, pause, resume, remove; objective is rendered from omp state |
 | Extension UI requests | Native | `confirm`, `select`, `input`, `editor`, `ask`, `form` (HTML subset parser), notifications, status, title, editor text, URLs, timeouts |
-| Sessions and workspaces | Native | Scan `~/.omp/agent/sessions`, search, open/resume (re-opening the active session returns to chat without respawning), new, delete (including the active session, which starts a fresh worker), rename, compact, workspace picker + native folder browser |
+| Sessions and workspaces | Native | Scan `~/.omp/agent/sessions`, search, open/resume (re-opening the active session returns to chat without respawning; sessions in the same worker switch via `switch_session`), new (new conversation inside the same worker via `new_session`), delete (including the active session, which starts a fresh conversation), rename, compact, workspace picker + native folder browser |
+| Multi-worker manager | Native | Workers page, workspace switcher and palette create one `omp --mode rpc-ui` process per workspace folder; switch between workers without killing background turns, run `New session` inside each, inspect its sessions, branch, approval mode and status, and close a worker independently |
+| System tray | Native | Tray icon with Show Nyx, New session, New worker, Check for updates and Quit; click restores the window; closing hides to tray (toggle in Settings → General) |
+| Updates | Native | GitHub Releases check, release notes, platform asset download, detached install-and-restart helper; optional automatic check/download/install-on-exit (Settings → Updates) |
 | Model catalog and model roles | Native | Live `omp models --json` catalog, provider filters, role shortcuts (`smol`, `slow`, `plan`, `default`, `vision`, `commit`, `title`, `memory`, `advisor`, `task`) |
 | Provider sign-in / sign-out | Native | RPC login/logout flows; authorization URLs and prompts appear as dialogs |
 | Usage and stats | Native | Provider limits from `omp usage --json`; tokens, spend, cache savings and per-model table from `omp stats --json` |
 | Nyx preferences | Native | Language (English / 简体中文 / 繁體中文), accent, background, motion, font scale, density, send key, queue mode |
-| omp settings | Native | All `omp config list --json` keys (707 locally): grouped, searchable, editable, resettable, "only changed" filter; descriptions localized in English / 简体中文 / 繁體中文; array/record values open in an inline syntax-highlighted JSON editor with validation |
+| omp settings | Native | All `omp config list --json` keys (707 locally): grouped, searchable, editable, resettable, "only changed" filter; descriptions localized in English / 简体中文 / 繁體中文; enum settings use choice dropdowns populated from omp's own allowed values; array/record values open in an inline syntax-highlighted JSON editor with validation |
 | Raw config files | Native | Built-in editor for `config.yml`, `config.yaml`, `models.yml`, `models.yaml`, `AGENTS.md` with YAML/Markdown syntax highlighting, line numbers, backup-before-save and errors |
 | Window chrome and layout | Native | Frameless window with a draggable custom title bar and platform-native controls (Windows caption buttons, macOS traffic lights, Linux Adwaita circles), edge resize grips, responsive narrow-window layouts and wrapping toolbars |
 | Command palette and shortcuts | Native | Searchable action palette plus slash-command palette in the composer |
@@ -85,6 +89,7 @@ Legend: **Native** = direct GUI controls; **Slash / config** = reachable by typi
 | Settings | `Ctrl/⌘ + ,` |
 | Toggle sidebar | `Ctrl/⌘ + B` |
 | Chat / Sessions / Models / Usage | `Alt + 1 / 2 / 3 / 4` |
+| Agents / Workers / Integrations | `Alt + 5 / 6 / 7` |
 | Send (send key = Enter) | `Enter` (`Shift+Enter` newline; `Ctrl/⌘+Enter` also sends) |
 | Send (send key = Ctrl+Enter) | `Ctrl/⌘ + Enter` |
 | Abort active turn | `Ctrl/⌘ + .` |
@@ -122,6 +127,8 @@ nyx/
   shots/                        In-app framebuffer screenshots
   src/
     window_chrome.rs            frameless title bar + platform-native window controls + resize grips
+    tray.rs                     system tray icon, menu and event routing
+    update.rs                   GitHub release check, download and install-on-exit helper
     syntax.rs                   YAML / Markdown / JSON syntax highlighting for the editors
     extras.rs                   session tree, subagents/jobs/collab, live voice, dictation, host bridge
     integrations.rs             MCP / plugins / marketplace / skills / credentials surfaces
@@ -157,11 +164,12 @@ Geist and JetBrains Mono are Latin static subsets; Noto Sans SC Medium is a full
 
 ## Known boundaries
 
-- One Nyx window drives one active `omp --mode rpc-ui` worker; switching sessions or workspaces ends the previous worker.
+- Each worker is one `omp --mode rpc-ui` process bound to a workspace folder; a window can host several workers concurrently and each worker can host several sessions (`new_session` / `switch_session`). Workers live for the app session; restarting Nyx reopens the last active workspace.
+- Update downloads and installation require `curl`; installing over a running executable is deferred to a detached helper after Nyx exits. Packaged/system installs may need write permission to the executable path.
 - Screen recording has no native capture pipeline in Nyx: the Session menu toggles omp's `/record` command when the live session exposes it, and playback stays with `omp play`.
 - Extension HTML forms use a lightweight parser (inputs, textarea, select, radio, checkbox, legend, label). Scripts and Web Components are not executed; complex forms degrade to a usable subset.
 - Terminal/TUI-only omp settings remain searchable and editable, but do not restyle Nyx; Nyx appearance lives in Settings → General.
-- No auto-updater, tray icon, code signing, or notarization yet.
+- No code signing or notarization yet.
 - Timestamps use local time; visibility is controlled in Settings.
 
 ## License

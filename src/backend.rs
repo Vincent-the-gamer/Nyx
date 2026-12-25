@@ -3,7 +3,7 @@ use crate::i18n::{tr, Lang};
 use crate::omp::{self, run_command, RunOutput};
 use crate::protocol::now_ms;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -86,6 +86,42 @@ pub fn load_omp_settings(omp: &str, scope: &str) -> Result<Value, String> {
             first_error(&out.stdout, &out.stderr)
         )),
         Err(e) => Err(e),
+    }
+}
+
+/// Parse allowed enum choices from `omp config list`'s human output, where enum values are
+/// rendered as `key = current (choice1|choice2|...)`.
+pub fn parse_omp_enum_values(text: &str) -> HashMap<String, Vec<String>> {
+    let mut out = HashMap::new();
+    for line in text.lines() {
+        let Some((left, rhs)) = line.split_once(" = ") else { continue };
+        let key = left.trim();
+        if key.is_empty() || key.contains(' ') || key.starts_with('[') {
+            continue;
+        }
+        let rhs = rhs.trim_end();
+        if !rhs.ends_with(')') {
+            continue;
+        }
+        let Some(open) = rhs.rfind('(') else { continue };
+        let inner = &rhs[open + 1..rhs.len() - 1];
+        if !inner.contains('|') {
+            continue;
+        }
+        let values: Vec<String> = inner.split('|').map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect();
+        if values.len() > 1 {
+            out.insert(key.to_string(), values);
+        }
+    }
+    out
+}
+
+/// Best-effort enum option table for the active omp version; failures yield an empty map and
+/// Nyx falls back to a text input for enum settings.
+pub fn load_omp_enum_values(omp: &str) -> HashMap<String, Vec<String>> {
+    match omp_capture(omp, &["config", "list"], 25) {
+        Ok(out) if out.success => parse_omp_enum_values(&out.stdout),
+        _ => HashMap::new(),
     }
 }
 
@@ -587,4 +623,20 @@ pub fn omp_binary_info(omp_path: &str, home: &Path) -> (String, PathBuf, Option<
         .filter(|o| o.success)
         .and_then(|o| o.stdout.lines().next().map(|s| s.trim().to_string()));
     (bin, agent, ver)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_enum_choices_from_human_list() {
+        let sample = "Settings:\n\n[appearance]\n  symbolPreset = unicode (unicode|nerd|ascii)\n  colorBlindMode = false (boolean)\n  statusLine.preset = default (default|minimal|compact)\n  theme.dark = titanium (string)\n  inlineToolDescriptors = auto (auto|on|off)\n";
+        let map = parse_omp_enum_values(sample);
+        assert_eq!(map.get("symbolPreset").unwrap(), &vec!["unicode", "nerd", "ascii"]);
+        assert_eq!(map.get("statusLine.preset").unwrap().len(), 3);
+        assert_eq!(map.get("inlineToolDescriptors").unwrap(), &vec!["auto", "on", "off"]);
+        assert!(!map.contains_key("colorBlindMode"));
+        assert!(!map.contains_key("theme.dark"));
+    }
 }

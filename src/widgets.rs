@@ -55,6 +55,7 @@ pub enum Icon {
     ProviderOpenAi,
     ProviderGoogle,
     ProviderDeepSeek,
+    ProviderOhMyPi,
     ProviderXAi,
     ProviderOpenCode,
     ProviderOpenRouter,
@@ -377,6 +378,17 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             poly(painter, &[(-6.4, 6.0), (-3.4, 3.2), (-0.4, 5.6), (2.8, 3.8), (6.2, 5.8)]);
             dot(painter, -4.4, -5.0, 1.25);
         }
+        Icon::ProviderOhMyPi => {
+            // Oh My Pi mark: the π glyph with its plug connector dot.
+            let bar = |x0: f32, y0: f32, x1: f32, y1: f32| {
+                let r = Rect::from_min_max(p(c, u, x0, y0), p(c, u, x1, y1));
+                painter.rect_filled(r, CornerRadius::same((0.85 * u).round().max(1.0) as u8), color);
+            };
+            bar(-7.2, -6.4, 7.2, -4.3);
+            bar(-4.3, -4.8, -2.2, 6.8);
+            bar(2.0, -4.8, 4.1, 2.8);
+            dot(painter, 5.2, 4.4, 1.55);
+        }
         Icon::ProviderXAi => {
             poly(painter, &[(-6.6, -6.6), (6.6, 6.6)]);
             poly(painter, &[(6.6, -6.6), (-6.6, 6.6)]);
@@ -627,8 +639,12 @@ pub fn chip_compact_meter(
 
 /// Provider glyphs so the model chip reads at a glance across omp providers.
 pub fn provider_icon(provider: &str) -> Icon {
-    let p = provider.to_ascii_lowercase();
-    if p.contains("anthropic") || p.contains("claude") {
+    let p = provider.trim().to_ascii_lowercase();
+    // Models served by omp itself (including its built-in opencode-go gateway) carry the
+    // oh-my-pi mark; a direct DeepSeek API connection uses the DeepSeek mark instead.
+    if p == "omp" || p == "oh-my-pi" || p == "ohmy" || p == "oh_my_pi" || p == "opencode-go" {
+        Icon::ProviderOhMyPi
+    } else if p.contains("anthropic") || p.contains("claude") {
         Icon::ProviderAnthropic
     } else if p.contains("openai") || p.contains("codex") || p.contains("azure") {
         Icon::ProviderOpenAi
@@ -938,4 +954,22 @@ pub fn desaturate(c: Color32, f: f32) -> Color32 {
     let l = (c.r() as f32 * 0.3 + c.g() as f32 * 0.59 + c.b() as f32 * 0.11) / 255.0;
     let v = (l * f * 255.0) as u8;
     Color32::from_rgb(v, v, v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_marks_follow_the_connection_not_the_model_brand() {
+        // Requests served by omp itself use the oh-my-pi mark, including its built-in gateway.
+        for p in ["omp", "oh-my-pi", "opencode-go", "OMP"] {
+            assert_eq!(provider_icon(p), Icon::ProviderOhMyPi, "{p}");
+        }
+        // Direct provider connections use their own brand marks.
+        assert_eq!(provider_icon("deepseek"), Icon::ProviderDeepSeek);
+        assert_eq!(provider_icon("deepseek-direct"), Icon::ProviderDeepSeek);
+        assert_eq!(provider_icon("openrouter"), Icon::ProviderOpenRouter);
+        assert_eq!(provider_icon("opencode-zen"), Icon::ProviderOpenCode);
+    }
 }

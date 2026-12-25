@@ -1326,12 +1326,10 @@ fn model_pick_row(ui: &mut Ui, pal: &Palette, lang: Lang, row: &Value, current: 
     let provider = row.get("provider").and_then(Value::as_str).unwrap_or("");
     let id = row.get("id").and_then(Value::as_str).unwrap_or("");
     let name = row.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(id);
-    let letter = provider.chars().next().unwrap_or('?').to_ascii_uppercase().to_string();
     let tile = Rect::from_min_size(Pos2::new(rect.left() + 10.0, rect.center().y - 15.0), Vec2::splat(30.0));
     ui.painter().rect_filled(tile, CornerRadius::same(9), alpha(pal.surface3, 220));
     ui.painter().rect_stroke(tile, CornerRadius::same(9), Stroke::new(1.0, pal.line), StrokeKind::Inside);
-    let lg = ui.painter().layout_no_wrap(letter, pal.display(14.0), pal.accent2);
-    ui.painter().galley(tile.center() - lg.size() / 2.0, lg, pal.accent2);
+    paint_icon(ui.painter(), tile.shrink(7.0), widgets::provider_icon(provider), pal.accent2);
     let ng = ui.painter().layout_no_wrap(crate::pages::truncate(name, 38), FontId::new(12.8, egui::FontFamily::Proportional), pal.text);
     ui.painter().galley(Pos2::new(tile.right() + 10.0, rect.top() + 8.0), ng.clone(), pal.text);
     let role = row.get("role").and_then(Value::as_str).unwrap_or("");

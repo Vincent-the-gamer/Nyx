@@ -1372,6 +1372,9 @@ fn report_section(ui: &mut Ui, pal: &Palette, lang: Lang, usage: Option<&Value>)
 fn raw_json_block(ui: &mut Ui, pal: &Palette, lang: Lang, label: &str, value: &Value) {
     let text = pretty_json(value, 60000);
     ui.add_space(6.0);
+    // `page_column` allocates its child with zero desired height; a nested ScrollArea therefore
+    // inherits a zero available height unless we size and floor it explicitly here.
+    let viewer_h = (ui.ctx().content_rect().height() * 0.58).clamp(300.0, 620.0);
     egui::CollapsingHeader::new(RichText::new(format!("{} JSON · {label}", tr(lang, "Raw", "原始", "原始"))).size(12.0).color(pal.text2))
         .id_salt(("raw", label))
         .show(ui, |ui| {
@@ -1381,15 +1384,25 @@ fn raw_json_block(ui: &mut Ui, pal: &Palette, lang: Lang, label: &str, value: &V
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ScrollArea::both()
-                        .id_salt(("raw-scroll", label))
-                        .max_height(420.0)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                            ui.add(egui::Label::new(RichText::new(text).font(pal.mono(11.2)).color(pal.text2)).selectable(true));
-                        });
+                    let w = ui.available_width().max(240.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(w, viewer_h),
+                        egui::Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(w);
+                            ui.set_min_height(viewer_h);
+                            ScrollArea::both()
+                                .id_salt(("raw-scroll", label))
+                                .max_height(viewer_h)
+                                .min_scrolled_height(viewer_h)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.set_width(w);
+                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                    ui.add(egui::Label::new(RichText::new(text).font(pal.mono(12.0)).color(pal.text2)).selectable(true));
+                                });
+                        },
+                    );
                 });
         });
 }

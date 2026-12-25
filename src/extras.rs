@@ -11,7 +11,11 @@ use eframe::egui::{
     Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
 };
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 // ---------------------------------------------------------------------------
 // Session tree
@@ -70,6 +74,19 @@ pub enum AgentsTab {
     Subagents,
     Jobs,
     Collab,
+    Stream,
+}
+
+#[derive(Default)]
+pub struct StreamState {
+    pub title: String,
+    pub chat: String,
+    pub log: Arc<Mutex<VecDeque<String>>>,
+    pub running: Arc<AtomicBool>,
+    pub child: Arc<Mutex<Option<Child>>>,
+    pub stdin: Option<ChildStdin>,
+    pub error: Option<String>,
+    pub live_url: Option<String>,
 }
 
 #[derive(Default)]
@@ -95,6 +112,7 @@ pub struct AgentsState {
     pub collab_link: Option<String>,
     pub loaded_jobs: bool,
     pub loaded_collab: bool,
+    pub stream: StreamState,
 }
 
 impl NyxApp {
@@ -808,9 +826,9 @@ impl NyxApp {
                             ui,
                             tr(
                                 lang,
-                                "Live subagents, daemon-managed background jobs, and active collab hosts.",
-                                "实时子智能体、守护进程管理的后台作业，以及活动的协作宿主。",
-                                "即時子智慧體、守護程序管理的背景作業，以及活動的協作主機。",
+                                "Live subagents, daemon-managed background jobs, active collab hosts and omp stream.",
+                                "实时子智能体、守护进程管理的后台作业、活动的协作宿主与 omp stream。",
+                                "即時子智慧體、守護程序管理的背景作業、活動的協作主機與 omp stream。",
                             ),
                             13.2,
                             pal.muted,
@@ -832,6 +850,7 @@ impl NyxApp {
                         (AgentsTab::Subagents, "Subagents", "子智能体", "子智慧體"),
                         (AgentsTab::Jobs, "Background jobs", "后台作业", "背景作業"),
                         (AgentsTab::Collab, "Collab", "协作", "協作"),
+                        (AgentsTab::Stream, "Stream", "直播", "直播"),
                     ] {
                         let active = self.agents.tab == tab;
                         if crate::settings::segment_button_pub(ui, &pal, tr(lang, en, cn, tw), active).clicked() {
@@ -852,6 +871,7 @@ impl NyxApp {
                     AgentsTab::Subagents => self.render_subagents_tab(ui, ctx),
                     AgentsTab::Jobs => self.render_jobs_tab(ui, ctx),
                     AgentsTab::Collab => self.render_collab_tab(ui, ctx),
+                    AgentsTab::Stream => self.render_stream_tab(ui, ctx),
                 }
                 ui.add_space(24.0);
             });
@@ -1145,6 +1165,13 @@ impl NyxApp {
             if button(ui, tr(lang, "Start collab host", "启动协作宿主", "啟動協作主機"), ButtonKind::Primary, self.session.is_some() && !self.chat.closed).clicked() {
                 self.run_slash(ctx, "/collab");
             }
+            if button(ui, tr(lang, "Join with link…", "通过链接加入…", "透過連結加入…"), ButtonKind::Secondary, self.session.is_some() && !self.chat.closed).clicked() {
+                self.composer = "/join ".into();
+                self.composer_cursor = self.composer.chars().count();
+                self.focus_composer = true;
+                self.slash_dismissed = false;
+                self.view = crate::app::View::Chat;
+            }
         });
         ui.add_space(10.0);
         if self.agents.collab_loading {
@@ -1225,6 +1252,270 @@ impl NyxApp {
                     });
                 });
             ui.add_space(8.0);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // omp stream console
+    // -------------------------------------------------------------------------
+
+    fn pump_stream_reader<R: std::io::Read + Send + 'static>(
+        reader: R,
+        log: Arc<Mutex<VecDeque<String>>>,
+        running: Option<Arc<AtomicBool>>,
+    ) {
+        for line in BufReader::new(reader).lines().map_while(Result::ok) {
+            let line = line.replace('\r', "");
+            if let Ok(mut q) = log.lock() {
+                q.push_back(line);
+                while q.len() > 500 {
+                    q.pop_front();
+                }
+            }
+        }
+        if let Some(running) = running {
+            running.store(false, Ordering::SeqCst);
+        }
+    }
+
+    fn stream_log_snapshot(&self) -> Vec<String> {
+        self.agents
+            .stream
+            .log
+            .lock()
+            .map(|q| q.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn start_stream(&mut self, ctx: &egui::Context) {
+        self.stop_stream();
+        self.agents.stream.error = None;
+        self.agents.stream.live_url = None;
+        if let Ok(mut q) = self.agents.stream.log.lock() {
+            q.clear();
+        }
+        let title = if self.agents.stream.title.trim().is_empty() {
+            crate::app::worker_name(&self.session_cwd)
+        } else {
+            self.agents.stream.title.trim().to_string()
+        };
+        if title.chars().count() > crate::ompcast::TITLE_MAX {
+            self.agents.stream.error = Some(format!(
+                "title must be at most {} characters",
+                crate::ompcast::TITLE_MAX
+            ));
+            return;
+        }
+        let mut cmd = Command::new(&self.omp);
+        cmd.arg("stream")
+            .arg("--no-tui")
+            .arg("--title")
+            .arg(&title)
+            .current_dir(&self.session_cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        crate::omp::hide_console(&mut cmd);
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let stdin = child.stdin.take();
+                let stdout = child.stdout.take();
+                let stderr = child.stderr.take();
+                let log = self.agents.stream.log.clone();
+                let running = self.agents.stream.running.clone();
+                running.store(true, Ordering::SeqCst);
+                if let Some(out) = stdout {
+                    let log = log.clone();
+                    let running = running.clone();
+                    std::thread::spawn(move || Self::pump_stream_reader(out, log, Some(running)));
+                }
+                if let Some(err) = stderr {
+                    let log = log.clone();
+                    std::thread::spawn(move || Self::pump_stream_reader(err, log, None));
+                }
+                self.agents.stream.stdin = stdin;
+                if let Ok(mut slot) = self.agents.stream.child.lock() {
+                    *slot = Some(child);
+                }
+                ctx.request_repaint();
+            }
+            Err(e) => {
+                self.agents.stream.error = Some(format!("could not start `omp stream`: {e}"));
+            }
+        }
+    }
+
+    pub(crate) fn stop_stream(&mut self) {
+        self.agents.stream.stdin.take();
+        if let Ok(mut slot) = self.agents.stream.child.lock() {
+            if let Some(mut child) = slot.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        self.agents.stream.running.store(false, Ordering::SeqCst);
+    }
+
+    fn poll_stream(&mut self) {
+        let lines = self.stream_log_snapshot();
+        if let Some(url) = lines
+            .iter()
+            .rev()
+            .find_map(|line| line.trim().strip_prefix("live: ").map(str::to_string))
+        {
+            self.agents.stream.live_url = Some(url);
+        }
+    }
+
+    fn render_stream_tab(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let pal = self.pal;
+        let lang = self.lang;
+        self.poll_stream();
+        let running = self.agents.stream.running.load(Ordering::SeqCst);
+        egui::Frame::new()
+            .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 225))
+            .stroke(Stroke::new(1.0, pal.line))
+            .corner_radius(CornerRadius::same(13))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(RichText::new(tr(lang, "Public stream", "公开直播", "公開直播")).font(pal.display(16.0)).color(pal.text)));
+                    if running {
+                        badge(ui, &tr(lang, "LIVE", "直播中", "直播中"), pal.red);
+                    }
+                });
+                ui.add_space(4.0);
+                widgets::paragraph(
+                    ui,
+                    tr(
+                        lang,
+                        "Runs `omp stream --no-tui` for the current workspace. It broadcasts this stream console and chat to your live.omp.sh channel using your Stencil login; start/stop it here and type chat lines below.",
+                        "在当前工作区运行 `omp stream --no-tui`。它使用你的 Stencil 登录把直播控制台与聊天广播到 live.omp.sh 频道；可在此启动/停止，并在下方输入聊天内容。",
+                        "在目前工作區執行 `omp stream --no-tui`。它使用你的 Stencil 登入把直播控制台與聊天廣播到 live.omp.sh 頻道；可在此啟動/停止，並在下方輸入聊天內容。",
+                    ),
+                    11.8,
+                    pal.muted,
+                    ui.available_width(),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let title_w = (ui.available_width() - 220.0).clamp(160.0, 420.0);
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(10, 9, 16))
+                        .stroke(Stroke::new(1.0, pal.line))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::symmetric(9, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(title_w);
+                            ui.add_enabled(
+                                !running,
+                                TextEdit::singleline(&mut self.agents.stream.title)
+                                    .id_salt("stream-title")
+                                    .frame(egui::Frame::NONE)
+                                    .desired_width(f32::INFINITY)
+                                    .font(pal.mono(11.4))
+                                    .hint_text(RichText::new(tr(lang, "Stream title", "直播标题", "直播標題")).color(pal.dim))
+                                    .text_color(pal.text),
+                            );
+                        });
+                    if running {
+                        if button(ui, tr(lang, "Stop stream", "停止直播", "停止直播"), ButtonKind::Danger, true).clicked() {
+                            self.stop_stream();
+                        }
+                    } else if button(ui, tr(lang, "Start stream", "开始直播", "開始直播"), ButtonKind::Primary, true).clicked() {
+                        self.start_stream(ctx);
+                    }
+                    if running {
+                        widgets::spinner(ui, 14.0);
+                    }
+                });
+                if let Some(err) = self.agents.stream.error.clone() {
+                    ui.add_space(6.0);
+                    ui.add(egui::Label::new(RichText::new(err).size(11.8).color(pal.red)));
+                }
+                if let Some(url) = self.agents.stream.live_url.clone() {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(RichText::new(&url).font(pal.mono(11.2)).color(pal.accent2)).selectable(true));
+                        if button(ui, tr(lang, "Copy", "复制", "複製"), ButtonKind::Ghost, true).clicked() {
+                            ctx.copy_text(url.clone());
+                        }
+                        if button(ui, tr(lang, "Open", "打开", "開啟"), ButtonKind::Ghost, true).clicked() {
+                            let _ = webbrowser::open(&url);
+                        }
+                    });
+                }
+                ui.add_space(8.0);
+                let lines = self.stream_log_snapshot();
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(8, 8, 13))
+                    .stroke(Stroke::new(1.0, pal.line))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ScrollArea::vertical()
+                            .id_salt("stream-log")
+                            .max_height(320.0)
+                            .stick_to_bottom(true)
+                            .show(ui, |ui| {
+                                if lines.is_empty() {
+                                    ui.add(egui::Label::new(
+                                        RichText::new(if running {
+                                            tr(lang, "Waiting for stream server…", "正在等待直播服务器…", "正在等待直播伺服器…")
+                                        } else {
+                                            tr(lang, "Stream output appears here.", "直播输出会显示在这里。", "直播輸出會顯示在這裡。")
+                                        })
+                                        .size(11.6)
+                                        .color(pal.muted),
+                                    ));
+                                } else {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(lines.join("\n"))
+                                                .font(pal.mono(11.0))
+                                                .color(pal.text2),
+                                        )
+                                        .selectable(true),
+                                    );
+                                }
+                            });
+                    });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let send_w = (ui.available_width() - 110.0).clamp(160.0, 560.0);
+                    let resp = ui.add_enabled(
+                        running,
+                        TextEdit::singleline(&mut self.agents.stream.chat)
+                            .id_salt("stream-chat")
+                            .desired_width(send_w)
+                            .font(pal.body(12.4))
+                            .hint_text(RichText::new(tr(lang, "Chat as the stream user…", "以直播用户身份发送聊天…", "以直播使用者身分傳送聊天…")).color(pal.dim))
+                            .text_color(pal.text),
+                    );
+                    if resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) {
+                        if let Some(stdin) = self.agents.stream.stdin.as_mut() {
+                            let line = self.agents.stream.chat.trim().to_string();
+                            if !line.is_empty() {
+                                let _ = writeln!(stdin, "{line}");
+                                let _ = stdin.flush();
+                                self.agents.stream.chat.clear();
+                            }
+                        }
+                    }
+                    if button(ui, tr(lang, "Send", "发送", "傳送"), ButtonKind::Primary, running && !self.agents.stream.chat.trim().is_empty()).clicked() {
+                        if let Some(stdin) = self.agents.stream.stdin.as_mut() {
+                            let line = self.agents.stream.chat.trim().to_string();
+                            let _ = writeln!(stdin, "{line}");
+                            let _ = stdin.flush();
+                            self.agents.stream.chat.clear();
+                        }
+                    }
+                });
+            });
+        if running {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
     }
 
@@ -1681,6 +1972,36 @@ impl NyxApp {
         });
     }
 
+    /// Run an omp subcommand with piped stdin and plain-text stdout.
+    pub fn spawn_cli_text_stdin(
+        &mut self,
+        ctx: &egui::Context,
+        tag: &str,
+        args: Vec<String>,
+        timeout_secs: u64,
+        stdin_data: String,
+    ) {
+        let omp = self.omp.clone();
+        let tx = self.bg_tx.clone();
+        let repaint = ctx.clone();
+        let tag = tag.to_string();
+        std::thread::spawn(move || {
+            let argv: Vec<String> = args;
+            let result = match crate::omp::run_command(
+                &omp,
+                &argv,
+                std::time::Duration::from_secs(timeout_secs),
+                Some(&stdin_data),
+            ) {
+                Ok(out) if out.success => Ok(out.stdout.trim().to_string()),
+                Ok(out) => Err(backend::first_error(&out.stdout, &out.stderr)),
+                Err(e) => Err(e),
+            };
+            let _ = tx.send(crate::app::BgEvent::CliText { tag, result });
+            repaint.request_repaint();
+        });
+    }
+
     /// Run an omp subcommand whose stdout is plain text.
     pub fn spawn_cli_text(&mut self, ctx: &egui::Context, tag: &str, args: Vec<String>, timeout_secs: u64) {
         let omp = self.omp.clone();
@@ -1805,6 +2126,35 @@ impl NyxApp {
                 self.usage.reset_loading = true;
                 self.spawn_cli_text(ctx, "usage_resets", vec!["usage".into(), "reset".into()], 30);
                 self.spawn_usage(ctx);
+            }
+            "omp_update_check" | "omp_update_install" => {
+                self.settings.omp_update_busy = false;
+                match result {
+                    Ok(msg) => {
+                        let text = if msg.trim().is_empty() {
+                            tr(self.lang, "omp is up to date", "omp 已是最新版本", "omp 已是最新版本").to_string()
+                        } else {
+                            msg
+                        };
+                        self.settings.omp_update_status = Some(text.clone());
+                        self.toast(text, ToastKind::Success);
+                        if tag == "omp_update_install" {
+                            let cfg_path = self.cfg.omp_path.clone();
+                            let home = self.home.clone();
+                            let tx = self.bg_tx.clone();
+                            let repaint = ctx.clone();
+                            std::thread::spawn(move || {
+                                let (omp, agent_dir, version) = backend::omp_binary_info(&cfg_path, &home);
+                                let _ = tx.send(crate::app::BgEvent::OmpPath { omp, agent_dir, version });
+                                repaint.request_repaint();
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        self.settings.omp_update_status = Some(e.clone());
+                        self.toast(format!("omp update: {e}"), ToastKind::Error);
+                    }
+                }
             }
             t if t == "collab_link" || t.starts_with("collab_link_view:") => {
                 match result {

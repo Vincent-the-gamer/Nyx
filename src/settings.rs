@@ -75,6 +75,8 @@ pub struct SettingsState {
     pub file_loading: bool,
     pub file_error: Option<String>,
     pub file_saving: bool,
+    pub omp_update_busy: bool,
+    pub omp_update_status: Option<String>,
 }
 
 impl SettingsState {
@@ -321,7 +323,6 @@ impl NyxApp {
                         });
                         for (field, en, cn, tw, desc_en, desc_cn, desc_tw) in [
                             (ToggleField::ShowThinking, "Show thinking blocks", "显示思考过程", "顯示思考過程", "Render collapsible reasoning cards when the model exposes them.", "当模型返回思考内容时，显示可折叠的思考卡片。", "當模型回傳思考內容時，顯示可摺疊的思考卡片。"),
-                            (ToggleField::Timestamps, "Message timestamps", "消息时间", "訊息時間", "Show a small clock on user and assistant headers.", "在用户与助手消息标题旁显示时间。", "在使用者與助手訊息標題旁顯示時間。"),
                             (ToggleField::Welcome, "Welcome screen", "欢迎页", "歡迎頁", "Show the hero and starter prompts in an empty session.", "在空会话中显示欢迎页与示例提示词。", "在空白工作階段中顯示歡迎頁與範例提示詞。"),
                         ] {
                             setting_line(ui, &pal, tr(lang, en, cn, tw), tr(lang, desc_en, desc_cn, desc_tw), |ui| {
@@ -379,6 +380,40 @@ impl NyxApp {
                                             ui.add(egui::Label::new(RichText::new(value).font(pal.mono(10.8)).color(pal.text2)).selectable(true));
                                         });
                                     });
+                                }
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    if button(
+                                        ui,
+                                        tr(lang, "Check omp update", "检查 omp 更新", "檢查 omp 更新"),
+                                        ButtonKind::Secondary,
+                                        !self.settings.omp_update_busy,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.settings.omp_update_busy = true;
+                                        self.settings.omp_update_status = None;
+                                        self.spawn_cli_text(ctx, "omp_update_check", vec!["update".into(), "--check".into()], 40);
+                                    }
+                                    if button(
+                                        ui,
+                                        tr(lang, "Update omp", "更新 omp", "更新 omp"),
+                                        ButtonKind::Primary,
+                                        !self.settings.omp_update_busy,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.settings.omp_update_busy = true;
+                                        self.settings.omp_update_status = None;
+                                        self.spawn_cli_text(ctx, "omp_update_install", vec!["update".into()], 600);
+                                    }
+                                    if self.settings.omp_update_busy {
+                                        widgets::spinner(ui, 14.0);
+                                    }
+                                });
+                                if let Some(status) = self.settings.omp_update_status.clone() {
+                                    ui.add_space(4.0);
+                                    ui.add(egui::Label::new(RichText::new(status).size(11.0).color(pal.text2)));
                                 }
                             });
                     });
@@ -586,7 +621,6 @@ impl NyxApp {
     fn toggle_value(&self, field: ToggleField) -> bool {
         match field {
             ToggleField::ShowThinking => self.cfg.show_thinking,
-            ToggleField::Timestamps => self.cfg.show_timestamps,
             ToggleField::Welcome => self.cfg.show_welcome,
         }
     }
@@ -594,7 +628,6 @@ impl NyxApp {
     fn set_toggle(&mut self, field: ToggleField, value: bool) {
         match field {
             ToggleField::ShowThinking => self.cfg.show_thinking = value,
-            ToggleField::Timestamps => self.cfg.show_timestamps = value,
             ToggleField::Welcome => self.cfg.show_welcome = value,
         }
         self.save_cfg();
@@ -1307,7 +1340,6 @@ impl NyxApp {
 #[derive(Clone, Copy)]
 enum ToggleField {
     ShowThinking,
-    Timestamps,
     Welcome,
 }
 

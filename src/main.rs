@@ -10,10 +10,13 @@ mod integrations;
 mod markdown;
 mod omp;
 mod omp_i18n;
+mod ompcast;
 mod overlays;
 mod pages;
 mod protocol;
+mod recording;
 mod settings;
+mod single_instance;
 mod syntax;
 mod theme;
 mod tray;
@@ -42,6 +45,24 @@ fn main() -> eframe::Result {
         Err(e) => {
             eprintln!("nyx: {e} (try --help)");
             std::process::exit(2);
+        }
+    };
+
+    // One Nyx instance per profile: additional launches activate the existing window. The
+    // guard lives until `run_native` returns so the lock covers the whole process lifetime.
+    let _instance_guard = match single_instance::acquire() {
+        Ok(single_instance::AcquireOutcome::Primary(guard)) => guard,
+        Ok(single_instance::AcquireOutcome::AlreadyRunning { pid }) => {
+            let focused = single_instance::notify_existing(pid);
+            eprintln!(
+                "nyx: already running{}",
+                if focused { "" } else { " (could not focus the existing window)" }
+            );
+            return Ok(());
+        }
+        Err(e) => {
+            eprintln!("nyx: could not acquire the single-instance lock: {e}");
+            std::process::exit(1);
         }
     };
 
@@ -82,6 +103,7 @@ fn parse_startup_args(args: &[String]) -> Result<(app::StartupOptions, (f32, f32
                 let raw = next("--view")?;
                 startup.view = Some(app::View::from_name(&raw).ok_or_else(|| format!("unknown view `{raw}`"))?);
             }
+            "--play" => startup.play = Some(next("--play")?.into()),
             "--settings-tab" => {
                 let raw = next("--settings-tab")?;
                 startup.settings_tab = Some(
@@ -134,6 +156,7 @@ OPTIONS:
     -V, --version            Show version
     --screenshot <PATH>      Render the framebuffer to a PNG and exit (QA / headless capture)
     --view <VIEW>            Startup view: chat|sessions|models|usage|agents|workers|integrations|settings
+    --play <PATH>            Open a .nyxcast or .ompcast recording in the player on startup
     --settings-tab <TAB>     Settings tab: general|omp|files|shortcuts|updates
     --lang <CODE>            Override UI language: en|zh-CN|zh-TW
     --delay-ms <N>           Delay before --screenshot capture (default 2500)

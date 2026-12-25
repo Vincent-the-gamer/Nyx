@@ -1436,7 +1436,7 @@ mod tests {
                 "unit": "percent"
             },
             "status": "ok",
-            "window": {"id": "5h", "label": "5 Hour", "resetsAt": 1798189999000u64}
+            "window": {"id": "5h", "label": "5 Hour", "resetsAt": 4102444800000u64}
         });
         let info = parse_limit(&item);
         assert_eq!(info.label, "5 Hour limit");

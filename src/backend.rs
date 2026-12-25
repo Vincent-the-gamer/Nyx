@@ -26,20 +26,58 @@ pub fn first_error(stdout: &str, stderr: &str) -> String {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct BootstrapDefaults {
     pub approval_mode: Option<String>,
     pub prewalk: bool,
     pub advisor: bool,
+    /// `display.usage.enabled` from omp. Timestamps and usage metadata follow omp's own config.
+    pub usage_enabled: bool,
+    /// `display.usage.items` from omp, e.g. `request.stamp`.
+    pub usage_items: Vec<String>,
+}
+
+impl Default for BootstrapDefaults {
+    fn default() -> Self {
+        Self {
+            approval_mode: None,
+            prewalk: false,
+            advisor: false,
+            usage_enabled: true,
+            usage_items: vec!["turn.time".into(), "turn.tokens".into(), "turn.cost".into()],
+        }
+    }
+}
+
+/// Copy `display.usage.*` values from an `omp config list --json` document into `out`.
+pub fn apply_omp_display_usage(parsed: &Value, out: &mut BootstrapDefaults) {
+    if let Some(v) = parsed
+        .get("display.usage.enabled")
+        .and_then(|v| v.get("value"))
+        .and_then(Value::as_bool)
+    {
+        out.usage_enabled = v;
+    }
+    if let Some(items) = parsed
+        .get("display.usage.items")
+        .and_then(|v| v.get("value"))
+        .and_then(Value::as_array)
+    {
+        out.usage_items = items
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+    }
 }
 
 pub fn load_bootstrap_defaults(omp: &str) -> BootstrapDefaults {
-    let mut out = BootstrapDefaults { approval_mode: None, ..Default::default() };
+    let mut out = BootstrapDefaults::default();
     let Ok(run) = omp_capture(omp, &["config", "list", "--json"], 20) else { return out };
     if !run.success {
         return out;
     }
     let Ok(parsed) = serde_json::from_str::<Value>(run.stdout.trim()) else { return out };
+    apply_omp_display_usage(&parsed, &mut out);
     if let Some(mode) = parsed
         .get("tools.approvalMode")
         .and_then(|v| v.get("value"))
@@ -628,6 +666,26 @@ pub fn omp_binary_info(omp_path: &str, home: &Path) -> (String, PathBuf, Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mirrors_omp_display_usage_settings() {
+        let parsed = serde_json::json!({
+            "display.usage.enabled": { "value": true },
+            "display.usage.items": { "value": ["turn.time", "request.stamp"] }
+        });
+        let mut defaults = BootstrapDefaults::default();
+        apply_omp_display_usage(&parsed, &mut defaults);
+        assert!(defaults.usage_enabled);
+        assert_eq!(defaults.usage_items, vec!["turn.time", "request.stamp"]);
+
+        let disabled = serde_json::json!({
+            "display.usage.enabled": { "value": false },
+            "display.usage.items": { "value": [] }
+        });
+        apply_omp_display_usage(&disabled, &mut defaults);
+        assert!(!defaults.usage_enabled);
+        assert!(defaults.usage_items.is_empty());
+    }
 
     #[test]
     fn parses_enum_choices_from_human_list() {

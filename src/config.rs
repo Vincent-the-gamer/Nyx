@@ -22,6 +22,8 @@ pub struct NyxConfig {
     pub omp_path: String,
     pub last_cwd: String,
     pub last_session: String,
+    /// Workspace folders of the multi-worker setup, restored on the next launch.
+    pub worker_workspaces: Vec<String>,
     pub sidebar_collapsed: bool,
     pub sound: bool,
     pub onboarding_done: bool,
@@ -48,6 +50,7 @@ impl Default for NyxConfig {
             omp_path: String::new(),
             last_cwd: String::new(),
             last_session: String::new(),
+            worker_workspaces: Vec::new(),
             sidebar_collapsed: false,
             sound: false,
             onboarding_done: false,
@@ -78,6 +81,27 @@ impl NyxConfig {
         if !matches!(self.accent.as_str(), "violet" | "orchid" | "plasma") {
             self.accent = "violet".into();
         }
+        let mut cleaned: Vec<String> = Vec::new();
+        for raw in &self.worker_workspaces {
+            let path = raw.trim();
+            if path.is_empty() {
+                continue;
+            }
+            let duplicate = cleaned.iter().any(|seen| {
+                if cfg!(windows) {
+                    seen.eq_ignore_ascii_case(path)
+                } else {
+                    seen == path
+                }
+            });
+            if !duplicate {
+                cleaned.push(path.to_string());
+            }
+            if cleaned.len() >= 32 {
+                break;
+            }
+        }
+        self.worker_workspaces = cleaned;
     }
 }
 
@@ -196,5 +220,18 @@ pub fn pretty_path(p: &Path) -> String {
         s.trim_start_matches(r"\\?\").to_string()
     } else {
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_dedupes_worker_workspaces() {
+        let mut cfg = NyxConfig::default();
+        cfg.worker_workspaces = vec![" /work/a ".into(), "/work/a".into(), "  ".into(), "/work/b".into()];
+        cfg.sanitize();
+        assert_eq!(cfg.worker_workspaces, vec!["/work/a", "/work/b"]);
     }
 }

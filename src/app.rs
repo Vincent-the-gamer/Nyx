@@ -360,7 +360,7 @@ pub struct AskDraft {
     pub custom: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FormKind {
     Text,
     Number,
@@ -369,6 +369,9 @@ pub enum FormKind {
     Select,
     Radio,
     Checkbox,
+    Range,
+    Color,
+    Hidden,
 }
 
 pub struct FormField {
@@ -379,6 +382,34 @@ pub struct FormField {
     pub value: String,
     pub options: Vec<(String, String)>,
     pub checked: bool,
+    pub placeholder: String,
+    pub min: String,
+    pub max: String,
+    pub step: String,
+    pub required: bool,
+    pub disabled: bool,
+    pub readonly: bool,
+}
+
+impl FormField {
+    pub fn new(name: impl Into<String>, label: impl Into<String>, kind: FormKind, value: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            label: label.into(),
+            group_title: String::new(),
+            kind,
+            value: value.into(),
+            options: Vec::new(),
+            checked: false,
+            placeholder: String::new(),
+            min: String::new(),
+            max: String::new(),
+            step: String::new(),
+            required: false,
+            disabled: false,
+            readonly: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -565,6 +596,35 @@ impl NyxApp {
             std::env::current_dir().ok().filter(|p| p.is_dir()).unwrap_or_else(|| home.clone())
         };
         let approval = defaults.approval_mode.clone().unwrap_or_else(|| "always-ask".into());
+        let mut workspaces: Vec<PathBuf> = cfg
+            .worker_workspaces
+            .iter()
+            .map(|s| PathBuf::from(s.trim()))
+            .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+            .collect();
+        if !workspaces.iter().any(|p| same_workspace(p, &cwd)) {
+            workspaces.push(cwd.clone());
+        }
+        let mut workers: Vec<WorkerEntry> = Vec::new();
+        for path in workspaces {
+            if workers.iter().any(|w: &WorkerEntry| same_workspace(&w.cwd, &path)) {
+                continue;
+            }
+            let id = workers.len() as u64 + 1;
+            let branch = git_branch(&path);
+            workers.push(WorkerEntry {
+                id,
+                name: worker_name(&path),
+                cwd: path,
+                runtime: WorkerRuntime { approval_mode: approval.clone(), branch, ..Default::default() },
+            });
+        }
+        let active_worker = workers
+            .iter()
+            .find(|w| same_workspace(&w.cwd, &cwd))
+            .map(|w| w.id)
+            .unwrap_or(1);
+        let next_worker_id = workers.iter().map(|w| w.id).max().unwrap_or(0) + 1;
 
         let mut app = Self {
             pal,
@@ -630,14 +690,9 @@ impl NyxApp {
             host: crate::extras::HostState::default(),
             integrations: crate::integrations::IntegrationsState::default(),
             image_cache: HashMap::new(),
-            workers: vec![WorkerEntry {
-                id: 1,
-                name: worker_name(&cwd),
-                cwd: cwd.clone(),
-                runtime: WorkerRuntime { approval_mode: approval.clone(), ..Default::default() },
-            }],
-            active_worker: 1,
-            next_worker_id: 2,
+            workers,
+            active_worker,
+            next_worker_id,
             tray: None,
             tray_error: None,
             tray_lang: lang,
@@ -998,6 +1053,10 @@ impl NyxApp {
             }
             self.workers.remove(idx);
         }
+        if !was_active {
+            self.persist_workers();
+            self.save_cfg();
+        }
         self.toast(
             format!("{} · {name}", tr(self.lang, "Worker closed", "工作进程已关闭", "工作程序已關閉")),
             ToastKind::Info,
@@ -1006,6 +1065,19 @@ impl NyxApp {
 
     pub fn worker_index(&self, id: u64) -> Option<usize> {
         self.workers.iter().position(|w| w.id == id)
+    }
+
+    /// Snapshot the multi-worker workspace list and active folder into preferences so the
+    /// worker rail survives an app restart.
+    fn persist_workers(&mut self) {
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for w in &self.workers {
+            if !paths.iter().any(|p| same_workspace(p, &w.cwd)) {
+                paths.push(w.cwd.clone());
+            }
+        }
+        self.cfg.worker_workspaces = paths.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        self.cfg.last_cwd = self.session_cwd.to_string_lossy().to_string();
     }
 
     fn take_active_runtime(&mut self) -> WorkerRuntime {
@@ -1080,7 +1152,7 @@ impl NyxApp {
         self.attachments.clear();
         self.slash_dismissed = false;
         self.view = View::Chat;
-        self.cfg.last_cwd = self.session_cwd.to_string_lossy().to_string();
+        self.persist_workers();
         self.save_cfg();
         if !had_session && !self.starting {
             let resume = self.active_resume.clone();
@@ -1497,7 +1569,7 @@ impl NyxApp {
                         self.slash_dismissed = false;
                         self.composer_focused = false;
                         self.last_poll = Instant::now() - Duration::from_secs(1);
-                        self.cfg.last_cwd = self.session_cwd.to_string_lossy().to_string();
+                        self.persist_workers();
                         if let Err(e) = save_nyx_config(&self.cfg) {
                             self.toast(format!("Could not save preferences: {e}"), ToastKind::Error);
                         }
@@ -5261,6 +5333,9 @@ impl eframe::App for NyxApp {
         let ctx = ui.ctx().clone();
         self.last_ctx = Some(ctx.clone());
         self.frame_no += 1;
+        if crate::single_instance::take_show_request() {
+            self.show_main_window(&ctx);
+        }
         // Defer tray creation to the first rendered frame: on macOS the NSStatusItem must be
         // created after the application/event loop is fully live on the main thread.
         if self.tray_init_pending && self.frame_no >= 2 {

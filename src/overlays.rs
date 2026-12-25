@@ -15,6 +15,7 @@ use eframe::egui::{
     RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
 };
 use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -1737,7 +1738,7 @@ fn render_ui_modal(
                                 continue;
                             }
                         }
-                        let label = {
+                        let mut label = {
                             let f = &m.fields[i];
                             if !f.group_title.is_empty() {
                                 f.group_title.clone()
@@ -1747,13 +1748,19 @@ fn render_ui_modal(
                                 f.label.clone()
                             }
                         };
+                        if indices.iter().any(|&idx| m.fields[idx].required) {
+                            label.push_str(" *");
+                        }
                         ui.add(egui::Label::new(RichText::new(label).size(11.5).color(pal.muted)));
                         ui.add_space(3.0);
                         let mut chosen = indices.iter().find(|&&idx| m.fields[idx].checked).copied();
+                        let group_enabled = indices.iter().any(|&idx| !m.fields[idx].disabled);
                         for &idx in &indices {
                             let selected = chosen == Some(idx);
                             let olabel = m.fields[idx].label.clone();
-                            if pop_option(ui, pal, if selected { Icon::Check } else { Icon::ChevronRight }, &olabel, "", selected, modal_w - 50.0).clicked() {
+                            if pop_option(ui, pal, if selected { Icon::Check } else { Icon::ChevronRight }, &olabel, "", selected, modal_w - 50.0).clicked()
+                                && group_enabled
+                            {
                                 chosen = Some(idx);
                             }
                         }
@@ -1767,19 +1774,23 @@ fn render_ui_modal(
                         continue;
                     }
                     let field = &mut m.fields[i];
+                    let mut label = if field.label.is_empty() { field.name.clone() } else { field.label.clone() };
+                    if field.required {
+                        label.push_str(" *");
+                    }
+                    let editable = !field.disabled && !field.readonly;
                     match field.kind {
-                        FormKind::Radio => {}
+                        FormKind::Radio | FormKind::Hidden => {}
                         FormKind::Checkbox => {
-                            let label = if field.label.is_empty() { field.name.clone() } else { field.label.clone() };
                             let mut checked = field.checked;
-                            if switch(ui, &mut checked, true).changed() {
+                            if switch(ui, &mut checked, editable).changed() {
                                 field.checked = checked;
                             }
-                            ui.add(egui::Label::new(RichText::new(label).size(12.2).color(pal.text2)));
+                            let color = if editable { pal.text2 } else { pal.muted };
+                            ui.add(egui::Label::new(RichText::new(label).size(12.2).color(color)));
                             ui.add_space(8.0);
                         }
                         FormKind::Select => {
-                            let label = if field.label.is_empty() { field.name.clone() } else { field.label.clone() };
                             ui.add(egui::Label::new(RichText::new(label).size(11.5).color(pal.muted)));
                             ui.add_space(3.0);
                             let current_label = field
@@ -1788,20 +1799,47 @@ fn render_ui_modal(
                                 .find(|(v, _)| v == &field.value)
                                 .map(|(_, l)| l.clone())
                                 .unwrap_or_else(|| field.value.clone());
-                            egui::ComboBox::from_id_salt(("nyx-form-select", i))
-                                .selected_text(current_label)
-                                .width(modal_w - 50.0)
-                                .show_ui(ui, |ui| {
-                                    for (v, l) in &field.options {
-                                        ui.selectable_value(&mut field.value, v.clone(), l);
-                                    }
-                                });
+                            ui.add_enabled_ui(editable, |ui| {
+                                egui::ComboBox::from_id_salt(("nyx-form-select", i))
+                                    .selected_text(current_label)
+                                    .width(modal_w - 50.0)
+                                    .show_ui(ui, |ui| {
+                                        for (v, l) in &field.options {
+                                            ui.selectable_value(&mut field.value, v.clone(), l);
+                                        }
+                                    });
+                            });
+                            ui.add_space(8.0);
+                        }
+                        FormKind::Range => {
+                            ui.add(egui::Label::new(RichText::new(label).size(11.5).color(pal.muted)));
+                            ui.add_space(3.0);
+                            let min = field.min.trim().parse::<f64>().unwrap_or(0.0);
+                            let max0 = field.max.trim().parse::<f64>().unwrap_or(100.0);
+                            let max = if max0 > min { max0 } else { min + 100.0 };
+                            let step = field.step.trim().parse::<f64>().ok().filter(|s| *s > 0.0).unwrap_or(1.0);
+                            let mut value = field.value.trim().parse::<f64>().unwrap_or((min + max) / 2.0).clamp(min, max);
+                            let slider = egui::Slider::new(&mut value, min..=max).step_by(step);
+                            let resp = ui.add_enabled(editable, slider);
+                            if resp.changed() {
+                                field.value = format!("{value}");
+                            }
+                            ui.add_space(8.0);
+                        }
+                        FormKind::Color => {
+                            ui.add(egui::Label::new(RichText::new(label).size(11.5).color(pal.muted)));
+                            ui.add_space(3.0);
+                            let mut rgb = parse_hex_color(&field.value).unwrap_or([0, 0, 0]);
+                            let resp = ui.add_enabled_ui(editable, |ui| ui.color_edit_button_srgb(&mut rgb)).inner;
+                            if resp.changed() {
+                                field.value = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+                            }
                             ui.add_space(8.0);
                         }
                         FormKind::TextArea => {
-                            let label = if field.label.is_empty() { field.name.clone() } else { field.label.clone() };
                             ui.add(egui::Label::new(RichText::new(label).size(11.5).color(pal.muted)));
                             ui.add_space(3.0);
+                            let placeholder = field.placeholder.clone();
                             egui::Frame::new()
                                 .fill(Color32::from_rgb(10, 9, 16))
                                 .stroke(Stroke::new(1.0, pal.line))
@@ -1809,14 +1847,22 @@ fn render_ui_modal(
                                 .inner_margin(Margin::symmetric(9, 6))
                                 .show(ui, |ui| {
                                     ui.set_width(modal_w - 50.0);
-                                    ui.add(TextEdit::multiline(&mut field.value).frame(egui::Frame::NONE).desired_rows(3).desired_width(f32::INFINITY).text_color(pal.text));
+                                    ui.add(
+                                        TextEdit::multiline(&mut field.value)
+                                            .frame(egui::Frame::NONE)
+                                            .desired_rows(3)
+                                            .desired_width(f32::INFINITY)
+                                            .hint_text(RichText::new(placeholder).color(pal.dim))
+                                            .interactive(editable)
+                                            .text_color(pal.text),
+                                    );
                                 });
                             ui.add_space(8.0);
                         }
                         FormKind::Text | FormKind::Number | FormKind::Secret => {
-                            let label = if field.label.is_empty() { field.name.clone() } else { field.label.clone() };
                             ui.add(egui::Label::new(RichText::new(label).size(11.5).color(pal.muted)));
                             ui.add_space(3.0);
+                            let placeholder = field.placeholder.clone();
                             egui::Frame::new()
                                 .fill(Color32::from_rgb(10, 9, 16))
                                 .stroke(Stroke::new(1.0, pal.line))
@@ -1829,6 +1875,8 @@ fn render_ui_modal(
                                             .frame(egui::Frame::NONE)
                                             .password(field.kind == FormKind::Secret)
                                             .desired_width(f32::INFINITY)
+                                            .hint_text(RichText::new(placeholder).color(pal.dim))
+                                            .interactive(editable)
                                             .text_color(pal.text),
                                     );
                                 });
@@ -1911,33 +1959,69 @@ fn render_ui_modal(
                     }
                     "form" => {
                         let mut data = Map::new();
-                        let mut i = 0;
-                        while i < m.fields.len() {
-                            let f = &m.fields[i];
-                            match f.kind {
-                                FormKind::Radio => {
-                                    let name = f.name.clone();
-                                    if let Some(chosen) = m.fields.iter().find(|x| x.kind == FormKind::Radio && x.name == name && x.checked) {
-                                        data.insert(name, json!(chosen.value));
-                                    }
-                                    while i < m.fields.len() && m.fields[i].kind == FormKind::Radio && m.fields[i].name == f.name {
-                                        i += 1;
-                                    }
+                        let mut error: Option<String> = None;
+                        let mut seen_radios: HashSet<String> = HashSet::new();
+                        for f in &m.fields {
+                            let label = if f.label.is_empty() { f.name.as_str() } else { f.label.as_str() };
+                            if f.kind == FormKind::Hidden {
+                                if !f.disabled {
+                                    data.insert(f.name.clone(), json!(f.value));
+                                }
+                                continue;
+                            }
+                            if f.kind == FormKind::Radio {
+                                if !seen_radios.insert(f.name.clone()) {
                                     continue;
                                 }
+                                let group: Vec<&FormField> = m
+                                    .fields
+                                    .iter()
+                                    .filter(|x| x.kind == FormKind::Radio && x.name == f.name)
+                                    .collect();
+                                match group.iter().find(|x| x.checked && !x.disabled) {
+                                    Some(chosen) => {
+                                        data.insert(f.name.clone(), json!(chosen.value));
+                                    }
+                                    None if group.iter().any(|x| x.required && !x.disabled) => {
+                                        error.get_or_insert_with(|| {
+                                            format!("{}: {label}", tr(lang, "Required field", "必填项", "必填欄位"))
+                                        });
+                                    }
+                                    None => {}
+                                }
+                                continue;
+                            }
+                            if f.disabled {
+                                continue;
+                            }
+                            if f.required {
+                                let missing = match f.kind {
+                                    FormKind::Checkbox => !f.checked,
+                                    _ => f.value.trim().is_empty(),
+                                };
+                                if missing {
+                                    error.get_or_insert_with(|| {
+                                        format!("{}: {label}", tr(lang, "Required field", "必填项", "必填欄位"))
+                                    });
+                                    continue;
+                                }
+                            }
+                            match f.kind {
                                 FormKind::Checkbox => {
                                     if f.checked {
                                         let value = if f.value.is_empty() || f.value == "on" { json!(true) } else { json!(f.value) };
                                         data.insert(f.name.clone(), value);
                                     }
                                 }
-                                FormKind::Number => {
+                                FormKind::Number | FormKind::Range => {
                                     let v = f.value.trim();
                                     if !v.is_empty() {
                                         if let Ok(n) = v.parse::<f64>() {
                                             data.insert(f.name.clone(), json!(n));
                                         } else {
-                                            data.insert(f.name.clone(), json!(v));
+                                            error.get_or_insert_with(|| {
+                                                format!("{}: {label}", tr(lang, "Not a number", "不是有效数字", "不是有效數字"))
+                                            });
                                         }
                                     }
                                 }
@@ -1947,11 +2031,15 @@ fn render_ui_modal(
                                     }
                                 }
                             }
-                            i += 1;
                         }
-                        *submit = Some(json!({"data": Value::Object(data)}));
-                        *close_id = Some(m.id.clone());
-                        *keep = false;
+                        if let Some(e) = error {
+                            m.error = Some(e);
+                        } else {
+                            m.error = None;
+                            *submit = Some(json!({"data": Value::Object(data)}));
+                            *close_id = Some(m.id.clone());
+                            *keep = false;
+                        }
                     }
                     _ => {}
                 }
@@ -2225,52 +2313,124 @@ fn strip_tags(s: &str) -> String {
     html_unescape(out.split_whitespace().collect::<Vec<_>>().join(" ").trim())
 }
 
-fn field_from_input(attrs: &std::collections::HashMap<String, String>, label_hint: &str) -> Option<FormField> {
+fn field_from_input(attrs: &HashMap<String, String>, label_hint: &str) -> Option<FormField> {
     let ty = attrs.get("type").map(|s| s.to_ascii_lowercase()).unwrap_or_else(|| "text".into());
-    if matches!(ty.as_str(), "submit" | "button" | "reset" | "hidden" | "image" | "file") {
+    if matches!(ty.as_str(), "submit" | "button" | "reset" | "image" | "file") {
         return None;
     }
     let name = attrs.get("name").cloned().unwrap_or_default();
     if name.is_empty() {
         return None;
     }
-    let label_attr = attrs.get("placeholder").cloned().filter(|s| !s.is_empty());
-    let label = if !label_hint.trim().is_empty() {
-        label_hint.trim().to_string()
-    } else {
-        label_attr.unwrap_or_else(|| name.clone())
-    };
-    let value = attrs.get("value").cloned().unwrap_or_default();
-    let checked = attrs.contains_key("checked");
     let kind = match ty.as_str() {
+        "hidden" => FormKind::Hidden,
         "number" => FormKind::Number,
         "password" => FormKind::Secret,
         "checkbox" => FormKind::Checkbox,
         "radio" => FormKind::Radio,
+        "range" => FormKind::Range,
+        "color" => FormKind::Color,
         _ => FormKind::Text,
     };
-    Some(FormField {
-        name,
-        label,
-        group_title: String::new(),
-        kind,
-        value,
-        options: Vec::new(),
-        checked,
-    })
+    let placeholder = attrs.get("placeholder").cloned().unwrap_or_default();
+    let aria = attrs.get("aria-label").cloned().unwrap_or_default();
+    let label = if !label_hint.trim().is_empty() {
+        label_hint.trim().to_string()
+    } else if !aria.trim().is_empty() {
+        aria.trim().to_string()
+    } else if !placeholder.trim().is_empty() {
+        placeholder.trim().to_string()
+    } else {
+        name.clone()
+    };
+    let mut value = attrs.get("value").cloned().unwrap_or_default();
+    if kind == FormKind::Range && value.is_empty() {
+        let min = attrs.get("min").and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(0.0);
+        let max = attrs.get("max").and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(100.0);
+        value = format!("{}", (min + max) / 2.0);
+    }
+    if kind == FormKind::Color && value.is_empty() {
+        value = "#000000".into();
+    }
+    let mut field = FormField::new(name, label, kind, value);
+    field.checked = attrs.contains_key("checked");
+    field.placeholder = placeholder;
+    field.min = attrs.get("min").cloned().unwrap_or_default();
+    field.max = attrs.get("max").cloned().unwrap_or_default();
+    field.step = attrs.get("step").cloned().unwrap_or_default();
+    field.required = attrs.contains_key("required");
+    field.disabled = attrs.contains_key("disabled");
+    field.readonly = attrs.contains_key("readonly");
+    Some(field)
 }
 
-/// Small forgiving HTML form extractor for extension forms. Handles labels wrapping inputs,
-/// standalone inputs, radios/checkboxes, textareas, selects and options.
+fn parse_hex_color(value: &str) -> Option<[u8; 3]> {
+    let s = value.trim().trim_start_matches('#');
+    if !s.is_ascii() {
+        return None;
+    }
+    if s.len() == 3 {
+        let r = u8::from_str_radix(&s[0..1], 16).ok()?;
+        let g = u8::from_str_radix(&s[1..2], 16).ok()?;
+        let b = u8::from_str_radix(&s[2..3], 16).ok()?;
+        return Some([r * 17, g * 17, b * 17]);
+    }
+    if s.len() >= 6 {
+        let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+        return Some([r, g, b]);
+    }
+    None
+}
+
+/// Labels declared with `<label for="id">…</label>` for controls rendered outside the label.
+fn label_for_map(html: &str) -> HashMap<String, String> {
+    let lower = html.to_ascii_lowercase();
+    let mut out = HashMap::new();
+    let mut cursor = 0usize;
+    while let Some(rel) = lower[cursor..].find("<label") {
+        let start = cursor + rel;
+        let Some(gt) = lower[start..].find('>') else { break };
+        let tag_end = start + gt;
+        let attrs = attr_map(&html[start + 1..tag_end]);
+        let Some(target) = attrs.get("for").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+            cursor = tag_end + 1;
+            continue;
+        };
+        let content_start = tag_end + 1;
+        let Some(close_rel) = lower[content_start..].find("</label>") else { break };
+        let text = strip_tags(&html[content_start..content_start + close_rel]);
+        if !text.is_empty() {
+            out.entry(target).or_insert(text);
+        }
+        cursor = content_start + close_rel + "</label>".len();
+    }
+    out
+}
+
+fn apply_form_attrs(field: &mut FormField, attrs: &HashMap<String, String>) {
+    field.placeholder = attrs.get("placeholder").cloned().unwrap_or_default();
+    field.min = attrs.get("min").cloned().unwrap_or_default();
+    field.max = attrs.get("max").cloned().unwrap_or_default();
+    field.step = attrs.get("step").cloned().unwrap_or_default();
+    field.required = attrs.contains_key("required");
+    field.disabled = attrs.contains_key("disabled");
+    field.readonly = attrs.contains_key("readonly");
+}
+
+/// Forgiving HTML form extractor for extension forms. Handles labels wrapping controls,
+/// external `<label for>`, legend, inputs (including range/color/hidden), textareas, selects
+/// and options. No scripts or Web Components are executed.
 fn parse_form_fields(html: &str) -> Vec<FormField> {
     let mut fields: Vec<FormField> = Vec::new();
-    let clean = html
-        .replace("\r\n", "\n");
+    let clean = html.replace("\r\n", "\n");
     let lower = clean.to_ascii_lowercase();
     let bytes = clean.as_bytes();
     let mut consumed: Vec<(usize, usize)> = Vec::new();
     let mut search_from = 0usize;
     let legend = extract_first_tag_text(&clean, "legend");
+    let labels_for = label_for_map(&clean);
 
     // Pass 1: <label>...</label> blocks (the common extension form markup).
     while let Some(rel) = lower[search_from..].find("<label") {
@@ -2285,7 +2445,6 @@ fn parse_form_fields(html: &str) -> Vec<FormField> {
         let close_end = content_end + "</label>".len();
         let inner = &clean[content_start..content_end];
         let inner_lower = &lower[content_start..content_end];
-        // Find all controls inside this label.
         let mut inner_cursor = 0usize;
         let text_before_all = label_text_without_controls(inner);
         let mut found_control = false;
@@ -2293,14 +2452,13 @@ fn parse_form_fields(html: &str) -> Vec<FormField> {
             let cstart = inner_cursor + ctrl_rel;
             let Some(cgt) = inner_lower[cstart..].find('>') else { break };
             let cend = cstart + cgt;
-            let tag_lower = inner_lower[cstart + 1..cend].to_ascii_lowercase();
+            let tag_text = &inner[cstart + 1..cend];
+            let tag_lower = tag_text.to_ascii_lowercase();
             inner_cursor = cend + 1;
             if tag_lower.starts_with("input") || tag_lower.starts_with("textarea") || tag_lower.starts_with("select") {
                 found_control = true;
-                let attrs = attr_map(&tag_lower);
+                let attrs = attr_map(tag_text);
                 if tag_lower.starts_with("input") {
-                    // For a label wrapping one control, the label's text is the title. For radio/checkbox
-                    // groups each label wraps one option, so its text is the option's label.
                     if let Some(mut f) = field_from_input(&attrs, &text_before_all) {
                         if f.kind == FormKind::Radio && f.group_title.is_empty() && !legend.is_empty() {
                             f.group_title = legend.clone();
@@ -2313,7 +2471,10 @@ fn parse_form_fields(html: &str) -> Vec<FormField> {
                         let after = &inner[cend + 1..];
                         let al = after.to_ascii_lowercase();
                         let close = al.find("</textarea>").unwrap_or(after.len());
-                        fields.push(FormField { name, label: if text_before_all.is_empty() { "Text".into() } else { text_before_all.clone() }, group_title: String::new(), kind: FormKind::TextArea, value: html_unescape(&after[..close]), options: Vec::new(), checked: false });
+                        let label = if text_before_all.is_empty() { "Text" } else { text_before_all.as_str() };
+                        let mut f = FormField::new(name, label, FormKind::TextArea, html_unescape(&after[..close]));
+                        apply_form_attrs(&mut f, &attrs);
+                        fields.push(f);
                     }
                 } else if tag_lower.starts_with("select") {
                     let name = attrs.get("name").cloned().unwrap_or_default();
@@ -2328,7 +2489,11 @@ fn parse_form_fields(html: &str) -> Vec<FormField> {
                             .or_else(|| options.iter().find(|(_, _, sel)| *sel).map(|(v, _, _)| v.clone()))
                             .or_else(|| options.first().map(|(v, _, _)| v.clone()))
                             .unwrap_or_default();
-                        fields.push(FormField { name, label: if text_before_all.is_empty() { "Select".into() } else { text_before_all.clone() }, group_title: String::new(), kind: FormKind::Select, value, options: options.into_iter().map(|(v, l, _)| (v, l)).collect(), checked: false });
+                        let label = if text_before_all.is_empty() { "Select" } else { text_before_all.as_str() };
+                        let mut f = FormField::new(name, label, FormKind::Select, value);
+                        f.options = options.into_iter().map(|(v, l, _)| (v, l)).collect();
+                        apply_form_attrs(&mut f, &attrs);
+                        fields.push(f);
                     }
                 }
             }
@@ -2363,8 +2528,15 @@ fn parse_form_fields(html: &str) -> Vec<FormField> {
         let tag_name = &tag_lower[..name_end];
         match tag_name {
             "input" => {
-                let attrs = attr_map(&tag_lower);
-                if let Some(f) = field_from_input(&attrs, attrs.get("aria-label").map(|s| s.as_str()).unwrap_or("")) {
+                let attrs = attr_map(tag_text);
+                let hint = attrs
+                    .get("id")
+                    .and_then(|id| labels_for.get(id.trim()))
+                    .cloned()
+                    .or_else(|| attrs.get("aria-label").cloned())
+                    .or_else(|| attrs.get("placeholder").cloned())
+                    .unwrap_or_default();
+                if let Some(f) = field_from_input(&attrs, &hint) {
                     // Avoid duplicates if an input was already captured inside a label.
                     if !fields.iter().any(|x| x.name == f.name && x.value == f.value && x.label == f.label) {
                         fields.push(f);
@@ -2372,26 +2544,27 @@ fn parse_form_fields(html: &str) -> Vec<FormField> {
                 }
             }
             "textarea" => {
-                let attrs = attr_map(&tag_lower);
+                let attrs = attr_map(tag_text);
                 let name = attrs.get("name").cloned().unwrap_or_default();
                 if !name.is_empty() {
                     let after = &clean[cursor..];
                     let al = after.to_ascii_lowercase();
                     let close = al.find("</textarea>").unwrap_or(after.len());
-                    fields.push(FormField {
-                        name,
-                        label: attrs.get("placeholder").cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "Text".into()),
-                        group_title: String::new(),
-                        kind: FormKind::TextArea,
-                        value: html_unescape(&after[..close]),
-                        options: Vec::new(),
-                        checked: false,
-                    });
+                    let label = attrs
+                        .get("id")
+                        .and_then(|id| labels_for.get(id.trim()))
+                        .cloned()
+                        .or_else(|| attrs.get("aria-label").cloned())
+                        .or_else(|| attrs.get("placeholder").cloned())
+                        .unwrap_or_else(|| "Text".into());
+                    let mut f = FormField::new(name, label, FormKind::TextArea, html_unescape(&after[..close]));
+                    apply_form_attrs(&mut f, &attrs);
+                    fields.push(f);
                     cursor += close;
                 }
             }
             "select" => {
-                let attrs = attr_map(&tag_lower);
+                let attrs = attr_map(tag_text);
                 let name = attrs.get("name").cloned().unwrap_or_default();
                 if !name.is_empty() {
                     let after = &clean[cursor..];
@@ -2404,15 +2577,16 @@ fn parse_form_fields(html: &str) -> Vec<FormField> {
                         .or_else(|| options.iter().find(|(_, _, sel)| *sel).map(|(v, _, _)| v.clone()))
                         .or_else(|| options.first().map(|(v, _, _)| v.clone()))
                         .unwrap_or_default();
-                    fields.push(FormField {
-                        name,
-                        label: attrs.get("aria-label").cloned().unwrap_or_else(|| "Select".into()),
-                        group_title: String::new(),
-                        kind: FormKind::Select,
-                        value,
-                        options: options.into_iter().map(|(v, l, _)| (v, l)).collect(),
-                        checked: false,
-                    });
+                    let label = attrs
+                        .get("id")
+                        .and_then(|id| labels_for.get(id.trim()))
+                        .cloned()
+                        .or_else(|| attrs.get("aria-label").cloned())
+                        .unwrap_or_else(|| "Select".into());
+                    let mut f = FormField::new(name, label, FormKind::Select, value);
+                    f.options = options.into_iter().map(|(v, l, _)| (v, l)).collect();
+                    apply_form_attrs(&mut f, &attrs);
+                    fields.push(f);
                     cursor += close;
                 }
             }
@@ -2430,7 +2604,7 @@ fn parse_options(select_inner: &str) -> Vec<(String, String, bool)> {
         let start = cursor + rel;
         let Some(gt) = lower[start..].find('>') else { break };
         let tag_end = start + gt;
-        let attrs = attr_map(&lower[start + 1..tag_end]);
+        let attrs = attr_map(&select_inner[start + 1..tag_end]);
         let after = &select_inner[tag_end + 1..];
         let after_lower = &lower[tag_end + 1..];
         let close = after_lower.find("</option>").unwrap_or(after.len());
@@ -2441,4 +2615,69 @@ fn parse_options(select_inner: &str) -> Vec<(String, String, bool)> {
         cursor = tag_end + 1 + close + "</option>".len().min(select_inner.len().saturating_sub(tag_end + 1 + close));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_extended_form_controls_and_preserves_case() {
+        let html = r##"
+            <fieldset><legend>Deploy</legend>
+            <label for="svc">Service Name</label>
+            <input id="svc" name="service" placeholder="my-svc" required>
+            <label>Token <input type="password" name="token" value="SecretCase"></label>
+            <select name="env">
+                <option value="Dev">Development</option>
+                <option value="Prod" selected>Production</option>
+            </select>
+            <input type="hidden" name="csrf" value="AbC">
+            <input type="range" name="replicas" min="1" max="9" step="2">
+            <input type="color" name="accent" value="#FF00AA">
+            <input type="checkbox" name="dry_run" value="yes" checked disabled>
+            </fieldset>
+        "##;
+        let fields = parse_form_fields(html);
+
+        let service = fields.iter().find(|f| f.name == "service").expect("service field");
+        assert_eq!(service.label, "Service Name");
+        assert_eq!(service.placeholder, "my-svc");
+        assert!(service.required);
+        assert_eq!(service.kind, FormKind::Text);
+
+        let token = fields.iter().find(|f| f.name == "token").expect("token field");
+        assert_eq!(token.label, "Token");
+        assert_eq!(token.value, "SecretCase");
+        assert_eq!(token.kind, FormKind::Secret);
+
+        let env = fields.iter().find(|f| f.name == "env").expect("select field");
+        assert_eq!(env.value, "Prod");
+        assert_eq!(env.options, vec![("Dev".into(), "Development".into()), ("Prod".into(), "Production".into())]);
+
+        let csrf = fields.iter().find(|f| f.name == "csrf").expect("hidden field");
+        assert_eq!(csrf.kind, FormKind::Hidden);
+        assert_eq!(csrf.value, "AbC");
+
+        let replicas = fields.iter().find(|f| f.name == "replicas").expect("range field");
+        assert_eq!(replicas.kind, FormKind::Range);
+        assert_eq!(replicas.value, "5");
+        assert_eq!((replicas.min.as_str(), replicas.max.as_str(), replicas.step.as_str()), ("1", "9", "2"));
+
+        let accent = fields.iter().find(|f| f.name == "accent").expect("color field");
+        assert_eq!(accent.kind, FormKind::Color);
+        assert_eq!(accent.value, "#FF00AA");
+
+        let dry = fields.iter().find(|f| f.name == "dry_run").expect("checkbox field");
+        assert!(dry.checked);
+        assert!(dry.disabled);
+        assert_eq!(dry.value, "yes");
+    }
+
+    #[test]
+    fn parses_short_hex_colors() {
+        assert_eq!(parse_hex_color("#abc"), Some([170, 187, 204]));
+        assert_eq!(parse_hex_color("FF00AA"), Some([255, 0, 170]));
+        assert_eq!(parse_hex_color("nope"), None);
+    }
 }

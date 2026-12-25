@@ -59,9 +59,10 @@ cargo run --release
 | 图片、剪贴板图片、`@` 文件提及 | 原生界面 | 单条消息最多 4 张图片；输入 `@` 或点击文件按钮插入相对工作区的 `@路径`；历史图片以缓存、限尺寸缩略图显示 |
 | 排队引导 / 后续消息、停止回合 | 原生界面 | 可移除单条排队消息；可切换忙碌时 Steer / Follow up |
 | Goal 目标模式 | 原生界面 | 查看、新建、暂停、继续、移除；目标文案读取自 omp 状态 |
-| 扩展 UI 请求 | 原生界面 | `confirm`、`select`、`input`、`editor`、`ask`、`form`（HTML 子集解析），以及通知、状态、标题、编辑器文本、URL 与超时处理 |
+| 扩展 UI 请求 | 原生界面 | `confirm`、`select`、`input`、`editor`、`ask`、`form`（HTML 子集解析：包裹/外部 `label`、textarea、select、range/color/hidden 输入、radio/checkbox 组、required/disabled/readonly、placeholder），以及通知、状态、标题、编辑器文本、URL 与超时处理 |
 | 会话与工作区 | 原生界面 | 扫描 `~/.omp/agent/sessions`，搜索、打开/恢复（重开当前会话只返回对话，不重启进程；同一工作进程内用 `switch_session` 切换）、新建（在同一工作进程内用 `new_session` 新开会话）、删除（当前会话也可删除，随后新开对话；侧栏最近会话行也提供删除按钮）、重命名、压缩上下文；工作区弹层与原生文件夹浏览器 |
-| 多工作进程管理 | 原生界面 | 工作进程页面、工作区切换弹层与命令面板可为一个工作区文件夹创建一个 `omp --mode rpc-ui` 进程；切换工作进程不会中断后台回合；可在每个工作进程内新建/查看多个会话，查看分支、权限模式与状态，并独立关闭 |
+| 多工作进程管理 | 原生界面 | 工作进程页面、工作区切换弹层与命令面板可为一个工作区文件夹创建一个 `omp --mode rpc-ui` 进程；切换工作进程不会中断后台回合；可在每个工作进程内新建/查看多个会话，查看分支、权限模式与状态，并独立关闭。工作区列表在重启后保留，恢复的工作进程在首次选中时懒启动 |
+| 单实例 | 原生界面 | 每个用户配置只运行一个 Nyx 实例；再次启动 Nyx 会激活已有窗口，而不是打开第二个实例。额外工作区在该窗口内作为工作进程管理 |
 | 系统托盘 | 原生界面 | 托盘菜单：显示 Nyx、新建会话、新建工作进程、检查更新、退出；左键恢复窗口；关闭窗口默认隐藏到托盘（设置 → 通用 可关闭）。macOS 使用模板菜单栏图标加标题，并在事件循环就绪后创建托盘项 |
 | 更新 | 原生界面 | 检查 GitHub Releases、显示更新日志、下载当前平台产物、退出后由独立辅助脚本安装并重启；可选择自动检查/下载/退出安装（设置 → 更新） |
 | 模型目录与模型角色 | 原生界面 | 实时 `omp models --json` 目录（按 Provider 显示专属图标）、按 provider 筛选，以及 `smol`、`slow`、`plan`、`default`、`vision`、`commit`、`title`、`memory`、`advisor`、`task` 角色快捷入口 |
@@ -147,6 +148,7 @@ nyx/
     theme.rs                    调色板、内置字体、星图 / 极光背景
     widgets.rs                  手绘矢量图标、按钮、chip、开关、卡片
     i18n.rs                     English / 简体中文 / 繁體中文
+    single_instance.rs          进程级单实例锁与已有窗口激活
     config.rs                   ~/.nyx/config.json 与 omp 路径解析
 ```
 
@@ -166,10 +168,10 @@ Geist 与 JetBrains Mono 为拉丁静态子集；Noto Sans SC Medium 由官方�
 
 ## 已知边界
 
-- 每个工作进程是一个绑定到工作区文件夹的 `omp --mode rpc-ui` 进程；一个窗口可同时托管多个工作进程，每个工作进程内可通过 `new_session` / `switch_session` 托管多个会话。工作进程仅在当前运行期间保留；重启 Nyx 会重新打开上次活动的工作区。
+- 每个工作进程是一个绑定到工作区文件夹的 `omp --mode rpc-ui` 进程；一个窗口可同时托管多个工作进程，每个工作进程内可通过 `new_session` / `switch_session` 托管多个会话。工作区列表与当前文件夹在重启后恢复，恢复的工作进程在首次选中时才启动。每个用户配置只允许运行一个 Nyx 实例。
 - 更新下载与安装依赖 `curl`；覆盖正在运行的可执行文件会延迟到 Nyx 退出后由独立辅助进程执行，安装到受保护目录时可能需要写入权限。
 - 屏幕录制在 Nyx 中没有原生捕获管线：当会话提供该命令时，会话菜单会切换 omp 的 `/record`，回放仍由 `omp play` 负责。
-- 扩展 HTML 表单使用轻量解析器（input、textarea、select、radio、checkbox、legend、label）；不执行脚本与 Web Components，复杂表单会退化为可用子集。
+- 扩展 HTML 表单使用轻量解析器（input 含 range/color/hidden、textarea、select、radio/checkbox 组、包裹式与 `label for` 标签、legend、required/disabled/readonly/placeholder 属性）；不执行脚本与 Web Components，复杂表单会退化为可用子集。
 - 终端/TUI 专属的 omp 配置仍可搜索修改，但不会改变 Nyx 外观；Nyx 外观在 设置 → 通用 中控制。
 - 暂无代码签名与公证。
 - 时间戳使用本地时区，可在设置中开关。

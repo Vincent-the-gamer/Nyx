@@ -14,6 +14,7 @@ mod overlays;
 mod pages;
 mod protocol;
 mod settings;
+mod single_instance;
 mod syntax;
 mod theme;
 mod tray;
@@ -42,6 +43,24 @@ fn main() -> eframe::Result {
         Err(e) => {
             eprintln!("nyx: {e} (try --help)");
             std::process::exit(2);
+        }
+    };
+
+    // One Nyx instance per profile: additional launches activate the existing window. The
+    // guard lives until `run_native` returns so the lock covers the whole process lifetime.
+    let _instance_guard = match single_instance::acquire() {
+        Ok(single_instance::AcquireOutcome::Primary(guard)) => guard,
+        Ok(single_instance::AcquireOutcome::AlreadyRunning { pid }) => {
+            let focused = single_instance::notify_existing(pid);
+            eprintln!(
+                "nyx: already running{}",
+                if focused { "" } else { " (could not focus the existing window)" }
+            );
+            return Ok(());
+        }
+        Err(e) => {
+            eprintln!("nyx: could not acquire the single-instance lock: {e}");
+            std::process::exit(1);
         }
     };
 

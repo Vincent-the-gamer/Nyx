@@ -59,9 +59,10 @@ Legend: **Native** = direct GUI controls; **Slash / config** = reachable by typi
 | Images, clipboard images, `@file` mentions | Native | Up to 4 images per message; type `@` or use the file button to insert a workspace-relative `@path`; historical images render as cached, bounded thumbnails |
 | Queued steering / follow-up messages, stop / abort | Native | Remove individual queued messages; choose whether busy sends steer or follow up |
 | Goal mode | Native | Show, create, pause, resume, remove; objective is rendered from omp state |
-| Extension UI requests | Native | `confirm`, `select`, `input`, `editor`, `ask`, `form` (HTML subset parser), notifications, status, title, editor text, URLs, timeouts |
+| Extension UI requests | Native | `confirm`, `select`, `input`, `editor`, `ask`, `form` (HTML subset parser: wrapping/external labels, textarea, select, range/color/hidden inputs, radio/checkbox groups, required/disabled/readonly, placeholders), notifications, status, title, editor text, URLs, timeouts |
 | Sessions and workspaces | Native | Scan `~/.omp/agent/sessions`, search, open/resume (re-opening the active session returns to chat without respawning; sessions in the same worker switch via `switch_session`), new (new conversation inside the same worker via `new_session`), delete (including the active session, which starts a fresh conversation; recent-session rows in the sidebar also have a hover/visible trash button), rename, compact, workspace picker + native folder browser |
-| Multi-worker manager | Native | Workers page, workspace switcher and palette create one `omp --mode rpc-ui` process per workspace folder; switch between workers without killing background turns, run `New session` inside each, inspect its sessions, branch, approval mode and status, and close a worker independently |
+| Multi-worker manager | Native | Workers page, workspace switcher and palette create one `omp --mode rpc-ui` process per workspace folder; switch between workers without killing background turns, run `New session` inside each, inspect its sessions, branch, approval mode and status, and close a worker independently. The workspace list survives restart and each restored worker starts lazily when selected |
+| Single instance | Native | One Nyx instance per profile; launching Nyx again activates the existing window instead of opening a second instance. Additional workspaces are managed as workers inside that window |
 | System tray | Native | Tray icon with Show Nyx, New session, New worker, Check for updates and Quit; click restores the window; closing hides to tray (toggle in Settings → General). macOS uses a templated menu-bar glyph plus title and creates the item after the event loop is live |
 | Updates | Native | GitHub Releases check, release notes, platform asset download, detached install-and-restart helper; optional automatic check/download/install-on-exit (Settings → Updates) |
 | Model catalog and model roles | Native | Live `omp models --json` catalog with provider glyphs, provider filters, role shortcuts (`smol`, `slow`, `plan`, `default`, `vision`, `commit`, `title`, `memory`, `advisor`, `task`) |
@@ -147,6 +148,7 @@ nyx/
     theme.rs                    Palette, bundled fonts, constellation / aurora backgrounds
     widgets.rs                  Hand-drawn vector icons, buttons, chips, switches, cards
     i18n.rs                     English / 简体中文 / 繁體中文
+    single_instance.rs          process-wide lock and activation of the existing window
     config.rs                   ~/.nyx/config.json and omp path resolution
 ```
 
@@ -166,10 +168,10 @@ Geist and JetBrains Mono are Latin static subsets; Noto Sans SC Medium is a full
 
 ## Known boundaries
 
-- Each worker is one `omp --mode rpc-ui` process bound to a workspace folder; a window can host several workers concurrently and each worker can host several sessions (`new_session` / `switch_session`). Workers live for the app session; restarting Nyx reopens the last active workspace.
+- Each worker is one `omp --mode rpc-ui` process bound to a workspace folder; a window can host several workers concurrently and each worker can host several sessions (`new_session` / `switch_session`). The worker list and active folder are restored on restart; restored workers start on first selection. Only one Nyx instance runs per profile.
 - Update downloads and installation require `curl`; installing over a running executable is deferred to a detached helper after Nyx exits. Packaged/system installs may need write permission to the executable path.
 - Screen recording has no native capture pipeline in Nyx: the Session menu toggles omp's `/record` command when the live session exposes it, and playback stays with `omp play`.
-- Extension HTML forms use a lightweight parser (inputs, textarea, select, radio, checkbox, legend, label). Scripts and Web Components are not executed; complex forms degrade to a usable subset.
+- Extension HTML forms use a lightweight parser (inputs including range/color/hidden, textarea, select, radio/checkbox groups, wrapping and `label for` labels, legend, required/disabled/readonly/placeholder attributes). Scripts and Web Components are not executed; complex forms degrade to a usable subset.
 - Terminal/TUI-only omp settings remain searchable and editable, but do not restyle Nyx; Nyx appearance lives in Settings → General.
 - No code signing or notarization yet.
 - Timestamps use local time; visibility is controlled in Settings.

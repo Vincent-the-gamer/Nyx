@@ -1,0 +1,163 @@
+# Nyx
+
+### 为 omp 而作的夜曲。
+
+[English](README.md) | **简体中文**
+
+**面向 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生跨平台桌面客户端。** 一个进程、一个窗口、一个真实的 `omp --mode rpc-ui` 工作进程 —— 没有本地 HTTP 服务，没有 WebView，也没有浏览器。
+
+> [!WARNING]
+> **Nyx 仍处于积极开发阶段。** 当前是可供试用的初版：界面、配置格式与构建产物在 1.0 前都可能调整。尚未提供独立界面的能力见[功能对照](#功能对照)；交互式 TUI 流程暂未模拟。
+
+![Nyx — Night Iris](assets/logo-preview.png)
+
+黑色为底，白色为字，紫色为光。Night Iris 标志是一枚超采样紫色渐变方印，中心是午夜食环瞳孔与四芒脉冲星。字体已随应用打包，并与 omp 官网使用同一套西文搭配：标题使用 **Geist Bold**，界面正文使用 **Geist Medium**，中文使用 **Noto Sans SC Bold / Medium**，代码使用 **JetBrains Mono Medium**。每个字体族都内置了中文回退字体，因此即使界面语言为英文，中英混排也保持统一、饱满的观感。
+
+## 界面截图
+
+| 首页 | omp 设置 |
+| --- | --- |
+| ![首页](shots/home.png) | ![omp 设置](shots/settings-omp.png) |
+
+| 客户端设置 | `@` 文件提及 |
+| --- | --- |
+| ![客户端设置](shots/settings.png) | ![文件提及](shots/mention.png) |
+
+中文界面：
+
+![中文首页](shots/zh-cn.png)
+
+## 环境要求
+
+- 稳定版 Rust（本机验证：rustc / cargo 1.100.0）
+- 已安装 `omp`（本机验证：`omp 19.7.0`；需在 `PATH` 中，或在 设置 → 通用 里手动指定可执行文件）
+- 支持 Vulkan、DX12 或 Metal 的桌面环境（eframe / wgpu 原生窗口）
+
+仓库内置全部字体，Windows、macOS、Linux 使用同一套排版，不依赖系统字体。
+
+## 运行
+
+```bash
+cargo run --release
+```
+
+支持 `nyx --help` 与 `nyx -V`。首次启动会创建 `~/.nyx/config.json`；omp 的配置仍保存在 `omp config path`（通常是 `~/.omp/agent`）。
+
+## 功能对照
+
+目标不是做缩水版终端，而是让 omp 的真实能力都能在 GUI 里顺手使用。下表如实记录当前覆盖情况。
+
+图例：**原生界面** = 有直接的 GUI 控件；**斜杠 / 配置** = 可在输入框直接输入真实的 omp 斜杠命令，或编辑对应配置项；**规划中** = 暂无独立界面。
+
+| 能力 | 状态 | 说明 |
+| --- | --- | --- |
+| 流式对话、思考卡片、工具卡片、用量信息 | 原生界面 | Markdown 标题、列表、引用、表格、链接、行内代码、带复制按钮的代码块；工具输入输出与思考块可展开 |
+| 输入框控制：模型、推理强度、快速模式、Plan、权限审批 | 原生界面 | 模型选择器来自 omp 的 `get_model_picker`；切换权限会重启并恢复当前会话 |
+| 图片、剪贴板图片、`@` 文件提及 | 原生界面 | 单条消息最多 4 张图片；输入 `@` 或点击文件按钮插入相对工作区的 `@路径` |
+| 排队引导 / 后续消息、停止回合 | 原生界面 | 可移除单条排队消息；可切换忙碌时 Steer / Follow up |
+| Goal 目标模式 | 原生界面 | 查看、新建、暂停、继续、移除；目标文案读取自 omp 状态 |
+| 扩展 UI 请求 | 原生界面 | `confirm`、`select`、`input`、`editor`、`ask`、`form`（HTML 子集解析），以及通知、状态、标题、编辑器文本、URL 与超时处理 |
+| 会话与工作区 | 原生界面 | 扫描 `~/.omp/agent/sessions`，搜索、打开/恢复、新建、删除、重命名、压缩上下文；工作区弹层与原生文件夹浏览器 |
+| 模型目录与模型角色 | 原生界面 | 实时 `omp models --json` 目录、按 provider 筛选，以及 `smol`、`slow`、`plan`、`default`、`vision`、`commit`、`title`、`memory`、`advisor`、`task` 角色快捷入口 |
+| 厂商登录 / 登出 | 原生界面 | RPC 登录与登出流程；授权链接与提示均以对话框呈现 |
+| 用量与统计 | 原生界面 | `omp usage --json` 的额度报告；`omp stats --json` 的请求、Token、费用、缓存节省及分模型统计 |
+| Nyx 偏好设置 | 原生界面 | 语言（English / 简体中文 / 繁體中文）、强调色、背景、动态效果、字号比例、密度、发送键、排队方式 |
+| omp 设置 | 原生界面 | `omp config list --json` 的全部键（本机 707 项）：分组、搜索、编辑、重置、仅看已修改 |
+| 原始配置文件 | 原生界面 | 内置编辑器支持 `config.yml`、`config.yaml`、`models.yml`、`models.yaml`、`AGENTS.md`，带行号、保存前备份与错误提示 |
+| 命令面板与快捷键 | 原生界面 | 可搜索操作面板 + 输入框斜杠命令面板 |
+| 旁问（`/btw`） | 斜杠 / 配置 | 输入 `/btw <问题>`；完成的回答会写入对话记录 |
+| 进阶斜杠命令：`/export`、`/share`、`/handoff`、`/tree`、`/fork`、`/branch`、`/retry`、`/todo`、`/jobs`、`/context`、`/mcp`、`/plugins`、`/skills`、`/schedule`、`/loop`、`/advisor`、`/prewalk`、`/collab` 等 | 斜杠 / 配置 | 通过输入框执行，输出进入对话流；暂不模拟交互式 TUI 选择器 |
+| Slow 模式、Ultrafast、缓存预热、自动压缩、自动重试、队列/中断语义、provider 调优 | 斜杠 / 配置 | 会话级开关用对应斜杠命令或 omp RPC；持久设置通过 omp 设置修改 |
+| 子智能体、后台任务、树 / Fork / Branch 导航 | 规划中 | RPC 协议已提供，Nyx 尚无专属面板；目前仅渲染 `/btw` 旁问 |
+| MCP / 插件 / 市场 / Skills 管理界面 | 规划中 | 暂时通过 omp 设置、配置文件或斜杠命令管理 |
+| 实时语音、听写、屏幕录制、协作托管、桌面控制 | 规划中 | 属于 TUI / CLI 优先的能力，暂无专属界面 |
+| Host tool / URI 注册、凭据导入导出、按账号重置用量界面 | 规划中 | 尚未提供一等控件 |
+
+**结论：** Nyx 已达到初版可用：日常 omp 使用所需的对话、模型、审批、会话、登录、用量、扩展 UI 与全部 omp 配置都已覆盖。它还不是每个交互式 TUI 界面的像素级替代品，上述差距已明确列出。
+
+## 快捷键
+
+| 动作 | 快捷键 |
+| --- | --- |
+| 新会话 | `Ctrl/⌘ + Shift + O` |
+| 命令面板 | `Ctrl/⌘ + K` |
+| 设置 | `Ctrl/⌘ + ,` |
+| 展开/收起侧栏 | `Ctrl/⌘ + B` |
+| 对话 / 会话 / 模型 / 用量 | `Alt + 1 / 2 / 3 / 4` |
+| 发送（发送键 = Enter） | `Enter`（`Shift+Enter` 换行；`Ctrl/⌘+Enter` 也可发送） |
+| 发送（发送键 = Ctrl+Enter） | `Ctrl/⌘ + Enter` |
+| 中止当前回合 | `Ctrl/⌘ + .` |
+| 保存配置文件（编辑器内） | `Ctrl/⌘ + S` |
+| 关闭弹层 / 取消对话框 | `Esc` |
+
+## CI 与构建
+
+每次向 **`release`** 分支推送提交时，GitHub Actions 会构建三个桌面平台（`.github/workflows/build.yml`）：
+
+- `windows-latest` → `nyx-windows-x64.exe`
+- `macos-latest` → `nyx-macos-universal`（通过 `lipo` 合并 arm64 与 x86_64）
+- `ubuntu-22.04` → `nyx-linux-x64`
+
+每次运行都会将二进制作为 workflow artifact 上传。目前尚未配置代码签名与公证。
+
+本地发布构建：
+
+```bash
+cargo build --release --locked
+```
+
+## 项目结构
+
+```text
+nyx/
+  .github/workflows/build.yml   release 分支触发的 Windows / macOS / Linux 构建
+  Cargo.toml                    eframe/egui（wgpu）、serde_json、chrono、image、webbrowser
+  assets/
+    logo.svg                    Night Iris 矢量源文件
+    icon.png                    窗口图标
+    logo-preview.png
+    fonts/                      内置 OFL 字体与许可证
+  shots/                        应用内 framebuffer 截图
+  src/
+    main.rs                     窗口启动、视口、图标、CLI
+    app.rs                      应用状态、事件循环、omp RPC 接线、壳层、对话、输入框
+    backend.rs                  omp CLI 封装、会话扫描、模型目录、用量、文件读写
+    omp.rs                      omp --mode rpc-ui 工作进程、分片重组、事件环
+    protocol.rs                 消息模型、历史恢复、RPC 帧归约
+    overlays.rs                 弹层、模态框、扩展 UI 请求、文件提及选择器
+    pages.rs                    Sessions / Models / Usage 页面
+    settings.rs                 Nyx 偏好、omp 设置、文件编辑器、快捷键
+    markdown.rs                 转义安全的 Markdown 渲染器
+    theme.rs                    调色板、内置字体、星图 / 极光背景
+    widgets.rs                  手绘矢量图标、按钮、chip、开关、卡片
+    i18n.rs                     English / 简体中文 / 繁體中文
+    config.rs                   ~/.nyx/config.json 与 omp 路径解析
+```
+
+## 字体与许可
+
+所有内置字体均采用 **SIL Open Font License 1.1**，许可证文件与字体放在同一目录 `assets/fonts/`。
+
+| 用途 | 字体 | 文件 |
+| --- | --- | --- |
+| 西文标题 / 展示 | Geist Bold | `Geist-Bold.ttf`、`OFL-Geist.txt` |
+| 西文界面正文 | Geist Medium | `Geist-Medium.ttf`、`OFL-Geist.txt` |
+| 中文标题 / 展示 | Noto Sans SC Bold | `NotoSansSC-Bold.ttf`、`OFL-NotoSansSC.txt` |
+| 中文界面正文 | Noto Sans SC Medium | `NotoSansSC-Medium.ttf`、`OFL-NotoSansSC.txt` |
+| 代码 / 键名 / 日志 | JetBrains Mono Medium | `JetBrainsMono-Medium.ttf`、`OFL-JetBrainsMono.txt` |
+
+Geist 与 JetBrains Mono 为拉丁静态子集；Noto Sans SC Medium 由官方可变字体实例化为完整字重，Bold 标题字面为紧凑简体子集，缺失字形会回退到完整的 Medium 字面，再回退到 egui 内置字体（罕见符号与表情）。
+
+## 已知边界
+
+- 单个 Nyx 窗口只驱动一个活动 `omp --mode rpc-ui` 工作进程；切换会话或工作区会结束旧进程。
+- 尚未模拟交互式 TUI 选择器（会话树、fork/branch 选择、插件市场、实时语音、听写、录制）；非交互式斜杠命令仍可在输入框执行。
+- 扩展 HTML 表单使用轻量解析器（input、textarea、select、radio、checkbox、legend、label）；不执行脚本与 Web Components，复杂表单会退化为可用子集。
+- 图片以数据和名称保存/显示；历史图片仅显示标签，不渲染缩略图。
+- 终端/TUI 专属的 omp 配置仍可搜索修改，但不会改变 Nyx 外观；Nyx 外观在 设置 → 通用 中控制。
+- 暂无自动更新、托盘图标、代码签名与公证。
+- 时间戳使用本地时区，可在设置中开关。
+
+## 许可证
+
+MIT。omp 及其文档归各自作者所有。内置字体采用 SIL OFL 1.1。

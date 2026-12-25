@@ -1,0 +1,196 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Nyx-owned preferences. Kept in `~/.nyx/config.json`, never mixed into omp's config.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NyxConfig {
+    pub lang: String,
+    pub accent: String,
+    pub background: String,
+    pub bg_motion: bool,
+    pub reduce_motion: bool,
+    pub font_scale: f32,
+    pub density: String,
+    pub show_thinking: bool,
+    pub expand_tools: bool,
+    pub show_timestamps: bool,
+    pub send_key: String,
+    pub queue_mode: String,
+    pub show_welcome: bool,
+    pub omp_path: String,
+    pub last_cwd: String,
+    pub last_session: String,
+    pub sidebar_collapsed: bool,
+    pub sound: bool,
+    pub onboarding_done: bool,
+}
+
+impl Default for NyxConfig {
+    fn default() -> Self {
+        Self {
+            lang: "en".into(),
+            accent: "violet".into(),
+            background: "constellation".into(),
+            bg_motion: true,
+            reduce_motion: false,
+            font_scale: 1.0,
+            density: "comfortable".into(),
+            show_thinking: true,
+            expand_tools: false,
+            show_timestamps: true,
+            send_key: "enter".into(),
+            queue_mode: "steer".into(),
+            show_welcome: true,
+            omp_path: String::new(),
+            last_cwd: String::new(),
+            last_session: String::new(),
+            sidebar_collapsed: false,
+            sound: false,
+            onboarding_done: false,
+        }
+    }
+}
+
+impl NyxConfig {
+    pub fn sanitize(&mut self) {
+        if !matches!(self.lang.as_str(), "en" | "zh-CN" | "zh-TW") {
+            self.lang = "en".into();
+        }
+        if !matches!(self.background.as_str(), "constellation" | "aurora" | "plain") {
+            self.background = "constellation".into();
+        }
+        if !matches!(self.density.as_str(), "comfortable" | "compact") {
+            self.density = "comfortable".into();
+        }
+        if !matches!(self.send_key.as_str(), "enter" | "mod-enter") {
+            self.send_key = "enter".into();
+        }
+        if !matches!(self.queue_mode.as_str(), "steer" | "follow-up") {
+            self.queue_mode = "steer".into();
+        }
+        self.font_scale = self.font_scale.clamp(0.85, 1.25);
+        if !matches!(self.accent.as_str(), "violet" | "orchid" | "plasma") {
+            self.accent = "violet".into();
+        }
+    }
+}
+
+pub fn home_dir() -> PathBuf {
+    if let Ok(p) = std::env::var("NYX_HOME") {
+        if !p.trim().is_empty() {
+            return PathBuf::from(p);
+        }
+    }
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn nyx_dir() -> PathBuf {
+    home_dir().join(".nyx")
+}
+
+pub fn nyx_config_path() -> PathBuf {
+    nyx_dir().join("config.json")
+}
+
+pub fn load_nyx_config() -> NyxConfig {
+    let path = nyx_config_path();
+    let mut cfg: NyxConfig = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    cfg.sanitize();
+    cfg
+}
+
+pub fn save_nyx_config(cfg: &NyxConfig) -> Result<(), String> {
+    let dir = nyx_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let text = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    let tmp = dir.join("config.json.tmp");
+    fs::write(&tmp, text).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, nyx_config_path()).map_err(|e| format!("replace config: {e}"))?;
+    Ok(())
+}
+
+/// Resolve an existing omp executable, honouring a user override first.
+pub fn resolve_omp(override_path: &str, home: &Path) -> String {
+    let custom = override_path.trim();
+    if !custom.is_empty() && Path::new(custom).exists() {
+        return custom.to_string();
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if cfg!(windows) {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(local).join("omp").join("omp.exe"));
+        }
+        candidates.push(home.join("AppData").join("Local").join("omp").join("omp.exe"));
+        candidates.push(home.join(".local").join("bin").join("omp.exe"));
+    } else {
+        candidates.push(home.join(".local").join("bin").join("omp"));
+        candidates.push(home.join(".bun").join("bin").join("omp"));
+        candidates.push(PathBuf::from("/usr/local/bin/omp"));
+        candidates.push(PathBuf::from("/opt/homebrew/bin/omp"));
+    }
+    for c in candidates {
+        if c.is_file() {
+            return c.to_string_lossy().to_string();
+        }
+    }
+    if custom.is_empty() {
+        "omp".into()
+    } else {
+        custom.into()
+    }
+}
+
+/// Find a git branch by walking up from `cwd` and reading `.git/HEAD` (also handles worktrees).
+pub fn git_branch(cwd: &Path) -> Option<String> {
+    let mut dir = Some(cwd.to_path_buf());
+    while let Some(d) = dir {
+        let dotgit = d.join(".git");
+        if dotgit.is_dir() {
+            if let Ok(head) = fs::read_to_string(dotgit.join("HEAD")) {
+                return parse_head(&head);
+            }
+        } else if dotgit.is_file() {
+            if let Ok(gitdir) = fs::read_to_string(&dotgit) {
+                if let Some(rest) = gitdir.trim().strip_prefix("gitdir:") {
+                    let gd = Path::new(rest.trim());
+                    let gd = if gd.is_absolute() { gd.to_path_buf() } else { d.join(gd) };
+                    if let Ok(head) = fs::read_to_string(gd.join("HEAD")) {
+                        return parse_head(&head);
+                    }
+                }
+            }
+        }
+        dir = d.parent().map(Path::to_path_buf);
+    }
+    None
+}
+
+fn parse_head(head: &str) -> Option<String> {
+    let h = head.trim();
+    if let Some(r) = h.strip_prefix("ref:") {
+        let r = r.trim();
+        return Some(r.strip_prefix("refs/heads/").unwrap_or(r).to_string());
+    }
+    if h.len() >= 7 {
+        Some(h.chars().take(7).collect())
+    } else {
+        None
+    }
+}
+
+pub fn pretty_path(p: &Path) -> String {
+    let s = p.to_string_lossy().to_string();
+    if cfg!(windows) {
+        s.trim_start_matches(r"\\?\").to_string()
+    } else {
+        s
+    }
+}

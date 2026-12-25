@@ -1,0 +1,1418 @@
+//! omp RPC frame reducer and transcript model. Pure data + state transitions, no UI dependencies.
+use serde_json::{json, Value};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    User,
+    Assistant,
+    System,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolStatus {
+    Pending,
+    Running,
+    Done,
+    Error,
+}
+
+impl ToolStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            ToolStatus::Pending => "Queued",
+            ToolStatus::Running => "Running",
+            ToolStatus::Done => "Done",
+            ToolStatus::Error => "Error",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ModelRef {
+    pub provider: String,
+    pub id: String,
+    pub name: String,
+}
+
+impl ModelRef {
+    pub fn label(&self) -> String {
+        if self.name.trim().is_empty() {
+            format!("{}/{}", self.provider, self.id)
+        } else {
+            self.name.clone()
+        }
+    }
+
+    pub fn selector(&self) -> String {
+        format!("{}/{}", self.provider, self.id)
+    }
+}
+
+pub fn parse_model(v: &Value) -> Option<ModelRef> {
+    match v {
+        Value::String(s) if !s.trim().is_empty() => {
+            let (provider, id) = s
+                .split_once('/')
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .unwrap_or_else(|| (String::new(), s.to_string()));
+            Some(ModelRef { provider, id: id.clone(), name: id })
+        }
+        Value::Object(_) => {
+            let provider = v.get("provider").and_then(Value::as_str).unwrap_or("").to_string();
+            let id = v
+                .get("id")
+                .or_else(|| v.get("modelId"))
+                .or_else(|| v.get("model"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if provider.is_empty() && id.is_empty() {
+                return None;
+            }
+            let name = v.get("name").and_then(Value::as_str).unwrap_or(&id).to_string();
+            Some(ModelRef { provider, id, name })
+        }
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub cost: f64,
+    pub total: u64,
+}
+
+impl Usage {
+    pub fn from_value(v: &Value) -> Option<Self> {
+        let obj = v.as_object()?;
+        let num = |key: &str| obj.get(key).and_then(Value::as_u64).unwrap_or(0);
+        let cost = match obj.get("cost") {
+            Some(Value::Object(c)) => c.get("total").and_then(Value::as_f64).unwrap_or(0.0),
+            Some(c) => c.as_f64().unwrap_or(0.0),
+            None => 0.0,
+        };
+        Some(Self {
+            input: num("input"),
+            output: num("output"),
+            cache_read: num("cacheRead"),
+            cache_write: num("cacheWrite"),
+            cost,
+            total: num("totalTokens"),
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ToolBlock {
+    pub id: String,
+    pub name: String,
+    pub args_text: String,
+    pub args_raw: String,
+    pub status: ToolStatus,
+    pub result_text: Option<String>,
+    pub live_output: Option<String>,
+    pub is_error: bool,
+    pub open: bool,
+    pub started_at: u64,
+    pub ended_at: Option<u64>,
+}
+
+impl ToolBlock {
+    pub fn new(id: String, name: String) -> Self {
+        Self {
+            id,
+            name,
+            args_text: String::new(),
+            args_raw: String::new(),
+            status: ToolStatus::Pending,
+            result_text: None,
+            live_output: None,
+            is_error: false,
+            open: false,
+            started_at: 0,
+            ended_at: None,
+        }
+    }
+
+    pub fn output(&self) -> String {
+        if let Some(live) = &self.live_output {
+            if !live.trim().is_empty() {
+                return live.clone();
+            }
+        }
+        self.result_text.clone().unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Block {
+    Text(String),
+    Thinking { text: String, open: bool, redacted: bool },
+    Tool(ToolBlock),
+    Image { data: String, mime: String },
+}
+
+#[derive(Clone, Debug)]
+pub struct Message {
+    pub id: String,
+    pub role: Role,
+    pub blocks: Vec<Block>,
+    pub streaming: bool,
+    pub ts: u64,
+    pub usage: Option<Usage>,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub duration: Option<f64>,
+    pub ttft: Option<f64>,
+    pub error: Option<String>,
+    pub pending: bool,
+    pub system_kind: String,
+    pub local_tools: bool,
+}
+
+impl Message {
+    pub fn user(id: String, text: String, images: Vec<(String, String)>, ts: u64) -> Self {
+        let mut blocks = Vec::new();
+        if !text.is_empty() {
+            blocks.push(Block::Text(text));
+        }
+        for (data, mime) in images {
+            blocks.push(Block::Image { data, mime });
+        }
+        Self {
+            id,
+            role: Role::User,
+            blocks,
+            streaming: false,
+            ts,
+            usage: None,
+            model: None,
+            provider: None,
+            duration: None,
+            ttft: None,
+            error: None,
+            pending: false,
+            system_kind: String::new(),
+            local_tools: false,
+        }
+    }
+
+    pub fn assistant(id: String, ts: u64) -> Self {
+        Self {
+            id,
+            role: Role::Assistant,
+            blocks: Vec::new(),
+            streaming: true,
+            ts,
+            usage: None,
+            model: None,
+            provider: None,
+            duration: None,
+            ttft: None,
+            error: None,
+            pending: false,
+            system_kind: String::new(),
+            local_tools: false,
+        }
+    }
+
+    pub fn system(text: String, kind: &str, ts: u64) -> Self {
+        Self {
+            id: format!("sys-{ts}"),
+            role: Role::System,
+            blocks: vec![Block::Text(text)],
+            streaming: false,
+            ts,
+            usage: None,
+            model: None,
+            provider: None,
+            duration: None,
+            ttft: None,
+            error: None,
+            pending: false,
+            system_kind: kind.to_string(),
+            local_tools: false,
+        }
+    }
+
+    pub fn text(&self) -> String {
+        self.blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Notice {
+    pub text: String,
+    pub level: String,
+    pub ttl_ms: u64,
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn pretty_json(v: &Value, max_chars: usize) -> String {
+    let s = serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string());
+    if s.chars().count() > max_chars {
+        let mut short: String = s.chars().take(max_chars).collect();
+        short.push_str("\n…");
+        short
+    } else {
+        s
+    }
+}
+
+pub fn content_text(c: &Value) -> String {
+    if let Some(s) = c.as_str() {
+        return s.to_string();
+    }
+    if let Some(o) = c.as_object() {
+        if let Some(t) = o.get("text").and_then(Value::as_str) {
+            return t.to_string();
+        }
+        if let Some(t) = o.get("content").and_then(Value::as_str) {
+            return t.to_string();
+        }
+    }
+    String::new()
+}
+
+pub fn text_from_content(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(arr) => arr
+            .iter()
+            .filter(|c| c.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|c| c.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Null => String::new(),
+        other => other.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
+    }
+}
+
+pub fn user_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(arr) => arr
+            .iter()
+            .filter(|c| c.get("type").and_then(Value::as_str) == Some("text"))
+            .map(|c| c.get("text").and_then(Value::as_str).unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+pub fn user_images(content: &Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let Some(arr) = content.as_array() else { return out };
+    for c in arr {
+        if c.get("type").and_then(Value::as_str) != Some("image") {
+            continue;
+        }
+        let data = c
+            .get("data")
+            .and_then(Value::as_str)
+            .or_else(|| c.get("source").and_then(|s| s.get("data")).and_then(Value::as_str));
+        let mime = c
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .or_else(|| c.get("source").and_then(|s| s.get("media_type")).and_then(Value::as_str))
+            .unwrap_or("image/png");
+        if let Some(data) = data {
+            out.push((data.to_string(), mime.to_string()));
+        }
+    }
+    out
+}
+
+pub fn result_to_text(result: &Value) -> String {
+    match result {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        Value::Array(arr) => arr
+            .iter()
+            .map(content_text)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Object(o) => {
+            if let Some(arr) = o.get("content").and_then(Value::as_array) {
+                let txt = arr
+                    .iter()
+                    .map(content_text)
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !txt.is_empty() {
+                    return txt;
+                }
+            }
+            if let Some(t) = o.get("text").and_then(Value::as_str) {
+                return t.to_string();
+            }
+            if let Some(t) = o.get("output").and_then(Value::as_str) {
+                return t.to_string();
+            }
+            pretty_json(result, 18000)
+        }
+        other => other.to_string(),
+    }
+}
+
+pub fn normalize_tool_call(c: &Value, history: bool, old: Option<&ToolBlock>) -> ToolBlock {
+    let id = c
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| old.map(|o| o.id.clone()))
+        .unwrap_or_else(|| format!("tool-{}", now_ms()));
+    let name = c
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| old.map(|o| o.name.clone()))
+        .unwrap_or_else(|| "tool".into());
+    let args = c
+        .get("arguments")
+        .or_else(|| c.get("args"))
+        .cloned();
+    let args_text = match args {
+        Some(v) => pretty_json(&v, 12000),
+        None => old.map(|o| o.args_text.clone()).unwrap_or_default(),
+    };
+    let mut block = ToolBlock::new(id, name);
+    block.args_text = args_text;
+    block.args_raw = old.map(|o| o.args_raw.clone()).unwrap_or_default();
+    if let Some(o) = old {
+        block.status = o.status;
+        block.result_text = o.result_text.clone();
+        block.is_error = o.is_error;
+        block.open = o.open;
+        block.started_at = o.started_at;
+        block.ended_at = o.ended_at;
+    } else {
+        block.status = if history { ToolStatus::Done } else { ToolStatus::Pending };
+    }
+    block
+}
+
+pub fn normalize_blocks(content: &Value, history: bool, old_blocks: &[Block]) -> Vec<Block> {
+    let list: Vec<Value> = match content {
+        Value::Array(arr) => arr.clone(),
+        Value::String(s) => vec![json!({"type": "text", "text": s})],
+        _ => Vec::new(),
+    };
+    let find_old = |id: &str| -> Option<&ToolBlock> {
+        old_blocks.iter().find_map(|b| match b {
+            Block::Tool(t) if t.id == id => Some(t),
+            _ => None,
+        })
+    };
+    let mut out = Vec::new();
+    for c in list {
+        if let Some(s) = c.as_str() {
+            out.push(Block::Text(s.to_string()));
+            continue;
+        }
+        let kind = c.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "text" => out.push(Block::Text(c.get("text").and_then(Value::as_str).unwrap_or("").to_string())),
+            "thinking" => out.push(Block::Thinking {
+                text: c
+                    .get("thinking")
+                    .and_then(Value::as_str)
+                    .or_else(|| c.get("text").and_then(Value::as_str))
+                    .unwrap_or("")
+                    .to_string(),
+                open: false,
+                redacted: false,
+            }),
+            "redactedThinking" => out.push(Block::Thinking {
+                text: "[redacted reasoning]".into(),
+                open: false,
+                redacted: true,
+            }),
+            "toolCall" | "tool_call" => {
+                let id_hint = c.get("id").and_then(Value::as_str).unwrap_or("");
+                let old = find_old(id_hint);
+                out.push(Block::Tool(normalize_tool_call(&c, history, old)));
+            }
+            "image" => {
+                let data = c
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .or_else(|| c.get("source").and_then(|s| s.get("data")).and_then(Value::as_str))
+                    .unwrap_or("");
+                let mime = c
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .or_else(|| c.get("source").and_then(|s| s.get("media_type")).and_then(Value::as_str))
+                    .unwrap_or("image/png");
+                if !data.is_empty() {
+                    out.push(Block::Image { data: data.to_string(), mime: mime.to_string() });
+                }
+            }
+            _ => {
+                if c.get("redacted").and_then(Value::as_bool) == Some(true) {
+                    out.push(Block::Thinking {
+                        text: "[redacted reasoning]".into(),
+                        open: false,
+                        redacted: true,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+fn apply_assistant_meta(msg: &mut Message, raw: &Value) {
+    if let Some(m) = raw.get("model").and_then(Value::as_str) {
+        msg.model = Some(m.to_string());
+    }
+    if let Some(p) = raw.get("provider").and_then(Value::as_str) {
+        msg.provider = Some(p.to_string());
+    }
+    if let Some(u) = raw.get("usage").and_then(Usage::from_value) {
+        msg.usage = Some(u);
+    }
+    if let Some(t) = raw.get("timestamp").and_then(Value::as_u64) {
+        msg.ts = t;
+    }
+    if let Some(d) = raw.get("duration").and_then(Value::as_f64) {
+        msg.duration = Some(d);
+    }
+    if let Some(t) = raw.get("ttft").and_then(Value::as_f64) {
+        msg.ttft = Some(t);
+    }
+    if let Some(e) = raw.get("errorMessage").and_then(Value::as_str) {
+        msg.error = Some(e.to_string());
+    } else if let Some(e) = raw.get("error").and_then(Value::as_str) {
+        msg.error = Some(e.to_string());
+    } else if raw.get("stopReason").and_then(Value::as_str) == Some("error") {
+        msg.error = Some("The model stream ended with an error.".into());
+    }
+}
+
+fn normalize_assistant(raw: &Value, id: String, history: bool) -> Message {
+    let mut msg = Message::assistant(id, now_ms());
+    msg.streaming = false;
+    apply_assistant_meta(&mut msg, raw);
+    msg.blocks = normalize_blocks(raw.get("content").unwrap_or(&Value::Null), history, &[]);
+    msg
+}
+
+pub fn attach_tool_result_list(list: &mut [Message], message: &Value) {
+    let Some(id) = message.get("toolCallId").and_then(Value::as_str) else { return };
+    let content = text_from_content(message.get("content").unwrap_or(&Value::Null));
+    let is_error = message.get("isError").and_then(Value::as_bool).unwrap_or(false);
+    for m in list.iter_mut().rev() {
+        if m.role != Role::Assistant {
+            continue;
+        }
+        for b in &mut m.blocks {
+            if let Block::Tool(t) = b {
+                if t.id == id {
+                    t.result_text = Some(content);
+                    t.is_error = is_error;
+                    t.status = if is_error { ToolStatus::Error } else { ToolStatus::Done };
+                    t.live_output = None;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+pub fn build_history(raw_messages: &[Value]) -> Vec<Message> {
+    let mut out: Vec<Message> = Vec::new();
+    for (idx, raw) in raw_messages.iter().enumerate() {
+        let role = raw.get("role").and_then(Value::as_str).unwrap_or("");
+        let ts = raw.get("timestamp").and_then(Value::as_u64).unwrap_or_else(now_ms);
+        match role {
+            "user" => {
+                let content = raw.get("content").unwrap_or(&Value::Null);
+                let text = user_text(content);
+                let images = user_images(content);
+                out.push(Message::user(format!("h{idx}-{ts}"), text, images, ts));
+            }
+            "assistant" => {
+                out.push(normalize_assistant(raw, format!("h{idx}-{ts}"), true));
+            }
+            "toolResult" => {
+                attach_tool_result_list(&mut out, raw);
+            }
+            "bashExecution" => {
+                let cmd = raw.get("command").and_then(Value::as_str).unwrap_or("");
+                let output = raw.get("output").and_then(Value::as_str).unwrap_or("");
+                let text = if output.is_empty() {
+                    format!("$ {cmd}")
+                } else {
+                    format!("$ {cmd}\n{output}")
+                };
+                out.push(Message::system(text, "command", ts));
+            }
+            "system" => {
+                let text = text_from_content(raw.get("content").unwrap_or(&Value::Null));
+                if !text.is_empty() {
+                    out.push(Message::system(text, "info", ts));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+pub fn goal_objective(goal: &Value) -> String {
+    match goal {
+        Value::String(s) => s.clone(),
+        Value::Object(o) => ["objective", "description", "goal", "text", "title"]
+            .iter()
+            .find_map(|k| o.get(*k).and_then(Value::as_str))
+            .unwrap_or("")
+            .to_string(),
+        _ => String::new(),
+    }
+}
+
+fn queue_texts(v: Option<&Value>) -> Vec<String> {
+    let Some(arr) = v.and_then(Value::as_array) else { return Vec::new() };
+    arr.iter()
+        .map(|item| match item {
+            Value::String(s) => s.clone(),
+            Value::Object(o) => o
+                .get("message")
+                .or_else(|| o.get("text"))
+                .or_else(|| o.get("content"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            _ => item.to_string(),
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+pub struct ChatState {
+    pub messages: Vec<Message>,
+    pub streaming: bool,
+    pub initialized: bool,
+    pub ready: bool,
+    pub closed: bool,
+    pub commands: Vec<Value>,
+    pub model: Option<ModelRef>,
+    pub thinking_level: String,
+    pub configured_thinking: String,
+    pub thinking_levels: Vec<String>,
+    pub fast_enabled: bool,
+    pub fast_active: bool,
+    pub fast_supported: Option<bool>,
+    pub plan_mode: bool,
+    pub goal: Option<Value>,
+    pub queued_steering: Vec<String>,
+    pub queued_follow: Vec<String>,
+    pub todo_phases: Vec<Value>,
+    pub session_name: Option<String>,
+    pub session_file: Option<String>,
+    pub is_compacting: bool,
+    pub notices: Vec<Notice>,
+    pub refresh_state: bool,
+    pub ui_requests: Vec<Value>,
+    pub state_loaded: bool,
+    pub commands_loaded: bool,
+    pub history_loaded: bool,
+    pub ui_status: String,
+    pub ui_title: String,
+    pub editor_text: Option<String>,
+    pub turn_started_at: Option<std::time::Instant>,
+    pub stream_started_at: Option<u64>,
+    pub push_counter: u64,
+    pub btw_done: Vec<String>,
+}
+
+impl Default for ChatState {
+    fn default() -> Self {
+        Self {
+            messages: Vec::new(),
+            streaming: false,
+            initialized: false,
+            ready: false,
+            closed: false,
+            commands: Vec::new(),
+            model: None,
+            thinking_level: "inherit".into(),
+            configured_thinking: "inherit".into(),
+            thinking_levels: Vec::new(),
+            fast_enabled: false,
+            fast_active: false,
+            fast_supported: None,
+            plan_mode: false,
+            goal: None,
+            queued_steering: Vec::new(),
+            queued_follow: Vec::new(),
+            todo_phases: Vec::new(),
+            session_name: None,
+            session_file: None,
+            is_compacting: false,
+            notices: Vec::new(),
+            refresh_state: false,
+            ui_requests: Vec::new(),
+            state_loaded: false,
+            commands_loaded: false,
+            history_loaded: false,
+            ui_status: String::new(),
+            ui_title: String::new(),
+            editor_text: None,
+            turn_started_at: None,
+            stream_started_at: None,
+            push_counter: 0,
+            btw_done: Vec::new(),
+        }
+    }
+}
+
+impl ChatState {
+    pub fn reset(&mut self) {
+        *self = ChatState::default();
+    }
+
+    pub fn apply_state(&mut self, data: &Value) {
+        if let Some(m) = data.get("model").and_then(parse_model) {
+            self.model = Some(m);
+        }
+        if let Some(v) = data.get("thinkingLevel").and_then(Value::as_str) {
+            self.thinking_level = v.to_string();
+        }
+        if let Some(v) = data.get("configuredThinkingLevel").and_then(Value::as_str) {
+            self.configured_thinking = v.to_string();
+        }
+        if let Some(arr) = data.get("thinkingLevels").and_then(Value::as_array) {
+            self.thinking_levels = arr
+                .iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect();
+        }
+        if let Some(v) = data.get("fastModeEnabled").and_then(Value::as_bool) {
+            self.fast_enabled = v;
+        }
+        if let Some(v) = data.get("fastModeActive").and_then(Value::as_bool) {
+            self.fast_active = v;
+        }
+        if let Some(v) = data.get("fastModeSupported").and_then(Value::as_bool) {
+            self.fast_supported = Some(v);
+        }
+        if let Some(v) = data.get("planModeEnabled").and_then(Value::as_bool) {
+            self.plan_mode = v;
+        }
+        if data.get("goal").is_some() {
+            self.goal = data.get("goal").cloned().filter(|g| !g.is_null());
+        }
+        if let Some(q) = data.get("queuedMessages") {
+            self.queued_steering = queue_texts(q.get("steering"));
+            self.queued_follow = queue_texts(q.get("followUp"));
+        }
+        if let Some(arr) = data.get("todoPhases").and_then(Value::as_array) {
+            self.todo_phases = arr.clone();
+        }
+        if let Some(name) = data
+            .get("sessionName")
+            .or_else(|| data.get("sessionTitle"))
+            .or_else(|| data.get("title"))
+            .and_then(Value::as_str)
+        {
+            if !name.trim().is_empty() {
+                self.session_name = Some(name.trim().to_string());
+            }
+        }
+        if let Some(f) = data.get("sessionFile").and_then(Value::as_str) {
+            self.session_file = Some(f.to_string());
+        }
+        if let Some(s) = data.get("isStreaming").and_then(Value::as_bool) {
+            self.streaming = s;
+        }
+        self.state_loaded = true;
+    }
+
+    pub fn maybe_initialized(&mut self) {
+        self.initialized = self.state_loaded && self.commands_loaded && self.history_loaded;
+    }
+
+    pub fn system(&mut self, text: &str, kind: &str) {
+        let clean = text.trim();
+        if clean.is_empty() {
+            return;
+        }
+        if let Some(last) = self.messages.last() {
+            if last.role == Role::System && last.text().trim() == clean {
+                return;
+            }
+        }
+        self.push_counter += 1;
+        let ts = now_ms() + self.push_counter;
+        self.messages.push(Message::system(clean.to_string(), kind, ts));
+    }
+
+    pub fn notice(&mut self, text: &str, level: &str, ttl_ms: u64) {
+        let clean = text.trim();
+        if clean.is_empty() {
+            return;
+        }
+        self.notices.push(Notice { text: clean.to_string(), level: level.to_string(), ttl_ms });
+    }
+
+    pub fn find_message(&self, id: &str) -> Option<usize> {
+        self.messages.iter().position(|m| m.id == id)
+    }
+
+    pub fn ensure_assistant(&mut self, id: &str) -> usize {
+        if let Some(idx) = self.find_message(id) {
+            if self.messages[idx].role == Role::Assistant {
+                self.messages[idx].streaming = true;
+                return idx;
+            }
+        }
+        self.messages.push(Message::assistant(id.to_string(), now_ms()));
+        self.messages.len() - 1
+    }
+
+    fn ensure_text_block(&mut self, msg_idx: usize, idx: usize) -> &mut String {
+        let msg = &mut self.messages[msg_idx];
+        while msg.blocks.len() <= idx {
+            msg.blocks.push(Block::Text(String::new()));
+        }
+        if !matches!(msg.blocks[idx], Block::Text(_)) {
+            msg.blocks[idx] = Block::Text(String::new());
+        }
+        match &mut msg.blocks[idx] {
+            Block::Text(t) => t,
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn find_tool_block_mut(&mut self, id: &str) -> Option<(usize, usize)> {
+        if id.is_empty() {
+            return None;
+        }
+        for (mi, m) in self.messages.iter().enumerate().rev() {
+            if m.role != Role::Assistant {
+                continue;
+            }
+            for (bi, b) in m.blocks.iter().enumerate() {
+                if let Block::Tool(t) = b {
+                    if t.id == id {
+                        return Some((mi, bi));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn tool_block_for(&mut self, id: &str, name: &str, args: Option<&Value>) -> (usize, usize) {
+        if let Some(pos) = self.find_tool_block_mut(id) {
+            if let Some(args) = args {
+                if let Block::Tool(t) = &mut self.messages[pos.0].blocks[pos.1] {
+                    if t.args_text.is_empty() {
+                        t.args_text = pretty_json(args, 12000);
+                    }
+                }
+            }
+            return pos;
+        }
+        let msg_id = format!("local-tools-{}", if id.is_empty() { "x" } else { id });
+        let msg_idx = self.ensure_assistant(&msg_id);
+        self.messages[msg_idx].local_tools = true;
+        self.messages[msg_idx].streaming = self.streaming;
+        let mut block = ToolBlock::new(
+            if id.is_empty() { format!("tool-{}", self.messages[msg_idx].blocks.len()) } else { id.to_string() },
+            if name.is_empty() { "tool".into() } else { name.to_string() },
+        );
+        if let Some(args) = args {
+            block.args_text = pretty_json(args, 12000);
+        }
+        self.messages[msg_idx].blocks.push(Block::Tool(block));
+        (msg_idx, self.messages[msg_idx].blocks.len() - 1)
+    }
+
+    fn on_message_start(&mut self, frame: &Value) {
+        let message = frame.get("message").cloned().unwrap_or(Value::Null);
+        let role = message.get("role").and_then(Value::as_str).unwrap_or("");
+        let id = frame
+            .get("messageId")
+            .and_then(Value::as_str)
+            .or_else(|| message.get("id").and_then(Value::as_str))
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("msg-{}", now_ms()));
+        match role {
+            "user" => {
+                self.adopt_local_user(&id, &message)
+            }
+            "assistant" => {
+                let idx = self.ensure_assistant(&id);
+                let ts = message.get("timestamp").and_then(Value::as_u64).unwrap_or_else(now_ms);
+                let model = message.get("model").and_then(Value::as_str).map(str::to_string);
+                let provider = message.get("provider").and_then(Value::as_str).map(str::to_string);
+                let msg = &mut self.messages[idx];
+                msg.ts = ts;
+                if let Some(m) = model {
+                    msg.model = Some(m);
+                }
+                if let Some(p) = provider {
+                    msg.provider = Some(p);
+                }
+                self.streaming = true;
+                if self.stream_started_at.is_none() {
+                    self.stream_started_at = Some(now_ms());
+                }
+            }
+            "toolResult" => attach_tool_result_list(&mut self.messages, &message),
+            _ => {}
+        }
+    }
+
+    fn adopt_local_user(&mut self, id: &str, message: &Value) {
+        if self.find_message(id).is_some() {
+            return;
+        }
+        if let Some(idx) = self.messages.iter().position(|m| m.role == Role::User && m.pending) {
+            self.messages[idx].id = id.to_string();
+            self.messages[idx].pending = false;
+            if let Some(ts) = message.get("timestamp").and_then(Value::as_u64) {
+                self.messages[idx].ts = ts;
+            }
+            return;
+        }
+        let content = message.get("content").unwrap_or(&Value::Null);
+        let text = user_text(content);
+        let images = user_images(content);
+        let ts = message.get("timestamp").and_then(Value::as_u64).unwrap_or_else(now_ms);
+        self.messages.push(Message::user(id.to_string(), text, images, ts));
+    }
+
+    fn on_message_update(&mut self, frame: &Value) {
+        let message = frame.get("message").cloned().unwrap_or(Value::Null);
+        let id = frame
+            .get("messageId")
+            .and_then(Value::as_str)
+            .or_else(|| message.get("id").and_then(Value::as_str))
+            .map(str::to_string)
+            .unwrap_or_else(|| "msg-stream".into());
+        let idx = self.ensure_assistant(&id);
+        let ev = frame.get("assistantMessageEvent").cloned().unwrap_or(Value::Null);
+        let kind = ev.get("type").and_then(Value::as_str).unwrap_or("");
+        let content_idx = ev.get("contentIndex").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let partial = ev.get("partial").cloned().unwrap_or_else(|| message.clone());
+        let partial_block = partial
+            .get("content")
+            .and_then(Value::as_array)
+            .and_then(|a| a.get(content_idx))
+            .cloned()
+            .unwrap_or(Value::Null);
+        if let Some(m) = partial.get("model").and_then(Value::as_str) {
+            if self.messages[idx].model.is_none() {
+                self.messages[idx].model = Some(m.to_string());
+            }
+        }
+        if let Some(p) = partial.get("provider").and_then(Value::as_str) {
+            if self.messages[idx].provider.is_none() {
+                self.messages[idx].provider = Some(p.to_string());
+            }
+        }
+        self.messages[idx].streaming = true;
+        self.streaming = true;
+        if self.stream_started_at.is_none() {
+            self.stream_started_at = Some(now_ms());
+        }
+
+        match kind {
+            "text_start" => {
+                let _ = self.ensure_text_block(idx, content_idx);
+            }
+            "text_delta" => {
+                let delta = ev.get("delta").and_then(Value::as_str).unwrap_or("").to_string();
+                let target = self.ensure_text_block(idx, content_idx);
+                target.push_str(&delta);
+            }
+            "text_end" => {
+                let text = partial_block.get("text").and_then(Value::as_str).map(str::to_string);
+                let target = self.ensure_text_block(idx, content_idx);
+                if let Some(t) = text {
+                    *target = t;
+                }
+            }
+            "thinking_start" => {
+                self.ensure_thinking_slot(idx, content_idx);
+            }
+            "thinking_delta" => {
+                let delta = ev.get("delta").and_then(Value::as_str).unwrap_or("").to_string();
+                let msg = &mut self.messages[idx];
+                while msg.blocks.len() <= content_idx {
+                    msg.blocks.push(Block::Text(String::new()));
+                }
+                if !matches!(msg.blocks[content_idx], Block::Thinking { .. }) {
+                    msg.blocks[content_idx] = Block::Thinking { text: String::new(), open: false, redacted: false };
+                }
+                if let Block::Thinking { text, .. } = &mut msg.blocks[content_idx] {
+                    text.push_str(&delta);
+                }
+            }
+            "thinking_end" => {
+                let val = partial_block
+                    .get("thinking")
+                    .and_then(Value::as_str)
+                    .or_else(|| partial_block.get("text").and_then(Value::as_str))
+                    .map(str::to_string);
+                self.ensure_thinking_slot(idx, content_idx);
+                if let Some(v) = val {
+                    if let Block::Thinking { text, .. } = &mut self.messages[idx].blocks[content_idx] {
+                        *text = v;
+                    }
+                }
+            }
+            "toolcall_start" => {
+                let pos = self.ensure_tool_slot(idx, content_idx);
+                let pid = partial_block.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                let pname = partial_block.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                let pargs = partial_block.get("arguments").cloned();
+                if let Block::Tool(t) = &mut self.messages[pos.0].blocks[pos.1] {
+                    if !pid.is_empty() {
+                        t.id = pid;
+                    }
+                    if !pname.is_empty() {
+                        t.name = pname;
+                    }
+                    if let Some(a) = pargs {
+                        t.args_text = pretty_json(&a, 12000);
+                    }
+                }
+            }
+            "toolcall_delta" => {
+                let pos = self.ensure_tool_slot(idx, content_idx);
+                let delta = ev.get("delta").and_then(Value::as_str).unwrap_or("").to_string();
+                if let Block::Tool(t) = &mut self.messages[pos.0].blocks[pos.1] {
+                    t.args_raw.push_str(&delta);
+                    if !t.args_raw.is_empty() {
+                        t.args_text = t.args_raw.clone();
+                    }
+                }
+            }
+            "toolcall_end" => {
+                let pos = self.ensure_tool_slot(idx, content_idx);
+                let pid = partial_block.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                let pname = partial_block.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                let pargs = partial_block.get("arguments").cloned();
+                if let Block::Tool(t) = &mut self.messages[pos.0].blocks[pos.1] {
+                    if !pid.is_empty() {
+                        t.id = pid;
+                    }
+                    if !pname.is_empty() {
+                        t.name = pname;
+                    }
+                    if let Some(a) = pargs {
+                        t.args_text = pretty_json(&a, 12000);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn ensure_thinking_slot(&mut self, msg_idx: usize, idx: usize) {
+        let msg = &mut self.messages[msg_idx];
+        while msg.blocks.len() <= idx {
+            msg.blocks.push(Block::Text(String::new()));
+        }
+        if !matches!(msg.blocks[idx], Block::Thinking { .. }) {
+            msg.blocks[idx] = Block::Thinking { text: String::new(), open: false, redacted: false };
+        }
+    }
+
+    fn ensure_tool_slot(&mut self, msg_idx: usize, idx: usize) -> (usize, usize) {
+        {
+            let msg = &mut self.messages[msg_idx];
+            while msg.blocks.len() <= idx {
+                msg.blocks.push(Block::Text(String::new()));
+            }
+            if !matches!(msg.blocks[idx], Block::Tool(_)) {
+                msg.blocks[idx] = Block::Tool(ToolBlock::new(format!("tool-{idx}"), "tool".into()));
+            }
+        }
+        (msg_idx, idx)
+    }
+
+    fn on_message_end(&mut self, frame: &Value) {
+        let message = frame.get("message").cloned().unwrap_or(Value::Null);
+        let role = message.get("role").and_then(Value::as_str).unwrap_or("");
+        let id = frame
+            .get("messageId")
+            .and_then(Value::as_str)
+            .or_else(|| message.get("id").and_then(Value::as_str))
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("msg-{}", now_ms()));
+        match role {
+            "user" => self.adopt_local_user(&id, &message),
+            "toolResult" => attach_tool_result_list(&mut self.messages, &message),
+            "assistant" => {
+                let idx = self.ensure_assistant(&id);
+                let old = self.messages[idx].blocks.clone();
+                let blocks = normalize_blocks(
+                    message.get("content").unwrap_or(&Value::Null),
+                    false,
+                    &old,
+                );
+                let msg = &mut self.messages[idx];
+                msg.blocks = blocks;
+                msg.streaming = false;
+                apply_assistant_meta(msg, &message);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn handle_frame(&mut self, frame: &Value) {
+        let Some(kind) = frame.get("type").and_then(Value::as_str) else { return };
+        match kind {
+            "ready" => {
+                self.ready = true;
+            }
+            "available_commands_update" => {
+                if let Some(arr) = frame.get("commands").and_then(Value::as_array) {
+                    self.commands = arr.clone();
+                    self.commands_loaded = true;
+                }
+            }
+            "notice" => {
+                let msg = frame
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .or_else(|| frame.get("text").and_then(Value::as_str))
+                    .unwrap_or("");
+                let level = frame.get("level").and_then(Value::as_str).unwrap_or("info");
+                self.notice(msg, if level == "warning" { "warning" } else if level == "error" { "error" } else { "info" }, 4200);
+            }
+            "config_update" | "config_warnings_changed" | "session_info_update" => {
+                if let Some(n) = frame
+                    .get("sessionName")
+                    .or_else(|| frame.get("title"))
+                    .and_then(Value::as_str)
+                {
+                    if !n.trim().is_empty() {
+                        self.session_name = Some(n.to_string());
+                    }
+                }
+                self.refresh_state = true;
+            }
+            "model_changed" => {
+                if let Some(m) = frame.get("model").and_then(parse_model) {
+                    self.model = Some(m);
+                }
+                self.refresh_state = true;
+            }
+            "thinking_level_changed" => {
+                if let Some(v) = frame.get("thinkingLevel").and_then(Value::as_str) {
+                    self.thinking_level = v.to_string();
+                }
+                if let Some(v) = frame.get("configuredThinkingLevel").and_then(Value::as_str) {
+                    self.configured_thinking = v.to_string();
+                }
+                self.refresh_state = true;
+            }
+            "queue_update" => {
+                self.queued_steering = queue_texts(frame.get("steering"));
+                self.queued_follow = queue_texts(frame.get("followUp"));
+            }
+            "goal_updated" => {
+                if frame.get("goal").is_some() {
+                    self.goal = frame.get("goal").cloned().filter(|g| !g.is_null());
+                }
+                self.refresh_state = true;
+            }
+            "todo_updated" => {
+                if let Some(arr) = frame.get("phases").and_then(Value::as_array) {
+                    self.todo_phases = arr.clone();
+                }
+            }
+            "agent_start" => {
+                self.streaming = true;
+                self.turn_started_at = Some(std::time::Instant::now());
+                self.stream_started_at = Some(now_ms());
+            }
+            "agent_end" => {
+                if frame.get("yielded").and_then(Value::as_bool) == Some(true) {
+                    self.streaming = false;
+                } else if frame.get("isTerminal").and_then(Value::as_bool) == Some(false) {
+                    self.streaming = true;
+                } else {
+                    self.streaming = false;
+                }
+                if let Some(arr) = frame.get("messages").and_then(Value::as_array) {
+                    for m in arr {
+                        if m.get("role").and_then(Value::as_str) == Some("toolResult") {
+                            attach_tool_result_list(&mut self.messages, m);
+                        }
+                    }
+                }
+                if !self.streaming {
+                    for msg in &mut self.messages {
+                        msg.streaming = false;
+                    }
+                }
+                self.refresh_state = true;
+            }
+            "turn_start" => {
+                if !self.streaming {
+                    self.streaming = true;
+                    self.stream_started_at = Some(now_ms());
+                }
+            }
+            "turn_end" => {}
+            "prompt_result" => {
+                let status = frame.get("status").and_then(Value::as_str).unwrap_or("");
+                if !status.is_empty() && status != "completed" && status != "cancelled" {
+                    let err = frame
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .or_else(|| frame.get("message").and_then(Value::as_str))
+                        .unwrap_or("The prompt failed.");
+                    self.notice(err, "error", 6000);
+                    self.system(err, "error");
+                }
+                if frame.get("sessionSettled").and_then(Value::as_bool) != Some(false) {
+                    self.streaming = false;
+                }
+                self.refresh_state = true;
+            }
+            "session_settled" => {
+                self.streaming = false;
+                self.refresh_state = true;
+                for msg in &mut self.messages {
+                    msg.streaming = false;
+                }
+            }
+            "message_start" => self.on_message_start(frame),
+            "message_update" => self.on_message_update(frame),
+            "message_end" => self.on_message_end(frame),
+            "tool_execution_start" => {
+                let id = frame.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string();
+                let name = frame.get("toolName").and_then(Value::as_str).unwrap_or("tool").to_string();
+                let args = frame.get("args").cloned();
+                if !name.is_empty() {
+                    let pos = self.tool_block_for(&id, &name, args.as_ref());
+                    if let Block::Tool(t) = &mut self.messages[pos.0].blocks[pos.1] {
+                        t.name = name;
+                        if let Some(a) = &args {
+                            t.args_text = pretty_json(a, 12000);
+                        }
+                        t.status = ToolStatus::Running;
+                        t.started_at = now_ms();
+                    }
+                }
+                if !self.streaming {
+                    self.streaming = true;
+                }
+            }
+            "tool_execution_update" => {
+                let id = frame.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string();
+                if let Some((mi, bi)) = self.find_tool_block_mut(&id) {
+                    let text = frame.get("partialResult").map(result_to_text).unwrap_or_default();
+                    if let Block::Tool(t) = &mut self.messages[mi].blocks[bi] {
+                        t.live_output = Some(text);
+                        t.status = ToolStatus::Running;
+                    }
+                }
+            }
+            "tool_execution_end" => {
+                let id = frame.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string();
+                let name = frame.get("toolName").and_then(Value::as_str).unwrap_or("tool").to_string();
+                let is_err = frame.get("isError").and_then(Value::as_bool).unwrap_or(false);
+                let result = frame.get("result").cloned().unwrap_or(Value::Null);
+                let pos = self.tool_block_for(&id, &name, None);
+                if let Block::Tool(t) = &mut self.messages[pos.0].blocks[pos.1] {
+                    t.status = if is_err { ToolStatus::Error } else { ToolStatus::Done };
+                    t.is_error = is_err;
+                    t.result_text = Some(result_to_text(&result));
+                    t.live_output = None;
+                    t.ended_at = Some(now_ms());
+                }
+            }
+            "btw_record" => {
+                let record = frame.get("record").cloned().unwrap_or(Value::Null);
+                let status = record.get("status").and_then(Value::as_str).unwrap_or("");
+                if status == "complete" || status == "error" {
+                    let latest = record
+                        .get("followUps")
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.last())
+                        .cloned()
+                        .unwrap_or_else(|| record.clone());
+                    let id = record.get("id").and_then(Value::as_str).unwrap_or("");
+                    let question = latest
+                        .get("question")
+                        .or_else(|| record.get("question"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let answer = latest
+                        .get("answer")
+                        .or_else(|| record.get("answer"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let stamp = latest
+                        .get("updatedAt")
+                        .or_else(|| record.get("updatedAt"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let key = format!("{id}:{status}:{stamp}:{}", answer.len());
+                    if self.btw_done.iter().any(|k| k == &key) {
+                        return;
+                    }
+                    self.btw_done.push(key);
+                    if status == "complete" && !answer.is_empty() {
+                        self.system(&format!("Side question · {question}\n\n{answer}"), "command");
+                    } else if status == "error" {
+                        let err = latest
+                            .get("error")
+                            .or_else(|| record.get("error"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("Side question failed.");
+                        self.system(&format!("Side question failed: {err}"), "error");
+                    }
+                }
+            }
+            "command_output" => {
+                let text = frame
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .or_else(|| frame.get("output").and_then(Value::as_str))
+                    .or_else(|| frame.get("message").and_then(Value::as_str))
+                    .or_else(|| frame.get("content").and_then(Value::as_str))
+                    .unwrap_or("")
+                    .trim();
+                if !text.is_empty() {
+                    self.system(text, "command");
+                }
+            }
+            "auto_compaction_start" | "manual_compaction_start" => {
+                self.is_compacting = true;
+                self.system("Compacting context…", "info");
+            }
+            "auto_compaction_end" | "manual_compaction_end" => {
+                self.is_compacting = false;
+                if let Some(err) = frame.get("errorMessage").and_then(Value::as_str) {
+                    self.system(err, "error");
+                } else if frame.get("skipped").and_then(Value::as_bool) == Some(true) {
+                    let reason = frame
+                        .get("errorMessage")
+                        .or_else(|| frame.get("reason"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("Compaction skipped.");
+                    self.system(reason, "info");
+                } else {
+                    self.system("Context compacted.", "info");
+                }
+                self.refresh_state = true;
+            }
+            "auto_retry_start" => {
+                let attempt = frame.get("attempt").and_then(Value::as_u64).unwrap_or(0);
+                let text = if attempt > 0 {
+                    format!("Retrying the request… ({attempt})")
+                } else {
+                    "Retrying the request…".to_string()
+                };
+                self.system(&text, "info");
+            }
+            "retry_fallback_applied" => {
+                let to = frame.get("to").and_then(Value::as_str).unwrap_or("");
+                if to.is_empty() {
+                    self.system("Fallback model applied.", "info");
+                } else {
+                    self.system(&format!("Fallback model applied: {to}"), "info");
+                }
+            }
+            "ttsr_triggered" => {
+                let rules: Vec<String> = frame
+                    .get("rules")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|r| {
+                                r.get("name")
+                                    .or_else(|| r.get("path"))
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !rules.is_empty() {
+                    self.system(&format!("TTSR · {}", rules.join(", ")), "info");
+                }
+            }
+            "extension_error" => {
+                let msg = frame.get("error").and_then(Value::as_str).unwrap_or("Extension error");
+                self.notice(msg, "error", 6000);
+            }
+            "rpc_frame_error" => {
+                let msg = frame.get("error").and_then(Value::as_str).unwrap_or("frame error");
+                self.notice(&format!("omp transport: {msg}"), "error", 6000);
+            }
+            "nyx_parse_error" => {
+                let msg = frame.get("error").and_then(Value::as_str).unwrap_or("omp sent invalid JSON");
+                self.notice(msg, "error", 6000);
+            }
+            "nyx_session_closed" => {
+                let was_closed = self.closed;
+                self.closed = true;
+                self.ready = false;
+                self.streaming = false;
+                let detail = frame.get("stderr").and_then(Value::as_str).unwrap_or("").trim();
+                if !detail.is_empty() {
+                    self.system(&format!("Connection to omp was lost.\n\n{detail}"), "error");
+                } else if !was_closed {
+                    self.system("Connection to omp was lost.", "error");
+                }
+                self.notice("Connection to omp was lost.", "error", 5000);
+            }
+            "extension_ui_request" => {
+                self.ui_requests.push(frame.clone());
+            }
+            "message_update_delta" | "bash_execution_update" => {}
+            _ => {}
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub fn tool_icon_hint(name: &str) -> &'static str {
+    let n = name.to_ascii_lowercase();
+    if n.contains("bash") || n.contains("shell") || n.contains("exec") {
+        "terminal"
+    } else if n.contains("read") || n.contains("search") || n.contains("grep") || n.contains("glob") {
+        "search"
+    } else if n.contains("edit") || n.contains("write") || n.contains("patch") {
+        "edit"
+    } else if n.contains("task") || n.contains("agent") {
+        "sparkles"
+    } else {
+        "tool"
+    }
+}
+

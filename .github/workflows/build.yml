@@ -1,0 +1,81 @@
+name: Build
+
+on:
+  push:
+    branches: [release]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows-x64
+          - os: macos-latest
+            name: macos-universal
+          - os: ubuntu-22.04
+            name: linux-x64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.name == 'macos-universal' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux dependencies
+        if: matrix.name == 'linux-x64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libwayland-dev \
+            libxrandr-dev libxi-dev libxcursor-dev libvulkan-dev \
+            libfontconfig1-dev libfreetype-dev libgl1-mesa-dev clang
+
+      - name: Build (Windows / Linux)
+        if: matrix.name != 'macos-universal'
+        run: cargo build --release --locked
+
+      - name: Build universal macOS binary
+        if: matrix.name == 'macos-universal'
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          mkdir -p dist
+          lipo -create \
+            target/aarch64-apple-darwin/release/nyx \
+            target/x86_64-apple-darwin/release/nyx \
+            -output dist/nyx-macos-universal
+          chmod +x dist/nyx-macos-universal
+
+      - name: Package Windows binary
+        if: matrix.name == 'windows-x64'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/release/nyx.exe dist/nyx-windows-x64.exe
+
+      - name: Package Linux binary
+        if: matrix.name == 'linux-x64'
+        run: |
+          mkdir -p dist
+          cp target/release/nyx dist/nyx-linux-x64
+          chmod +x dist/nyx-linux-x64
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nyx-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error

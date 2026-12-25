@@ -1,0 +1,1101 @@
+//! Sessions, Models and Usage pages.
+use crate::app::{NyxApp, RpcKind, ToastKind, View};
+use crate::backend::{
+    self, format_compact, format_cost, format_int, format_size, Catalog, ModelInfo, SessionInfo,
+};
+use crate::config::pretty_path;
+use crate::i18n::{tr, Lang};
+use crate::protocol::pretty_json;
+use crate::settings::SettingsTab;
+use crate::theme::{alpha, Palette};
+use crate::widgets::{
+    self, badge, button, button_icon, chip, empty_state, icon_button, paint_icon, stat_card, ButtonKind, Icon,
+};
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, FontId, Margin, RichText, ScrollArea, Sense, Stroke,
+    StrokeKind, TextEdit, Ui, Vec2,
+};
+use serde_json::Value;
+use std::path::Path;
+
+#[derive(Default)]
+pub struct SessionsState {
+    pub items: Vec<SessionInfo>,
+    pub loading: bool,
+    pub loaded: bool,
+    pub error: Option<String>,
+    pub query: String,
+}
+
+#[derive(Default)]
+pub struct ModelsState {
+    pub catalog: Option<Catalog>,
+    pub loading: bool,
+    pub refreshing: bool,
+    pub error: Option<String>,
+    pub query: String,
+    pub provider_filter: Option<String>,
+    pub login_providers: Vec<Value>,
+    pub accounts: Vec<Value>,
+    pub login_loading: bool,
+    pub login_loaded: bool,
+    pub login_error: Option<String>,
+    pub login_pending: Option<String>,
+}
+
+#[derive(Default)]
+pub struct UsageState {
+    pub usage: Option<Value>,
+    pub stats: Option<Value>,
+    pub errors: Vec<String>,
+    pub fetched_at: u64,
+    pub loading: bool,
+    pub loaded: bool,
+}
+
+pub fn page_column(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui)) {
+    let avail = (ui.available_width() - 48.0).max(320.0);
+    ui.vertical_centered(|ui| {
+        ui.allocate_ui_with_layout(Vec2::new(avail.min(max_w), 0.0), egui::Layout::top_down(Align::Min), |ui| {
+            ui.set_width(avail.min(max_w));
+            add(ui);
+        });
+    });
+}
+
+impl NyxApp {
+    // ------------------------------------------------------------------
+    // Sessions
+    // ------------------------------------------------------------------
+    pub(crate) fn render_sessions_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let pal = self.pal;
+        let lang = self.lang;
+        let mut action: Option<SessionAction> = None;
+        let items = self.sessions.items.clone();
+        let loading = self.sessions.loading;
+        let error = self.sessions.error.clone();
+        let active_file = self.active_file();
+        let query = self.sessions.query.clone();
+        let mut new_query = query.clone();
+        let mut refresh = false;
+        let mut new_session = false;
+
+        ScrollArea::vertical().id_salt("sessions-page").auto_shrink([false, false]).show(ui, |ui| {
+            ui.add_space(26.0);
+            page_column(ui, 1140.0, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.add(egui::Label::new(RichText::new(tr(lang, "Sessions", "会话", "工作階段")).font(pal.display(33.0)).color(pal.text)));
+                        ui.add_space(4.0);
+                        widgets::paragraph(ui, tr(lang, "Saved conversations from ~/.omp — reopen any of them with full tool history.", "来自 ~/.omp 的已保存对话——可连同完整工具历史一起恢复。", "來自 ~/.omp 的已儲存對話——可連同完整工具歷史一起恢復。"), 13.2, pal.muted, 820.0);
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if button_icon(ui, Some(Icon::Refresh), tr(lang, "Refresh", "刷新", "重新整理"), ButtonKind::Secondary, !loading).clicked() {
+                            refresh = true;
+                        }
+                        if button_icon(ui, Some(Icon::Plus), tr(lang, "New session", "新建会话", "新增工作階段"), ButtonKind::Primary, true).clicked() {
+                            new_session = true;
+                        }
+                    });
+                });
+                ui.add_space(16.0);
+                // Search row
+                let head_avail = ui.available_width();
+                let search_w = (head_avail - 220.0).clamp(260.0, 380.0);
+                ui.horizontal(|ui| {
+                    ui.scope(|ui| {
+                        ui.spacing_mut().interact_size.y = 24.0;
+                        egui::Frame::new()
+                            .fill(Color32::from_rgb(11, 10, 18))
+                            .stroke(Stroke::new(1.0, pal.line))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(11, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(search_w - 24.0);
+                                ui.horizontal(|ui| {
+                                    widgets::icon(ui, Icon::Search, 15.0, pal.muted);
+                                    ui.add_space(1.0);
+                                    ui.add(TextEdit::singleline(&mut new_query).frame(egui::Frame::NONE).desired_width(search_w - 66.0).font(pal.body(13.4)).hint_text(RichText::new(tr(lang, "Search sessions…", "搜索会话…", "搜尋工作階段…")).size(13.2).color(pal.dim)).text_color(pal.text));
+                                });
+                            });
+                    });
+                    let shown = items
+                        .iter()
+                        .filter(|s| session_matches(s, &new_query))
+                        .count();
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        egui::Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(25, 23, 37, 190))
+                            .stroke(Stroke::new(1.0, pal.line))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(9, 5))
+                            .show(ui, |ui| {
+                                ui.add(egui::Label::new(RichText::new(format!("{shown} / {}", items.len())).font(pal.mono(11.2)).color(pal.text2)));
+                            });
+                    });
+                });
+                ui.add_space(12.0);
+
+                if let Some(err) = &error {
+                    egui::Frame::new()
+                        .fill(alpha(pal.red, 14))
+                        .stroke(Stroke::new(1.0, alpha(pal.red, 70)))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::same(14))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                paint_icon(ui.painter(), egui::Rect::from_min_size(ui.cursor().min, Vec2::splat(16.0)), Icon::Alert, pal.red);
+                                ui.add_space(20.0);
+                                ui.add(egui::Label::new(RichText::new(err).size(12.5).color(pal.red)));
+                            });
+                        });
+                    ui.add_space(10.0);
+                }
+                if loading && items.is_empty() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(50.0);
+                        widgets::spinner(ui, 28.0);
+                        ui.add_space(8.0);
+                        ui.add(egui::Label::new(RichText::new(tr(lang, "Scanning saved sessions…", "正在扫描已保存的会话…", "正在掃描已儲存的工作階段…")).size(12.5).color(pal.muted)));
+                        ui.add_space(50.0);
+                    });
+                    return;
+                }
+                let filtered: Vec<&SessionInfo> = items.iter().filter(|s| session_matches(s, &new_query)).collect();
+                if filtered.is_empty() {
+                    egui::Frame::new()
+                        .fill(alpha(pal.surface, 190))
+                        .stroke(Stroke::new(1.0, pal.line))
+                        .corner_radius(CornerRadius::same(16))
+                        .inner_margin(Margin::same(20))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            empty_state(
+                                ui,
+                                Icon::Sessions,
+                                if items.is_empty() {
+                                    tr(lang, "No saved sessions yet", "还没有保存的会话", "還沒有儲存的工作階段")
+                                } else {
+                                    tr(lang, "No sessions match", "没有匹配的会话", "沒有符合的工作階段")
+                                },
+                                tr(lang, "Start a conversation and it will appear here.", "开始一次对话后，会话会出现在这里。", "開始一次對話後，工作階段會出現在這裡。"),
+                            );
+                        });
+                    return;
+                }
+                for s in filtered {
+                    let active = active_file.as_deref() == Some(s.path.as_str());
+                    let resp = session_card(ui, &pal, lang, s, active, loading);
+                    if let Some(a) = resp {
+                        action = Some(a);
+                    }
+                    ui.add_space(8.0);
+                }
+                ui.add_space(18.0);
+            });
+        });
+
+        if new_query != query {
+            self.sessions.query = new_query;
+        }
+        if refresh {
+            self.spawn_sessions(ctx);
+        }
+        if new_session {
+            self.new_session(ctx);
+        }
+        if let Some(act) = action {
+            match act {
+                SessionAction::Open(s) => {
+                    self.resume_session(ctx, s.path, s.cwd);
+                }
+                SessionAction::Delete(s) => {
+                    let title = s.title.clone();
+                    self.open_confirm(
+                        ctx,
+                        &tr(lang, "Delete this session?", "删除这个会话？", "刪除這個工作階段？"),
+                        &format!("{}: {}\n{}", tr(lang, "This removes the transcript and its local artifacts", "这会删除对话记录及其本地附件", "這會刪除對話記錄及其本機附件"), title, s.path),
+                        tr(lang, "Delete", "删除", "刪除"),
+                        crate::app::ConfirmAction::DeleteSession { path: s.path, title: s.title },
+                        true,
+                    );
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Models
+    // ------------------------------------------------------------------
+    pub(crate) fn render_models_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let pal = self.pal;
+        let lang = self.lang;
+        if !self.settings.omp_loaded && !self.settings.omp_loading && self.settings.omp_error.is_none() {
+            self.spawn_omp_config(ctx);
+        }
+        if self.chat.ready && !self.chat.closed && !self.models.login_loaded && !self.models.login_loading && !self.chat.initialized {
+            // wait until bootstrap completes
+        } else if self.chat.ready && !self.chat.closed && !self.models.login_loaded && !self.models.login_loading {
+            self.load_login_providers(ctx);
+        }
+        if self.models.catalog.is_none() && !self.models.loading && self.models.error.is_none() {
+            self.spawn_models(ctx);
+        }
+
+        let mut model_pick: Option<(String, String, String)> = None;
+        let mut provider_pick: Option<String> = None;
+        let mut provider_login: Option<(String, String)> = None;
+        let mut account_logout: Option<(String, Value)> = None;
+        let mut refresh_catalog = false;
+        let mut edit_roles = false;
+        let mut query = self.models.query.clone();
+        let mut new_query = query.clone();
+        let provider_filter = self.models.provider_filter.clone();
+        let catalog = self.models.catalog.clone();
+        let loading = self.models.loading;
+        let refreshing = self.models.refreshing;
+        let error = self.models.error.clone();
+        let login_providers = self.models.login_providers.clone();
+        let accounts = self.models.accounts.clone();
+        let login_loading = self.models.login_loading;
+        let login_error = self.models.login_error.clone();
+        let login_pending = self.models.login_pending.clone();
+        let current_model = self.chat.model.clone();
+        let roles_value = self.settings.omp_all.get("modelRoles").cloned();
+        let show_more = self.login_more_open;
+
+        ScrollArea::vertical().id_salt("models-page").auto_shrink([false, false]).show(ui, |ui| {
+            ui.add_space(26.0);
+            page_column(ui, 1140.0, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.add(egui::Label::new(RichText::new(tr(lang, "Models", "模型", "模型")).font(pal.display(33.0)).color(pal.text)));
+                        ui.add_space(4.0);
+                        widgets::paragraph(ui, tr(lang, "The live catalog omp resolved from your config, credentials, and gateways.", "omp 根据你的配置、凭据和网关解析出的实时模型目录。", "omp 根據你的設定、憑證與閘道解析出的即時模型目錄。"), 13.2, pal.muted, 820.0);
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if button_icon(
+                            ui,
+                            Some(Icon::Refresh),
+                            if refreshing { tr(lang, "Refreshing…", "刷新中…", "重新整理中…") } else { tr(lang, "Refresh catalog", "刷新目录", "重新整理目錄") },
+                            ButtonKind::Secondary,
+                            !refreshing && !loading,
+                        ).clicked() {
+                            refresh_catalog = true;
+                        }
+                    });
+                });
+                ui.add_space(15.0);
+
+                let total = catalog.as_ref().map(|c| c.total).unwrap_or(0);
+                let provider_count = catalog.as_ref().map(|c| c.providers.len()).unwrap_or(0);
+                let reasoning = catalog.as_ref().map(|c| c.models.iter().filter(|m| m.reasoning).count()).unwrap_or(0);
+                let cur_name = current_model.as_ref().map(|m| m.label()).unwrap_or_else(|| tr(lang, "No model", "无模型", "無模型").into());
+                let cur_name = crate::pages::truncate(&cur_name, 24);
+                let avail = ui.available_width();
+                let cw = ((avail - 62.0) / 4.0).max(140.0);
+                ui.horizontal(|ui| {
+                    stat_card(ui, cw, tr(lang, "MODEL CATALOG", "模型目录", "模型目錄"), &if catalog.is_some() { format_int(total as u64) } else { "—".into() }, tr(lang, "models", "个模型", "個模型"), true);
+                    ui.add_space(10.0);
+                    stat_card(ui, cw, tr(lang, "PROVIDERS", "提供商", "供應商"), &if catalog.is_some() { provider_count.to_string() } else { "—".into() }, "", false);
+                    ui.add_space(10.0);
+                    stat_card(ui, cw, tr(lang, "REASONING", "推理模型", "推理模型"), &if catalog.is_some() { reasoning.to_string() } else { "—".into() }, "", false);
+                    ui.add_space(10.0);
+                    stat_card(ui, cw, tr(lang, "MODEL", "当前模型", "目前模型"), &cur_name, "", false);
+                });
+                ui.add_space(16.0);
+
+                if let Some(err) = &error {
+                    error_card(ui, &pal, &tr(lang, "Catalog error", "目录加载失败", "目錄載入失敗"), err, &mut refresh_catalog);
+                    ui.add_space(10.0);
+                }
+
+                let right_w = 328.0;
+                let left_w = (avail - right_w - 14.0).max(420.0);
+                ui.horizontal_top(|ui| {
+                    // Catalog panel (explicit vertical layout: Frame inherits its parent's layout).
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(left_w, 0.0),
+                        egui::Layout::top_down(Align::Min),
+                        |ui| {
+                    ui.set_width(left_w);
+                    egui::Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 232))
+                        .stroke(Stroke::new(1.0, pal.line))
+                        .corner_radius(CornerRadius::same(15))
+                        .inner_margin(Margin::same(16))
+                        .show(ui, |ui| {
+                            ui.set_width(left_w - 32.0);
+                            ui.add(egui::Label::new(RichText::new(tr(lang, "Model catalog", "模型目录", "模型目錄")).font(pal.display(17.5)).color(pal.text)));
+                            ui.add_space(4.0);
+                            widgets::paragraph(ui, tr(lang, "Click a model to switch the active session to it.", "点击模型即可将当前会话切换到该模型。", "點擊模型即可將目前工作階段切換至該模型。"), 12.2, pal.muted, left_w - 36.0);
+                            ui.add_space(10.0);
+                            ui.scope(|ui| {
+                                ui.spacing_mut().interact_size.y = 24.0;
+                                egui::Frame::new()
+                                    .fill(Color32::from_rgb(11, 10, 18))
+                                    .stroke(Stroke::new(1.0, pal.line))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::symmetric(11, 6))
+                                    .show(ui, |ui| {
+                                        ui.set_width(left_w - 58.0);
+                                        ui.horizontal(|ui| {
+                                            widgets::icon(ui, Icon::Search, 15.0, pal.muted);
+                                            ui.add_space(1.0);
+                                            ui.add(TextEdit::singleline(&mut new_query).frame(egui::Frame::NONE).desired_width(left_w - 90.0).font(pal.body(13.4)).hint_text(RichText::new(tr(lang, "Filter provider or model…", "筛选提供商或模型…", "篩選供應商或模型…")).size(13.2).color(pal.dim)).text_color(pal.text));
+                                        });
+                                    });
+                            });
+                            ui.add_space(9.0);
+                            // Provider chips
+                            ui.horizontal_wrapped(|ui| {
+                                let all_lbl = format!("{} {}", tr(lang, "All", "全部", "全部"), catalog.as_ref().map(|c| c.total).unwrap_or(0));
+                                if chip(ui, Icon::Models, &all_lbl, provider_filter.is_none(), false, true, "").clicked() {
+                                    provider_pick = Some(String::new());
+                                }
+                                if let Some(cat) = &catalog {
+                                    let mut provs: Vec<(&String, &usize)> = cat.providers.iter().collect();
+                                    provs.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+                                    for (p, count) in provs.into_iter().take(8) {
+                                        let label = format!("{p} {count}");
+                                        if chip(ui, Icon::Models, &label, provider_filter.as_deref() == Some(p.as_str()), false, true, "").clicked() {
+                                            provider_pick = Some(p.clone());
+                                        }
+                                    }
+                                }
+                            });
+                            ui.add_space(6.0);
+                            if loading && catalog.is_none() {
+                                ui.vertical_centered(|ui| {
+                                    ui.add_space(30.0);
+                                    widgets::spinner(ui, 26.0);
+                                    ui.add_space(6.0);
+                                    ui.add(egui::Label::new(RichText::new(tr(lang, "Loading models from omp…", "正在从 omp 加载模型…", "正在從 omp 載入模型…")).size(12.0).color(pal.muted)));
+                                    ui.add_space(30.0);
+                                });
+                            } else if let Some(cat) = &catalog {
+                                let q = new_query.trim().to_ascii_lowercase();
+                                let filtered: Vec<&ModelInfo> = cat
+                                    .models
+                                    .iter()
+                                    .filter(|m| {
+                                        if let Some(pf) = &provider_filter {
+                                            if !pf.is_empty() && &m.provider != pf {
+                                                return false;
+                                            }
+                                        }
+                                        q.is_empty()
+                                            || m.name.to_ascii_lowercase().contains(&q)
+                                            || m.id.to_ascii_lowercase().contains(&q)
+                                            || m.provider.to_ascii_lowercase().contains(&q)
+                                    })
+                                    .collect();
+                                if filtered.is_empty() {
+                                    ui.add_space(24.0);
+                                    ui.vertical_centered(|ui| {
+                                        ui.add(egui::Label::new(RichText::new(tr(lang, "No model matches this filter.", "没有匹配的模型。", "沒有符合的模型。")).size(12.5).color(pal.muted)));
+                                    });
+                                    ui.add_space(24.0);
+                                } else {
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(left_w - 32.0, 500.0),
+                                        egui::Layout::top_down(Align::Min),
+                                        |ui| {
+                                            ui.set_width(left_w - 32.0);
+                                            ScrollArea::vertical().id_salt("catalog-list").auto_shrink([false, false]).show(ui, |ui| {
+                                                for m in filtered {
+                                                    let is_cur = current_model
+                                                        .as_ref()
+                                                        .map(|c| c.provider == m.provider && c.id == m.id)
+                                                        .unwrap_or(false);
+                                                    if model_row(ui, &pal, lang, m, is_cur, left_w - 32.0).clicked() {
+                                                        model_pick = Some((m.provider.clone(), m.id.clone(), m.display_name()));
+                                                    }
+                                                    ui.add_space(4.0);
+                                                }
+                                            });
+                                        },
+                                    );
+                                }
+                            }
+                        });
+                        },
+                    );
+                    ui.add_space(14.0);
+                    // Right column: roles + sign-in
+                    ui.vertical(|ui| {
+                        ui.set_width(right_w);
+                        egui::Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 232))
+                            .stroke(Stroke::new(1.0, pal.line))
+                            .corner_radius(CornerRadius::same(15))
+                            .inner_margin(Margin::same(16))
+                            .show(ui, |ui| {
+                                ui.set_width(right_w - 32.0);
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::Label::new(RichText::new(tr(lang, "Model roles", "模型角色", "模型角色")).font(pal.display(17.5)).color(pal.text)));
+                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                        if button_icon(ui, Some(Icon::Edit), tr(lang, "omp settings", "omp 设置", "omp 設定"), ButtonKind::Ghost, true).clicked() {
+                                            edit_roles = true;
+                                        }
+                                    });
+                                });
+                                ui.add_space(4.0);
+                                widgets::paragraph(ui, tr(lang, "Roles omp uses for lightweight, planning, and specialist work. Edit them in Settings or config.yml.", "omp 用于轻量任务、规划与专项工作的角色。可在设置或 config.yml 中编辑。", "omp 用於輕量任務、規劃與專項工作的角色。可在設定或 config.yml 中編輯。"), 12.1, pal.muted, right_w - 36.0);
+                                ui.add_space(8.0);
+                                if !self.settings.omp_loaded && self.settings.omp_loading {
+                                    ui.horizontal(|ui| {
+                                        widgets::spinner(ui, 14.0);
+                                        ui.add(egui::Label::new(RichText::new(tr(lang, "Loading omp settings…", "正在加载 omp 设置…", "正在載入 omp 設定…")).size(11.5).color(pal.muted)));
+                                    });
+                                } else if let Some(err) = &self.settings.omp_error {
+                                    ui.add(egui::Label::new(RichText::new(err).size(11.2).color(pal.red)));
+                                } else {
+                                    let roles = roles_value.as_ref().and_then(|v| v.get("value")).and_then(Value::as_object);
+                                    for (role, en, cn, tw) in [
+                                        ("smol", "Smol / fast", "轻量 / 快速", "輕量 / 快速"),
+                                        ("slow", "Slow / deep", "深度 / 慢速", "深度 / 慢速"),
+                                        ("plan", "Plan", "规划", "規劃"),
+                                        ("default", "Default", "默认", "預設"),
+                                        ("vision", "Vision", "视觉", "視覺"),
+                                        ("commit", "Commit messages", "提交信息", "提交訊息"),
+                                        ("title", "Session titles", "会话标题", "工作階段標題"),
+                                        ("memory", "Memory", "记忆", "記憶"),
+                                        ("advisor", "Advisor", "顾问", "顧問"),
+                                        ("task", "Task agents", "任务子智能体", "任務子智慧體"),
+                                    ] {
+                                        role_row(ui, &pal, lang, role, tr(lang, en, cn, tw), roles);
+                                    }
+                                }
+                            });
+                        ui.add_space(12.0);
+                        egui::Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 232))
+                            .stroke(Stroke::new(1.0, pal.line))
+                            .corner_radius(CornerRadius::same(15))
+                            .inner_margin(Margin::same(16))
+                            .show(ui, |ui| {
+                                ui.set_width(right_w - 32.0);
+                                ui.add(egui::Label::new(RichText::new(tr(lang, "Provider sign-in", "厂商登录", "供應商登入")).font(pal.display(17.5)).color(pal.text)));
+                                ui.add_space(4.0);
+                                widgets::paragraph(ui, tr(lang, "Sign in to gateways and accounts omp can use. Browser, OAuth and key prompts appear as dialogs.", "登录 omp 可用的网关与账号。浏览器、OAuth 与密钥输入会以对话框呈现。", "登入 omp 可用的閘道與帳號。瀏覽器、OAuth 與金鑰輸入會以對話框呈現。"), 12.1, pal.muted, right_w - 36.0);
+                                ui.add_space(8.0);
+                                if let Some(pending) = &login_pending {
+                                    ui.horizontal(|ui| {
+                                        widgets::spinner(ui, 14.0);
+                                        ui.add(egui::Label::new(RichText::new(format!("{} {pending}…", tr(lang, "Waiting for sign-in", "等待登录", "等待登入"))).size(11.5).color(pal.amber)));
+                                    });
+                                }
+                                if let Some(err) = &login_error {
+                                    ui.add_space(4.0);
+                                    ui.add(egui::Label::new(RichText::new(err).size(11.3).color(pal.red)));
+                                    if button(ui, tr(lang, "Retry", "重试", "重試"), ButtonKind::Secondary, true).clicked() {
+                                        self.models.login_loaded = false;
+                                    }
+                                }
+                                if login_loading && login_providers.is_empty() {
+                                    ui.horizontal(|ui| {
+                                        widgets::spinner(ui, 14.0);
+                                        ui.add(egui::Label::new(RichText::new(tr(lang, "Loading providers…", "正在加载提供商…", "正在載入供應商…")).size(11.5).color(pal.muted)));
+                                    });
+                                } else {
+                                    let mut provs = login_providers.clone();
+                                    provs.sort_by(|a, b| {
+                                        let aa = a.get("authenticated").and_then(Value::as_bool).unwrap_or(false);
+                                        let ba = b.get("authenticated").and_then(Value::as_bool).unwrap_or(false);
+                                        ba.cmp(&aa)
+                                    });
+                                    provs.retain(|p| p.get("available").and_then(Value::as_bool).unwrap_or(true));
+                                    let primary_n = provs.len().min(8);
+                                    ui.horizontal_wrapped(|ui| {
+                                        for p in provs.iter().take(if show_more { provs.len() } else { primary_n }) {
+                                            let id = p.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                                            let name = p.get("name").and_then(Value::as_str).unwrap_or(&id).to_string();
+                                            let authed = p.get("authenticated").and_then(Value::as_bool).unwrap_or(false);
+                                            let label = if authed { format!("✓ {name}") } else { name.clone() };
+                                            if chip(ui, if authed { Icon::Check } else { Icon::Plus }, &label, authed, false, login_pending.is_none(), "").clicked() {
+                                                provider_login = Some((id, name));
+                                            }
+                                        }
+                                    });
+                                    if provs.len() > primary_n {
+                                        let more_label = if show_more {
+                                            tr(lang, "Fewer providers", "收起提供商", "收合供應商").to_string()
+                                        } else {
+                                            format!("{} ({})", tr(lang, "More providers", "更多提供商", "更多供應商"), provs.len() - primary_n)
+                                        };
+                                        if button(ui, &more_label, ButtonKind::Ghost, true).clicked() {
+                                            self.login_more_open = !show_more;
+                                        }
+                                    }
+                                    if !accounts.is_empty() {
+                                        ui.add_space(8.0);
+                                        widgets::eyebrow(ui, tr(lang, "ACCOUNTS", "已登录账号", "已登入帳號"), pal.dim);
+                                        ui.add_space(4.0);
+                                        for a in &accounts {
+                                            ui.horizontal(|ui| {
+                                                let label = a
+                                                    .get("label")
+                                                    .or_else(|| a.get("providerName"))
+                                                    .or_else(|| a.get("provider"))
+                                                    .and_then(Value::as_str)
+                                                    .unwrap_or("account")
+                                                    .to_string();
+                                                ui.add(egui::Label::new(RichText::new(label).size(12.0).color(pal.text)));
+                                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                    if button(ui, tr(lang, "Sign out", "退出登录", "登出"), ButtonKind::Ghost, true).clicked() {
+                                                        let provider = a.get("provider").and_then(Value::as_str).unwrap_or("").to_string();
+                                                        let cred = a.get("credentialId").cloned().unwrap_or(Value::Null);
+                                                        account_logout = Some((provider, cred));
+                                                    }
+                                                });
+                                            });
+                                        }
+                                    }
+                                }
+                            });
+                    });
+                });
+                ui.add_space(20.0);
+            });
+        });
+
+        if new_query != query {
+            query = new_query.clone();
+            self.models.query = new_query;
+        }
+        if let Some(f) = provider_pick {
+            self.models.provider_filter = if f.is_empty() { None } else { Some(f) };
+        }
+        if refresh_catalog {
+            self.spawn_models_refresh(ctx);
+        }
+        if edit_roles {
+            self.view = View::Settings;
+            self.settings.tab = SettingsTab::Omp;
+            self.settings.omp_query = "modelRoles".into();
+            self.on_view_enter(ctx);
+        }
+        if let Some((provider, id, name)) = model_pick {
+            self.send_rpc(
+                ctx,
+                serde_json::json!({"type": "set_model", "provider": provider, "modelId": id}),
+                RpcKind::SetModel { provider, id, name },
+                30000,
+            );
+        }
+        if let Some((id, name)) = provider_login {
+            if self.models.login_pending.is_some() {
+                self.toast(tr(lang, "A sign-in is already in progress", "已有登录正在进行", "已有登入正在進行"), ToastKind::Info);
+            } else if self.session.is_none() || self.chat.closed {
+                self.toast(tr(lang, "No active omp session", "没有活动的 omp 会话", "沒有作用中的 omp 工作階段"), ToastKind::Warning);
+            } else {
+                self.models.login_pending = Some(name.clone());
+                self.models.login_error = None;
+                self.toast(format!("{} {name}…", tr(lang, "Waiting for sign-in", "等待登录", "等待登入")), ToastKind::Info);
+                self.send_rpc(ctx, serde_json::json!({"type": "login", "providerId": id}), RpcKind::Login { provider_name: name }, 0);
+            }
+        }
+        if let Some((provider, cred)) = account_logout {
+            self.send_rpc(ctx, serde_json::json!({"type": "logout", "providerId": provider, "credentialId": cred}), RpcKind::Logout, 20000);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Usage
+    // ------------------------------------------------------------------
+    pub(crate) fn render_usage_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let pal = self.pal;
+        let lang = self.lang;
+        if !self.usage.loaded && !self.usage.loading {
+            self.spawn_usage(ctx);
+        }
+        let mut refresh = false;
+        let usage = self.usage.usage.clone();
+        let stats = self.usage.stats.clone();
+        let errors = self.usage.errors.clone();
+        let loading = self.usage.loading;
+        let fetched_at = self.usage.fetched_at;
+
+        ScrollArea::vertical().id_salt("usage-page").auto_shrink([false, false]).show(ui, |ui| {
+            ui.add_space(26.0);
+            page_column(ui, 1140.0, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.add(egui::Label::new(RichText::new(tr(lang, "Usage", "用量", "用量")).font(pal.display(33.0)).color(pal.text)));
+                        ui.add_space(4.0);
+                        widgets::paragraph(ui, tr(lang, "Token spend, request history and provider limits reported by omp.", "omp 报告的 Token 花费、请求记录与提供商额度。", "omp 回報的 Token 花費、請求記錄與供應商額度。"), 13.2, pal.muted, 820.0);
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if button_icon(ui, Some(Icon::Refresh), tr(lang, "Refresh", "刷新", "重新整理"), ButtonKind::Secondary, !loading).clicked() {
+                            refresh = true;
+                        }
+                    });
+                });
+                ui.add_space(15.0);
+
+                for e in &errors {
+                    error_card(ui, &pal, tr(lang, "Usage report error", "用量报告错误", "用量報告錯誤"), e, &mut refresh);
+                    ui.add_space(8.0);
+                }
+                if loading && usage.is_none() && stats.is_none() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(50.0);
+                        widgets::spinner(ui, 28.0);
+                        ui.add_space(8.0);
+                        ui.add(egui::Label::new(RichText::new(tr(lang, "Asking omp for usage and stats…", "正在向 omp 查询用量与统计…", "正在向 omp 查詢用量與統計…")).size(12.5).color(pal.muted)));
+                        ui.add_space(50.0);
+                    });
+                    return;
+                }
+
+                let overall = stats.as_ref().and_then(|s| s.get("overall")).and_then(Value::as_object);
+                let by_model: Vec<Value> = stats
+                    .as_ref()
+                    .and_then(|s| s.get("byModel"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(o) = overall {
+                    let f = |k: &str| o.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+                    let input = f("totalInputTokens");
+                    let output = f("totalOutputTokens");
+                    let total_tok = input + output;
+                    let cache_save = o.get("cacheSavings").and_then(Value::as_f64).unwrap_or(f("cacheRate"));
+                    let avail = ui.available_width();
+                    let cw = ((avail - 62.0) / 4.0).max(140.0);
+                    ui.horizontal(|ui| {
+                        stat_card(ui, cw, tr(lang, "SPEND", "花费", "花費"), &format_cost(f("totalCost")), "", true);
+                        ui.add_space(10.0);
+                        let req = o.get("totalRequests").and_then(Value::as_u64).unwrap_or(0);
+                        let failed = o.get("failedRequests").and_then(Value::as_u64).unwrap_or(0);
+                        stat_card(ui, cw, tr(lang, "REQUESTS", "请求数", "請求數"), &format_int(req), &format!("{} {failed}", tr(lang, "failed", "失败", "失敗")), false);
+                        ui.add_space(10.0);
+                        let cache_read = o.get("totalCacheReadTokens").and_then(Value::as_u64).unwrap_or(0);
+                        stat_card(ui, cw, tr(lang, "TOKENS", "Token", "Token"), &format_compact(total_tok as u64), &format!("cache {}", format_compact(cache_read)), false);
+                        ui.add_space(10.0);
+                        stat_card(ui, cw, tr(lang, "CACHE SAVINGS", "缓存节省", "快取節省"), &format!("{:.1}%", cache_save * 100.0), "", false);
+                    });
+                    ui.add_space(18.0);
+                } else if !loading {
+                    egui::Frame::new()
+                        .fill(alpha(pal.surface, 190))
+                        .stroke(Stroke::new(1.0, pal.line))
+                        .corner_radius(CornerRadius::same(15))
+                        .inner_margin(Margin::same(16))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            empty_state(ui, Icon::Usage, tr(lang, "No stats yet", "还没有统计数据", "還沒有統計資料"), tr(lang, "Run a few prompts and omp will record request and token totals here.", "运行几次提问后，omp 会在这里记录请求与 Token 统计。", "執行幾次提問後，omp 會在這裡記錄請求與 Token 統計。"));
+                        });
+                    ui.add_space(14.0);
+                }
+
+                let avail = ui.available_width();
+                let left_w = (avail * 0.47 - 7.0).max(380.0);
+                let right_w = avail - left_w - 14.0;
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(Vec2::new(left_w, 0.0), egui::Layout::top_down(Align::Min), |ui| {
+                        ui.set_width(left_w);
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Label::new(RichText::new(tr(lang, "Limits", "额度限制", "額度限制")).font(pal.display(18.0)).color(pal.text)));
+                            if let Some(g) = usage.as_ref().and_then(|u| u.get("generatedAt")).and_then(Value::as_u64) {
+                                ui.add(egui::Label::new(RichText::new(backend::rel_time(g, lang)).size(10.8).color(pal.dim)));
+                            }
+                        });
+                        ui.add_space(8.0);
+                        report_section(ui, &pal, lang, usage.as_ref());
+                        if let Some(u) = &usage {
+                            raw_json_block(ui, &pal, "usage", u);
+                        }
+                        ui.add_space(10.0);
+                    });
+                    ui.add_space(14.0);
+                    ui.allocate_ui_with_layout(Vec2::new(right_w, 0.0), egui::Layout::top_down(Align::Min), |ui| {
+                        ui.set_width(right_w);
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Label::new(RichText::new(tr(lang, "Stats by model", "按模型统计", "依模型統計")).font(pal.display(18.0)).color(pal.text)));
+                            if let Some(ts) = overall.and_then(|o| o.get("lastTimestamp")).and_then(Value::as_u64) {
+                                ui.add(egui::Label::new(RichText::new(backend::rel_time(ts, lang)).size(10.8).color(pal.dim)));
+                            }
+                        });
+                        ui.add_space(8.0);
+                        if by_model.is_empty() {
+                            egui::Frame::new()
+                                .fill(alpha(pal.surface, 190))
+                                .stroke(Stroke::new(1.0, pal.line))
+                                .corner_radius(CornerRadius::same(15))
+                                .inner_margin(Margin::same(16))
+                                .show(ui, |ui| {
+                                    ui.set_width(right_w - 32.0);
+                                    empty_state(ui, Icon::Usage, tr(lang, "No model spend yet", "还没有模型花费", "還沒有模型花費"), tr(lang, "omp stats will list per-model cost here.", "omp stats 会在这里列出各模型的费用。", "omp stats 會在這裡列出各模型的費用。"));
+                                });
+                        } else {
+                            let mut sorted = by_model.clone();
+                            sorted.sort_by(|a, b| {
+                                let ac = a.get("totalCost").and_then(Value::as_f64).unwrap_or(0.0);
+                                let bc = b.get("totalCost").and_then(Value::as_f64).unwrap_or(0.0);
+                                bc.partial_cmp(&ac).unwrap_or(std::cmp::Ordering::Equal)
+                            });
+                            egui::Frame::new()
+                                .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 232))
+                                .stroke(Stroke::new(1.0, pal.line))
+                                .corner_radius(CornerRadius::same(15))
+                                .inner_margin(Margin::symmetric(14, 6))
+                                .show(ui, |ui| {
+                                    ui.set_width(right_w - 28.0);
+                                    for (idx, m) in sorted.iter().take(16).enumerate() {
+                                        let model = m.get("model").and_then(Value::as_str).unwrap_or("unknown");
+                                        let provider = m.get("provider").and_then(Value::as_str).unwrap_or("");
+                                        let req = m.get("totalRequests").and_then(Value::as_u64).unwrap_or(0);
+                                        let cache = m.get("cacheRate").and_then(Value::as_f64).unwrap_or(0.0) * 100.0;
+                                        let tok = m.get("totalInputTokens").and_then(Value::as_u64).unwrap_or(0) + m.get("totalOutputTokens").and_then(Value::as_u64).unwrap_or(0);
+                                        let cost = m.get("totalCost").and_then(Value::as_f64).unwrap_or(0.0);
+                                        if idx > 0 {
+                                            ui.separator();
+                                        }
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.add(egui::Label::new(RichText::new(model).size(12.8).color(pal.text)));
+                                                ui.add(egui::Label::new(RichText::new(format!("{provider} · {} · cache {:.0}%", tr(lang, "{n} req", "{n} 次请求", "{n} 次請求").replace("{n}", &req.to_string()), cache)).size(10.8).color(pal.muted)));
+                                            });
+                                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.add(egui::Label::new(RichText::new(format_cost(cost)).size(12.4).color(pal.text)));
+                                                    ui.add(egui::Label::new(RichText::new(format!("{} tok", format_compact(tok))).size(10.5).color(pal.muted)));
+                                                });
+                                            });
+                                        });
+                                        ui.add_space(6.0);
+                                    }
+                                });
+                        }
+                        if let Some(s) = &stats {
+                            raw_json_block(ui, &pal, "stats", s);
+                        }
+                        ui.add_space(10.0);
+                    });
+                });
+                if fetched_at > 0 {
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(RichText::new(format!("{} · {}", tr(lang, "Fetched", "获取于", "取得於"), backend::rel_time(fetched_at, lang))).size(10.8).color(pal.dim)));
+                }
+                ui.add_space(20.0);
+            });
+        });
+        if refresh {
+            self.usage.loaded = false;
+            self.spawn_usage(ctx);
+        }
+    }
+}
+
+fn session_matches(s: &SessionInfo, query: &str) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    q.is_empty()
+        || s.title.to_ascii_lowercase().contains(&q)
+        || s.preview.to_ascii_lowercase().contains(&q)
+        || s.cwd.to_ascii_lowercase().contains(&q)
+        || s.model.to_ascii_lowercase().contains(&q)
+}
+
+enum SessionAction {
+    Open(SessionInfo),
+    Delete(SessionInfo),
+}
+
+fn session_card(
+    ui: &mut Ui,
+    pal: &Palette,
+    lang: Lang,
+    s: &SessionInfo,
+    active: bool,
+    busy: bool,
+) -> Option<SessionAction> {
+    let mut act: Option<SessionAction> = None;
+    let w = ui.available_width();
+    let fill = if active { Color32::from_rgb(18, 15, 29) } else { Color32::from_rgba_unmultiplied(14, 13, 22, 225) };
+    let stroke = if active { Stroke::new(1.0, alpha(pal.accent, 110)) } else { Stroke::new(1.0, pal.line) };
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(13))
+        .inner_margin(Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            ui.set_width(w - 34.0);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(w - 220.0);
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(RichText::new(&s.title).size(14.0).color(pal.text)));
+                        if active {
+                            badge(ui, tr(lang, "CURRENT", "当前", "目前"), pal.accent2);
+                        }
+                    });
+                    if !s.preview.is_empty() {
+                        ui.add_space(2.0);
+                        ui.add(egui::Label::new(RichText::new(truncate(&s.preview, 150)).size(11.8).color(pal.muted)));
+                    }
+                    ui.add_space(5.0);
+                    let meta = format!(
+                        "{} · {} · {} · {}",
+                        if s.cwd.is_empty() { "—".to_string() } else { pretty_path(Path::new(&s.cwd)) },
+                        if s.model.is_empty() { tr(lang, "unknown model", "未知模型", "未知模型") } else { &s.model },
+                        backend::rel_time(s.updated, lang),
+                        format_size(s.size)
+                    );
+                    ui.add(egui::Label::new(RichText::new(meta).size(10.8).color(pal.dim)));
+                });
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if icon_button(ui, Icon::Trash, false, !active && !busy, tr(lang, "Delete session", "删除会话", "刪除工作階段")).clicked() {
+                        act = Some(SessionAction::Delete(s.clone()));
+                    }
+                    if button_icon(ui, Some(Icon::ChevronRight), tr(lang, "Open", "打开", "開啟"), if active { ButtonKind::Secondary } else { ButtonKind::Secondary }, !busy).clicked() {
+                        act = Some(SessionAction::Open(s.clone()));
+                    }
+                });
+            });
+        });
+    act
+}
+
+fn model_row(ui: &mut Ui, pal: &Palette, lang: Lang, m: &ModelInfo, selected: bool, width: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 56.0), Sense::click());
+    let hover = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.1);
+    let fill = if selected {
+        alpha(pal.accent, 20)
+    } else if hover > 0.0 {
+        Color32::from_rgb(20, 18, 32)
+    } else {
+        Color32::from_rgba_unmultiplied(17, 16, 27, 150)
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(11), fill);
+    ui.painter().rect_stroke(rect, CornerRadius::same(11), Stroke::new(1.0, if selected { alpha(pal.accent, 90) } else { alpha(pal.line, 180) }), StrokeKind::Inside);
+    let letter = m.provider.chars().next().unwrap_or('?').to_ascii_uppercase().to_string();
+    let tile = egui::Rect::from_min_size(egui::Pos2::new(rect.left() + 10.0, rect.center().y - 15.0), Vec2::splat(30.0));
+    ui.painter().rect_filled(tile, CornerRadius::same(9), alpha(pal.surface3, 220));
+    ui.painter().rect_stroke(tile, CornerRadius::same(9), Stroke::new(1.0, pal.line), StrokeKind::Inside);
+    let lg = ui.painter().layout_no_wrap(letter, pal.display(14.0), pal.accent2);
+    ui.painter().galley(tile.center() - lg.size() / 2.0, lg, pal.accent2);
+    let name = m.display_name();
+    let ng = ui.painter().layout_no_wrap(truncate(&name, 46), FontId::new(13.0, egui::FontFamily::Proportional), pal.text);
+    ui.painter().galley(egui::Pos2::new(tile.right() + 10.0, rect.top() + 10.0), ng, pal.text);
+    let idg = ui.painter().layout_no_wrap(truncate(&m.selector(), 54), pal.mono(10.5), pal.muted);
+    ui.painter().galley(egui::Pos2::new(tile.right() + 10.0, rect.top() + 31.0), idg, pal.muted);
+    // Right badges
+    let mut x = rect.right() - 10.0;
+    let draw_badge = |text: &str, color: Color32, x: &mut f32| {
+        let g = ui.painter().layout_no_wrap(text.to_string(), FontId::new(10.0, egui::FontFamily::Proportional), color);
+        let w = g.size().x + 14.0;
+        *x -= w;
+        let r = egui::Rect::from_min_size(egui::Pos2::new(*x, rect.center().y - 9.0), Vec2::new(w, 18.0));
+        ui.painter().rect_filled(r, CornerRadius::same(6), alpha(color, 20));
+        ui.painter().rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, alpha(color, 60)), StrokeKind::Inside);
+        ui.painter().galley(egui::Pos2::new(r.center().x - g.size().x / 2.0, r.center().y - g.size().y / 2.0), g, color);
+        *x -= 6.0;
+    };
+    if selected {
+        draw_badge(tr(lang, "ACTIVE", "当前", "目前"), pal.accent2, &mut x);
+    }
+    if let Some(cw) = m.context_window {
+        draw_badge(&format_compact(cw), pal.muted, &mut x);
+    }
+    if m.reasoning {
+        draw_badge(tr(lang, "Reasoning", "推理", "推理"), pal.accent2, &mut x);
+    }
+    if m.image {
+        draw_badge("image", pal.blue, &mut x);
+    }
+    if !m.thinking_levels.is_empty() {
+        draw_badge(&format!("{} {}", m.thinking_levels.len(), tr(lang, "levels", "档", "檔")), pal.muted, &mut x);
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+fn role_row(ui: &mut Ui, pal: &Palette, lang: Lang, key: &str, label: &str, roles: Option<&serde_json::Map<String, Value>>) {
+    let value = roles.and_then(|r| r.get(key)).map(|v| match v {
+        Value::String(s) => s.clone(),
+        Value::Object(o) => o
+            .get("model")
+            .or_else(|| o.get("selector"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| v.to_string()),
+        _ => String::new(),
+    });
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.add(egui::Label::new(RichText::new(label).size(12.0).color(pal.text2)));
+            if let Some(v) = &value {
+                if !v.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(truncate(v, 36)).font(pal.mono(10.3)).color(pal.accent2)));
+                } else {
+                    ui.add(egui::Label::new(RichText::new(tr(lang, "Use omp default", "使用 omp 默认", "使用 omp 預設")).size(10.8).color(pal.dim)));
+                }
+            } else {
+                ui.add(egui::Label::new(RichText::new(tr(lang, "Use omp default", "使用 omp 默认", "使用 omp 預設")).size(10.8).color(pal.dim)));
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            ui.add(egui::Label::new(RichText::new(key).font(pal.mono(9.8)).color(pal.dim)));
+        });
+    });
+    ui.add_space(5.0);
+    ui.separator();
+    ui.add_space(4.0);
+}
+
+fn error_card(ui: &mut Ui, pal: &Palette, title: &str, body: &str, _retry: &mut bool) {
+    egui::Frame::new()
+        .fill(alpha(pal.red, 14))
+        .stroke(Stroke::new(1.0, alpha(pal.red, 70)))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                paint_icon(ui.painter(), egui::Rect::from_min_size(ui.cursor().min, Vec2::splat(16.0)), Icon::Alert, pal.red);
+                ui.add_space(20.0);
+                ui.vertical(|ui| {
+                    ui.add(egui::Label::new(RichText::new(title).size(12.5).color(pal.red)));
+                    ui.add(egui::Label::new(RichText::new(body).size(11.8).color(pal.text2)));
+                });
+            });
+        });
+}
+
+fn report_section(ui: &mut Ui, pal: &Palette, lang: Lang, usage: Option<&Value>) {
+    let reports: Vec<Value> = usage
+        .and_then(|u| u.get("reports"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if reports.is_empty() {
+        egui::Frame::new()
+            .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 225))
+            .stroke(Stroke::new(1.0, pal.line))
+            .corner_radius(CornerRadius::same(15))
+            .inner_margin(Margin::same(16))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                empty_state(ui, Icon::Usage, tr(lang, "No provider limits", "没有提供商额度报告", "沒有供應商額度報告"), tr(lang, "omp returned no quota windows for the signed-in accounts.", "omp 没有为已登录账号返回额度窗口。", "omp 沒有為已登入帳號回傳額度視窗。"));
+            });
+        return;
+    }
+    for rep in reports {
+        let title = rep
+            .get("title")
+            .or_else(|| rep.get("providerName"))
+            .or_else(|| rep.get("name"))
+            .or_else(|| rep.get("provider"))
+            .and_then(Value::as_str)
+            .unwrap_or("omp");
+        let account = rep.get("account").or_else(|| rep.get("email")).and_then(Value::as_str).unwrap_or("");
+        egui::Frame::new()
+            .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 232))
+            .stroke(Stroke::new(1.0, pal.line))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(RichText::new(title).size(13.5).color(pal.text)));
+                    if !account.is_empty() {
+                        badge(ui, account, pal.muted);
+                    }
+                });
+                let mut items: Vec<Value> = Vec::new();
+                for key in ["windows", "limits", "usage", "buckets", "windowsUsage", "quotas"] {
+                    if let Some(arr) = rep.get(key).and_then(Value::as_array) {
+                        items.extend(arr.iter().cloned());
+                    }
+                }
+                if items.is_empty() {
+                    ui.add_space(4.0);
+                    let compact = pretty_json(&rep, 400);
+                    ui.add(egui::Label::new(RichText::new(compact).font(pal.mono(10.4)).color(pal.muted)).selectable(true));
+                }
+                for item in items {
+                    let label = item
+                        .get("label")
+                        .or_else(|| item.get("name"))
+                        .or_else(|| item.get("title"))
+                        .or_else(|| item.get("windowType"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("window");
+                    let used = item
+                        .get("used")
+                        .or_else(|| item.get("usedPercent"))
+                        .and_then(Value::as_f64);
+                    let limit = item.get("limit").and_then(Value::as_f64);
+                    let remaining = item.get("remaining").and_then(Value::as_f64);
+                    let ratio = if let Some(pct) = item.get("usedPercent").and_then(Value::as_f64) {
+                        pct / 100.0
+                    } else if let (Some(u), Some(l)) = (used, limit) {
+                        if l > 0.0 { u / l } else { 0.0 }
+                    } else if let (Some(r), Some(l)) = (remaining, limit) {
+                        if l > 0.0 { 1.0 - r / l } else { 0.0 }
+                    } else {
+                        0.0
+                    };
+                    let detail = match (used, limit, remaining) {
+                        (Some(u), Some(l), _) => format!("{:.1} / {:.1}", u, l),
+                        (_, _, Some(r)) => format!("{r:.1} left"),
+                        (Some(u), _, _) => format!("{u:.1} used"),
+                        _ => String::new(),
+                    };
+                    ui.add_space(7.0);
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(RichText::new(label).size(11.8).color(pal.text2)));
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if !detail.is_empty() {
+                                ui.add(egui::Label::new(RichText::new(detail).font(pal.mono(10.5)).color(pal.muted)));
+                            }
+                        });
+                    });
+                    ui.add_space(3.0);
+                    let color = if ratio > 0.9 { pal.red } else if ratio > 0.7 { pal.amber } else { pal.accent };
+                    widgets::progress_bar(ui, ui.available_width(), ratio as f32, color);
+                    if let Some(reset) = item.get("resetsAt").or_else(|| item.get("resetAt")).or_else(|| item.get("resetsIn")).and_then(Value::as_str) {
+                        ui.add_space(2.0);
+                        ui.add(egui::Label::new(RichText::new(format!("{} · {reset}", tr(lang, "resets", "重置", "重設"))).size(9.8).color(pal.dim)));
+                    }
+                }
+            });
+        ui.add_space(8.0);
+    }
+}
+
+fn raw_json_block(ui: &mut Ui, pal: &Palette, label: &str, value: &Value) {
+    let text = pretty_json(value, 12000);
+    ui.add_space(8.0);
+    egui::CollapsingHeader::new(RichText::new(format!("{} JSON · {label}", tr(Lang::En, "Raw", "原始", "原始"))).size(11.0).color(pal.dim))
+        .id_salt(("raw", label))
+        .show(ui, |ui| {
+            egui::Frame::new()
+                .fill(Color32::from_rgb(10, 9, 16))
+                .stroke(Stroke::new(1.0, pal.line))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ScrollArea::vertical().id_salt(("raw-scroll", label)).max_height(280.0).show(ui, |ui| {
+                        ui.add(egui::Label::new(RichText::new(text).font(pal.mono(10.6)).color(pal.text2)).selectable(true));
+                    });
+                });
+        });
+}
+
+pub fn truncate(s: &str, max: usize) -> String {
+    let count = s.chars().count();
+    if count <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}

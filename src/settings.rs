@@ -1,0 +1,1032 @@
+//! Settings surface: Nyx preferences, all omp settings (searchable, grouped), raw files, shortcuts.
+use crate::app::{NyxApp, ToastKind, BgEvent};
+use crate::backend::{self, EDITABLE_OMP_FILES};
+use crate::config::pretty_path;
+use crate::i18n::{tr, Lang};
+use crate::theme::{alpha, Palette};
+use crate::widgets::{
+    self, badge, button, button_icon, empty_state, icon_button, kbd, paint_icon,
+    switch, ButtonKind, Icon, UiPalette,
+};
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, FontId, Margin, Pos2, RichText, ScrollArea, Sense, Stroke,
+    StrokeKind, TextEdit, Ui, Vec2,
+};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Omp,
+    Files,
+    Shortcuts,
+}
+
+#[derive(Clone)]
+pub struct OmpRow {
+    pub key: String,
+    pub group: String,
+    pub ty: String,
+    pub desc: String,
+    pub value: Value,
+    pub changed: bool,
+    pub redacted: bool,
+}
+
+#[derive(Default)]
+pub struct SettingsState {
+    pub tab: SettingsTab,
+    pub omp_all: BTreeMap<String, Value>,
+    pub omp_global: BTreeMap<String, Value>,
+    pub omp_rows: Vec<OmpRow>,
+    pub omp_loaded: bool,
+    pub omp_loading: bool,
+    pub omp_error: Option<String>,
+    pub omp_query: String,
+    pub omp_only_changed: bool,
+    pub omp_open: HashSet<String>,
+    pub omp_drafts: HashMap<String, String>,
+    pub omp_saving: HashSet<String>,
+    pub file_name: String,
+    pub file_doc: Option<backend::FileDoc>,
+    pub file_content: String,
+    pub file_original: String,
+    pub file_loading: bool,
+    pub file_error: Option<String>,
+    pub file_saving: bool,
+}
+
+impl SettingsState {
+    pub fn rebuild_rows(&mut self) {
+        self.omp_rows.clear();
+        for (key, meta) in &self.omp_all {
+            let obj = meta.as_object();
+            let ty = obj.and_then(|o| o.get("type")).and_then(Value::as_str).unwrap_or("string").to_string();
+            let desc = obj.and_then(|o| o.get("description")).and_then(Value::as_str).unwrap_or("").to_string();
+            let value = obj.and_then(|o| o.get("value")).cloned().unwrap_or(Value::Null);
+            let redacted = obj.and_then(|o| o.get("redacted")).and_then(Value::as_bool).unwrap_or(false);
+            let group = key.split_once('.').map(|(g, _)| g.to_string()).unwrap_or_else(|| "general".into());
+            self.omp_rows.push(OmpRow {
+                key: key.clone(),
+                group,
+                ty,
+                desc,
+                value,
+                changed: self.omp_global.contains_key(key),
+                redacted,
+            });
+        }
+        self.omp_rows.sort_by(|a, b| {
+            group_priority(&a.group)
+                .cmp(&group_priority(&b.group))
+                .then(a.group.cmp(&b.group))
+                .then(a.key.cmp(&b.key))
+        });
+    }
+
+    pub fn visible_rows(&self) -> Vec<OmpRow> {
+        let q = self.omp_query.trim().to_ascii_lowercase();
+        self.omp_rows
+            .iter()
+            .filter(|r| {
+                if self.omp_only_changed && !r.changed {
+                    return false;
+                }
+                if q.is_empty() {
+                    return true;
+                }
+                let value_str = match &r.value {
+                    Value::String(s) => s.clone(),
+                    Value::Null => String::new(),
+                    v => v.to_string(),
+                };
+                format!("{} {} {} {}", r.key, r.desc, r.ty, value_str)
+                    .to_ascii_lowercase()
+                    .contains(&q)
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+fn group_priority(group: &str) -> usize {
+    match group {
+        "general" => 0,
+        "tools" => 1,
+        "models" | "modelRoles" => 2,
+        "ui" => 3,
+        "compaction" => 4,
+        "providers" => 5,
+        "tui" => 20,
+        _ => 10,
+    }
+}
+
+pub fn value_to_input(v: &Value, ty: &str) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        other if ty == "array" || ty == "record" => other.to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn parsed_bool(v: &Value) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        Value::String(s) => s == "true",
+        Value::Number(n) => n.as_f64().unwrap_or(0.0) != 0.0,
+        _ => false,
+    }
+}
+
+impl NyxApp {
+    pub(crate) fn render_settings_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let pal = self.pal;
+        let lang = self.lang;
+        if self.settings.file_name.is_empty() {
+            self.settings.file_name = "config.yml".into();
+        }
+        ui.add_space(22.0);
+        // Header + tabs share a column.
+        let avail = (ui.available_width() - 48.0).max(320.0);
+        ui.vertical_centered(|ui| {
+            ui.allocate_ui_with_layout(
+                Vec2::new(avail.min(1080.0), 0.0),
+                egui::Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(avail.min(1080.0));
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.add(egui::Label::new(RichText::new(tr(lang, "Settings", "设置", "設定")).font(pal.display(33.0)).color(pal.text)));
+                            ui.add_space(4.0);
+                            widgets::paragraph(
+                                ui,
+                                tr(lang, "Preferences live in ~/.nyx/config.json. omp keeps its own settings in ~/.omp/agent, untouched until you edit them.", "客户端偏好保存在 ~/.nyx/config.json；omp 的设置独立保存在 ~/.omp/agent，只有你修改时才会改变。", "用戶端偏好儲存在 ~/.nyx/config.json；omp 的設定獨立儲存在 ~/.omp/agent，只有你修改時才會改變。"),
+                                13.2,
+                                pal.muted,
+                                780.0,
+                            );
+                        });
+                    });
+                    ui.add_space(18.0);
+                    ui.horizontal(|ui| {
+                        for (tab, en, cn, tw) in [
+                            (SettingsTab::General, "General", "通用", "一般"),
+                            (SettingsTab::Omp, "omp settings", "omp 设置", "omp 設定"),
+                            (SettingsTab::Files, "Config files", "配置文件", "設定檔案"),
+                            (SettingsTab::Shortcuts, "Shortcuts", "快捷键", "快速鍵"),
+                        ] {
+                            let active = self.settings.tab == tab;
+                            if tab_button(ui, &pal, tr(lang, en, cn, tw), active).clicked() {
+                                self.settings.tab = tab;
+                                self.on_view_enter(ctx);
+                            }
+                        }
+                    });
+                    ui.add_space(14.0);
+                },
+            );
+        });
+
+        match self.settings.tab {
+            SettingsTab::General => self.render_general_tab(ui, ctx),
+            SettingsTab::Omp => self.render_omp_tab(ui, ctx),
+            SettingsTab::Files => self.render_files_tab(ui, ctx, lang),
+            SettingsTab::Shortcuts => self.render_shortcuts_tab(ui, lang),
+        }
+    }
+
+    fn render_general_tab(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let pal = self.pal;
+        let lang = self.lang;
+        let avail = (ui.available_width() - 48.0).max(320.0);
+        ScrollArea::vertical().id_salt("settings-general").auto_shrink([false, false]).show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.allocate_ui_with_layout(Vec2::new(avail.min(1080.0), 0.0), egui::Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(avail.min(1080.0));
+                    ui.add_space(4.0);
+
+                    settings_card(ui, &pal, tr(lang, "Language", "语言", "語言"), tr(lang, "Interface language. English is the default.", "界面语言，默认英文。", "介面語言，預設英文。"), |ui| {
+                        ui.horizontal(|ui| {
+                            for l in [Lang::En, Lang::ZhCn, Lang::ZhTw] {
+                                let active = self.lang == l;
+                                if segment_button(ui, &pal, l.native_name(), active).clicked() {
+                                    self.set_language(l);
+                                }
+                            }
+                        });
+                    });
+
+                    settings_card(ui, &pal, tr(lang, "Appearance", "外观", "外觀"), tr(lang, "Black ground, white type, one violet light. Everything applies live.", "以黑色为底、白色文字与紫色高亮，所有更改即时生效。", "以黑色為底、白色文字與紫色高亮，所有變更即時生效。"), |ui| {
+                        setting_line(ui, &pal, tr(lang, "Accent", "强调色", "強調色"), tr(lang, "Controls highlights, active states and the glow.", "控制高亮、选中态与背景光晕。", "控制高亮、選取狀態與背景光暈。"), |ui| {
+                            for (id, label) in [("violet", tr(lang, "Violet", "紫罗兰", "紫羅蘭")), ("orchid", tr(lang, "Orchid", "兰花紫", "蘭花紫")), ("plasma", tr(lang, "Plasma", "等离子", "電漿"))] {
+                                let color = Palette::new(id, &self.cfg.background).accent;
+                                if swatch(ui, &pal, color, label, self.cfg.accent == id).clicked() {
+                                    self.cfg.accent = id.to_string();
+                                    self.save_cfg();
+                                }
+                            }
+                        });
+                        setting_line(ui, &pal, tr(lang, "Background", "背景", "背景"), tr(lang, "Constellation draws a quiet star map; Aurora blends drifting colour fields.", "星图绘制安静的星座；极光混合流动的色彩光场。", "星圖繪製安靜的星座；極光混合流動的色彩光場。"), |ui| {
+                            for (id, en, cn, tw) in [("constellation", "Constellation", "星图", "星圖"), ("aurora", "Aurora", "极光", "極光"), ("plain", "Plain", "纯黑", "純黑")] {
+                                if segment_button(ui, &pal, tr(lang, en, cn, tw), self.cfg.background == id).clicked() {
+                                    self.cfg.background = id.to_string();
+                                    self.save_cfg();
+                                }
+                            }
+                        });
+                        setting_line(ui, &pal, tr(lang, "Motion", "动态效果", "動態效果"), tr(lang, "Animate the background, streaming indicators and caret. Reducing motion freezes the scene.", "开启动画、流式指示与光标缓动。减少动态效果会冻结背景。", "開啟動畫、串流指示與游標緩動。減少動態效果會凍結背景。"), |ui| {
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    let mut motion = self.cfg.bg_motion;
+                                    if switch(ui, &mut motion, true).changed() {
+                                        self.cfg.bg_motion = motion;
+                                        self.save_cfg();
+                                    }
+                                    ui.add(egui::Label::new(RichText::new(tr(lang, "Background animation", "背景动画", "背景動畫")).size(11.2).color(pal.muted)));
+                                });
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    let mut reduce = self.cfg.reduce_motion;
+                                    if switch(ui, &mut reduce, true).changed() {
+                                        self.cfg.reduce_motion = reduce;
+                                        self.save_cfg();
+                                    }
+                                    ui.add(egui::Label::new(RichText::new(tr(lang, "Reduce motion", "减少动态效果", "減少動態效果")).size(11.2).color(pal.muted)));
+                                });
+                            });
+                        });
+                        setting_line(ui, &pal, tr(lang, "Type scale", "字号", "字級"), tr(lang, "Scale interface text from 85% to 125%.", "在 85% 到 125% 之间缩放界面文字。", "在 85% 到 125% 之間縮放介面文字。"), |ui| {
+                            let mut scale = (self.cfg.font_scale * 100.0).round();
+                            let resp = ui.add(egui::Slider::new(&mut scale, 85.0..=125.0).show_value(true).custom_formatter(|v, _| format!("{v:.0}%")));
+                            if resp.changed() {
+                                self.cfg.font_scale = scale / 100.0;
+                                self.save_cfg();
+                            }
+                        });
+                        setting_line(ui, &pal, tr(lang, "Density", "密度", "密度"), tr(lang, "Compact trims spacing for smaller windows.", "紧凑模式减少间距，适合较小窗口。", "緊湊模式減少間距，適合較小視窗。"), |ui| {
+                            for (id, en, cn, tw) in [("comfortable", "Comfortable", "舒适", "舒適"), ("compact", "Compact", "紧凑", "緊湊")] {
+                                if segment_button(ui, &pal, tr(lang, en, cn, tw), self.cfg.density == id).clicked() {
+                                    self.cfg.density = id.to_string();
+                                    self.save_cfg();
+                                }
+                            }
+                        });
+                    });
+
+                    settings_card(ui, &pal, tr(lang, "Conversation", "对话", "對話"), tr(lang, "How the composer sends, queues and renders omp's transcript.", "控制输入框的发送、排队方式以及对话记录的显示。", "控制輸入框的傳送、排隊方式以及對話記錄的顯示。"), |ui| {
+                        setting_line(ui, &pal, tr(lang, "Send key", "发送快捷键", "傳送快速鍵"), tr(lang, "Enter sends; Shift+Enter always inserts a newline.", "Enter 发送；Shift+Enter 始终换行。", "Enter 傳送；Shift+Enter 始終換行。"), |ui| {
+                            for (id, label) in [("enter", "Enter"), ("mod-enter", "Ctrl+Enter")] {
+                                if segment_button(ui, &pal, label, self.cfg.send_key == id).clicked() {
+                                    self.cfg.send_key = id.to_string();
+                                    self.save_cfg();
+                                }
+                            }
+                        });
+                        setting_line(ui, &pal, tr(lang, "While omp is busy", "omp 忙碌时", "omp 忙碌時"), tr(lang, "Steer interrupts the current plan at the next step; Follow up waits for the turn to finish.", "引导会在下一步插入当前计划；后续会等待当前回合结束。", "引導會在下一步插入目前計畫；後續會等待目前回合結束。"), |ui| {
+                            for (id, en, cn, tw) in [("steer", "Steer", "引导", "引導"), ("follow-up", "Follow up", "后续", "後續")] {
+                                if segment_button(ui, &pal, tr(lang, en, cn, tw), self.cfg.queue_mode == id).clicked() {
+                                    self.cfg.queue_mode = id.to_string();
+                                    self.save_cfg();
+                                }
+                            }
+                        });
+                        for (field, en, cn, tw, desc_en, desc_cn, desc_tw) in [
+                            (ToggleField::ShowThinking, "Show thinking blocks", "显示思考过程", "顯示思考過程", "Render collapsible reasoning cards when the model exposes them.", "当模型返回思考内容时，显示可折叠的思考卡片。", "當模型回傳思考內容時，顯示可摺疊的思考卡片。"),
+                            (ToggleField::Timestamps, "Message timestamps", "消息时间", "訊息時間", "Show a small clock on user and assistant headers.", "在用户与助手消息标题旁显示时间。", "在使用者與助手訊息標題旁顯示時間。"),
+                            (ToggleField::Welcome, "Welcome screen", "欢迎页", "歡迎頁", "Show the hero and starter prompts in an empty session.", "在空会话中显示欢迎页与示例提示词。", "在空白工作階段中顯示歡迎頁與範例提示詞。"),
+                        ] {
+                            setting_line(ui, &pal, tr(lang, en, cn, tw), tr(lang, desc_en, desc_cn, desc_tw), |ui| {
+                                let mut v = self.toggle_value(field);
+                                if switch(ui, &mut v, true).changed() {
+                                    self.set_toggle(field, v);
+                                }
+                            });
+                        }
+                    });
+
+                    settings_card(ui, &pal, tr(lang, "omp integration", "omp 集成", "omp 整合"), tr(lang, "Nyx launches the real omp RPC worker found here. Leave empty to auto-detect.", "Nyx 会启动此处解析到的真实 omp RPC 工作进程。留空则自动检测。", "Nyx 會啟動此處解析到的真實 omp RPC 工作程序。留空則自動偵測。"), |ui| {
+                        let mut path_input = self.cfg.omp_path.clone();
+                        ui.horizontal(|ui| {
+                            egui::Frame::new()
+                                .fill(Color32::from_rgb(10, 9, 16))
+                                .stroke(Stroke::new(1.0, pal.line))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::symmetric(10, 6))
+                                .show(ui, |ui| {
+                                    ui.set_width(430.0);
+                                    ui.add(TextEdit::singleline(&mut path_input).frame(egui::Frame::NONE).desired_width(410.0).hint_text(RichText::new(tr(lang, "Auto-detect (omp on PATH)", "自动检测（PATH 中的 omp）", "自動偵測（PATH 中的 omp）")).color(pal.dim)).text_color(pal.text));
+                                });
+                            if button(ui, tr(lang, "Apply", "应用", "套用"), ButtonKind::Primary, true).clicked() {
+                                self.cfg.omp_path = path_input.trim().to_string();
+                                self.save_cfg();
+                                let home = self.home.clone();
+                                let cfg_path = self.cfg.omp_path.clone();
+                                let tx = self.bg_tx.clone();
+                                let ctx2 = ctx.clone();
+                                std::thread::spawn(move || {
+                                    let (omp, agent_dir, version) = backend::omp_binary_info(&cfg_path, &home);
+                                    let _ = tx.send(BgEvent::OmpPath { omp, agent_dir, version });
+                                    ctx2.request_repaint();
+                                });
+                            }
+                        });
+                        ui.add_space(8.0);
+                        egui::Frame::new()
+                            .fill(alpha(pal.surface2, 150))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(12, 9))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                for (label, value) in [
+                                    (tr(lang, "binary", "可执行文件", "可執行檔"), self.omp.clone()),
+                                    (tr(lang, "version", "版本", "版本"), self.omp_version.clone().unwrap_or_else(|| tr(lang, "not found", "未找到", "未找到").into())),
+                                    (tr(lang, "agent dir", "配置目录", "設定目錄"), pretty_path(&self.agent_dir)),
+                                    (tr(lang, "preferences", "客户端偏好", "用戶端偏好"), pretty_path(&crate::config::nyx_config_path())),
+                                ] {
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::Label::new(RichText::new(label).size(11.2).color(pal.muted)));
+                                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                            ui.add(egui::Label::new(RichText::new(value).font(pal.mono(10.8)).color(pal.text2)).selectable(true));
+                                        });
+                                    });
+                                }
+                            });
+                    });
+                    ui.add_space(8.0);
+                    ui.vertical_centered(|ui| {
+                        ui.add(egui::Label::new(RichText::new(format!("Nyx v{} · omp {} · {} / {}", env!("CARGO_PKG_VERSION"), self.omp_version.as_deref().unwrap_or("—"), std::env::consts::OS, std::env::consts::ARCH)).font(pal.mono(10.5)).color(pal.dim)));
+                    });
+                    ui.add_space(24.0);
+                });
+            });
+        });
+    }
+
+    fn toggle_value(&self, field: ToggleField) -> bool {
+        match field {
+            ToggleField::ShowThinking => self.cfg.show_thinking,
+            ToggleField::Timestamps => self.cfg.show_timestamps,
+            ToggleField::Welcome => self.cfg.show_welcome,
+            ToggleField::ExpandTools => self.cfg.expand_tools,
+        }
+    }
+
+    fn set_toggle(&mut self, field: ToggleField, value: bool) {
+        match field {
+            ToggleField::ShowThinking => self.cfg.show_thinking = value,
+            ToggleField::Timestamps => self.cfg.show_timestamps = value,
+            ToggleField::Welcome => self.cfg.show_welcome = value,
+            ToggleField::ExpandTools => self.cfg.expand_tools = value,
+        }
+        self.save_cfg();
+    }
+
+    fn render_omp_tab(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let pal = self.pal;
+        let lang = self.lang;
+        if !self.settings.omp_loaded && !self.settings.omp_loading && self.settings.omp_error.is_none() {
+            self.spawn_omp_config(ctx);
+        }
+        let avail = (ui.available_width() - 48.0).max(320.0);
+        let avail_h = (ui.available_height() - 8.0).max(240.0);
+        let mut retry = false;
+        ui.vertical_centered(|ui| {
+            ui.allocate_ui_with_layout(Vec2::new(avail.min(1080.0), avail_h), egui::Layout::top_down(Align::Min), |ui| {
+                ui.set_width(avail.min(1080.0));
+                let toolbar_w = avail.min(1080.0);
+                let search_w = (toolbar_w - 470.0).clamp(260.0, 380.0);
+                ui.horizontal(|ui| {
+                    ui.scope(|ui| {
+                        ui.spacing_mut().interact_size.y = 24.0;
+                        egui::Frame::new()
+                            .fill(Color32::from_rgb(11, 10, 18))
+                            .stroke(Stroke::new(1.0, pal.line))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(11, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(search_w - 24.0);
+                                ui.horizontal(|ui| {
+                                    widgets::icon(ui, Icon::Search, 15.0, pal.muted);
+                                    ui.add_space(1.0);
+                                    ui.add(
+                                        TextEdit::singleline(&mut self.settings.omp_query)
+                                            .frame(egui::Frame::NONE)
+                                            .desired_width(search_w - 66.0)
+                                            .font(pal.body(13.4))
+                                            .hint_text(RichText::new(tr(lang, "Search omp settings…", "搜索 omp 设置…", "搜尋 omp 設定…")).size(13.2).color(pal.dim))
+                                            .text_color(pal.text),
+                                    );
+                                });
+                            });
+                    });
+                    ui.add_space(4.0);
+                    let only_changed = self.settings.omp_only_changed;
+                    if widgets::chip(
+                        ui,
+                        Icon::Check,
+                        tr(lang, "Only changed", "仅已修改", "僅已修改"),
+                        only_changed,
+                        false,
+                        true,
+                        tr(lang, "Show keys that are explicitly set", "只显示显式设置过的键", "只顯示明確設定過的鍵"),
+                    )
+                    .clicked()
+                    {
+                        self.settings.omp_only_changed = !only_changed;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if icon_button(ui, Icon::Refresh, false, !self.settings.omp_loading, tr(lang, "Reload omp settings", "重新加载 omp 设置", "重新載入 omp 設定")).clicked() {
+                            self.settings.omp_loaded = false;
+                            self.spawn_omp_config(ctx);
+                        }
+                        ui.add_space(2.0);
+                        let total = self.settings.omp_all.len();
+                        let shown = self.settings.visible_rows().len();
+                        egui::Frame::new()
+                            .fill(alpha(pal.surface2, 200))
+                            .stroke(Stroke::new(1.0, pal.line))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(9, 4))
+                            .show(ui, |ui| {
+                                ui.add(egui::Label::new(RichText::new(format!("{shown} / {total}")).font(pal.mono(11.2)).color(pal.text2)));
+                            });
+                    });
+                });
+                ui.add_space(7.0);
+                widgets::paragraph(
+                    ui,
+                    tr(
+                        lang,
+                        "Changes save when you press Enter or click away. Modified keys are marked with a violet dot.",
+                        "按 Enter 或移开焦点即可保存。已修改的键会显示紫色圆点。",
+                        "按 Enter 或移開焦點即可儲存。已修改的鍵會顯示紫色圓點。",
+                    ),
+                    11.6,
+                    pal.dim,
+                    toolbar_w,
+                );
+                ui.add_space(8.0);
+                if let Some(err) = self.settings.omp_error.clone() {
+                    egui::Frame::new()
+                        .fill(alpha(pal.red, 14))
+                        .stroke(Stroke::new(1.0, alpha(pal.red, 70)))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::same(14))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                paint_icon(ui.painter(), egui::Rect::from_min_size(ui.cursor().min, Vec2::splat(16.0)), Icon::Alert, pal.red);
+                                ui.add_space(20.0);
+                                ui.add(egui::Label::new(RichText::new(err).size(12.2).color(pal.red)));
+                            });
+                        });
+                    if button(ui, tr(lang, "Retry", "重试", "重試"), ButtonKind::Secondary, true).clicked() {
+                        retry = true;
+                    }
+                    ui.add_space(8.0);
+                }
+                if self.settings.omp_loading && !self.settings.omp_loaded {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(40.0);
+                        widgets::spinner(ui, 26.0);
+                        ui.add_space(8.0);
+                        ui.add(egui::Label::new(RichText::new(tr(lang, "Reading all omp settings…", "正在读取全部 omp 设置…", "正在讀取全部 omp 設定…")).size(12.5).color(pal.muted)));
+                        ui.add_space(40.0);
+                    });
+                    return;
+                }
+                let rows = self.settings.visible_rows();
+                if rows.is_empty() && self.settings.omp_loaded {
+                    empty_state(ui, Icon::Search, tr(lang, "No matching settings", "没有匹配的设置", "沒有符合的設定"), tr(lang, "Try a different search or turn off “Only changed”.", "换一个搜索词，或关闭“仅已修改”。", "換一個搜尋詞，或關閉「僅已修改」。"));
+                    return;
+                }
+                let query_active = !self.settings.omp_query.trim().is_empty() || self.settings.omp_only_changed;
+                let mut groups: Vec<(String, Vec<OmpRow>)> = Vec::new();
+                for r in rows {
+                    if let Some(last) = groups.last_mut() {
+                        if last.0 == r.group {
+                            last.1.push(r);
+                            continue;
+                        }
+                    }
+                    groups.push((r.group.clone(), vec![r]));
+                }
+                ScrollArea::vertical().id_salt("omp-settings-list").auto_shrink([false, false]).show(ui, |ui| {
+                    for (group, rows) in &groups {
+                        let open = query_active || self.settings.omp_open.contains(group);
+                        let mut toggle = false;
+                        let h_resp = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::click());
+                        let hover = ctx.animate_bool_with_time(h_resp.1.id.with("h"), h_resp.1.hovered(), 0.1);
+                        if hover > 0.0 {
+                            ui.painter().rect_filled(h_resp.0, CornerRadius::same(9), alpha(pal.surface2, (hover * 170.0) as u8));
+                        }
+                        paint_icon(ui.painter(), egui::Rect::from_min_size(egui::Pos2::new(h_resp.0.left() + 8.0, h_resp.0.center().y - 6.0), Vec2::splat(12.0)), if open { Icon::ChevronDown } else { Icon::ChevronRight }, pal.muted);
+                        let gname = if group == "general" { tr(lang, "General", "通用", "一般") } else { group.as_str() };
+                        let tg = ui.painter().layout_no_wrap(gname.to_string(), pal.display(15.5), pal.text);
+                        let tgw = tg.size().x;
+                        ui.painter().galley(egui::Pos2::new(h_resp.0.left() + 28.0, h_resp.0.center().y - tg.size().y / 2.0), tg, pal.text);
+                        let count = ui.painter().layout_no_wrap(rows.len().to_string(), pal.mono(11.0), pal.dim);
+                        let countw = count.size().x;
+                        let pill = egui::Rect::from_min_size(egui::Pos2::new(h_resp.0.left() + 38.0 + tgw, h_resp.0.center().y - 9.0), Vec2::new(countw + 14.0, 18.0));
+                        ui.painter().rect_filled(pill, CornerRadius::same(6), alpha(pal.surface3, 200));
+                        ui.painter().galley(egui::Pos2::new(pill.center().x - countw / 2.0, pill.center().y - count.size().y / 2.0), count, pal.muted);
+                        let line_x = pill.right() + 14.0;
+                        ui.painter().line_segment([egui::Pos2::new(line_x, h_resp.0.center().y), egui::Pos2::new(h_resp.0.right() - 8.0, h_resp.0.center().y)], Stroke::new(1.0, alpha(pal.line, 170)));
+                        if h_resp.1.clicked() {
+                            toggle = true;
+                        }
+                        if toggle {
+                            if self.settings.omp_open.contains(group) {
+                                self.settings.omp_open.remove(group);
+                            } else {
+                                self.settings.omp_open.insert(group.clone());
+                            }
+                        }
+                        if open {
+                            ui.add_space(2.0);
+                            egui::Frame::new()
+                                .fill(Color32::from_rgba_unmultiplied(17, 16, 26, 235))
+                                .stroke(Stroke::new(1.0, pal.line))
+                                .corner_radius(CornerRadius::same(14))
+                                .inner_margin(Margin::symmetric(2, 2))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width() - 4.0);
+                                    for (idx, row) in rows.iter().enumerate() {
+                                        if idx > 0 {
+                                            ui.separator();
+                                        }
+                                        self.render_omp_row(ui, ctx, row);
+                                    }
+                                });
+                            ui.add_space(12.0);
+                        }
+                    }
+                });
+                ui.add_space(18.0);
+            });
+        });
+        if retry {
+            self.settings.omp_error = None;
+            self.settings.omp_loaded = false;
+            self.spawn_omp_config(ctx);
+        }
+    }
+
+    fn render_omp_row(&mut self, ui: &mut Ui, ctx: &egui::Context, row: &OmpRow) {
+        let pal = self.pal;
+        let key = row.key.clone();
+        let saving = self.settings.omp_saving.contains(&key);
+        let changed = row.changed;
+        let ty = row.ty.clone();
+        let original = if row.redacted && ty != "boolean" { String::new() } else { value_to_input(&row.value, &ty) };
+        let mut draft = self.settings.omp_drafts.get(&key).cloned().unwrap_or_else(|| original.clone());
+        let mut commit: Option<Option<String>> = None;
+        ui.add_space(13.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(16.0);
+            let inner_w = (ui.available_width() - 16.0).max(320.0);
+            let right_w = 250.0;
+            let dot_w = 10.0;
+            let col_gap = 16.0;
+            let left_w = (inner_w - dot_w - 12.0 - col_gap - right_w).max(180.0);
+            let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(dot_w, 20.0), Sense::hover());
+            if changed {
+                ui.painter().circle_filled(Pos2::new(dot_rect.left() + 4.0, dot_rect.top() + 10.0), 3.1, pal.accent2);
+            }
+            ui.add_space(12.0);
+            ui.allocate_ui_with_layout(Vec2::new(left_w, 0.0), egui::Layout::top_down(Align::Min), |ui| {
+                ui.set_width(left_w);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    ui.add(egui::Label::new(RichText::new(&key).font(pal.mono(12.2)).color(if changed { pal.accent2 } else { pal.text })));
+                    ui.add(egui::Label::new(RichText::new(ty.to_uppercase()).size(10.0).color(pal.dim)));
+                });
+                if !row.desc.is_empty() {
+                    ui.add_space(4.0);
+                    widgets::paragraph(ui, &row.desc, 12.2, pal.muted, left_w);
+                }
+            });
+            ui.add_space(col_gap);
+            ui.allocate_ui_with_layout(Vec2::new(right_w, 0.0), egui::Layout::top_down(Align::Max), |ui| {
+                ui.set_width(right_w);
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if changed {
+                        if icon_button(ui, Icon::Refresh, false, !saving, tr(self.lang, "Reset to default", "重置为默认值", "重設為預設值")).clicked() {
+                            commit = Some(None);
+                        }
+                    }
+                    if saving {
+                        widgets::spinner(ui, 15.0);
+                        return;
+                    }
+                    let field_frame = || {
+                        egui::Frame::new()
+                            .fill(Color32::from_rgb(11, 10, 18))
+                            .stroke(Stroke::new(1.0, pal.line))
+                            .corner_radius(CornerRadius::same(9))
+                            .inner_margin(Margin::symmetric(10, 6))
+                    };
+                    match ty.as_str() {
+                        "boolean" => {
+                            let mut on = parsed_bool(&row.value);
+                            if switch(ui, &mut on, true).changed() {
+                                commit = Some(Some(on.to_string()));
+                            }
+                        }
+                        "number" => {
+                            let resp = ui.add(
+                                TextEdit::singleline(&mut draft)
+                                    .id_salt(("omp-num", &key))
+                                    .frame(field_frame())
+                                    .desired_width(84.0)
+                                    .font(pal.mono(12.2))
+                                    .text_color(pal.text),
+                            );
+                            if resp.lost_focus() && draft != original {
+                                if draft.trim().parse::<f64>().is_ok() {
+                                    commit = Some(Some(draft.trim().to_string()));
+                                } else {
+                                    self.toast(format!("{key}: {}", tr(self.lang, "not a number", "不是有效数字", "不是有效數字")), ToastKind::Error);
+                                    commit = None;
+                                }
+                            }
+                        }
+                        "array" | "record" => {
+                            let resp = ui.add(
+                                TextEdit::singleline(&mut draft)
+                                    .id_salt(("omp-json", &key))
+                                    .frame(field_frame())
+                                    .desired_width(168.0)
+                                    .font(pal.mono(11.6))
+                                    .text_color(pal.text)
+                                    .hint_text(RichText::new(if ty == "array" { "[]" } else { "{}" }).color(pal.dim)),
+                            );
+                            if resp.lost_focus() && draft != original {
+                                let check = serde_json::from_str::<Value>(&draft)
+                                    .map(|v| if ty == "array" { v.is_array() } else { v.is_object() })
+                                    .unwrap_or(false);
+                                if check {
+                                    commit = Some(Some(draft.trim().to_string()));
+                                } else {
+                                    self.toast(format!("{key}: {}", tr(self.lang, "invalid JSON value", "JSON 值无效", "JSON 值無效")), ToastKind::Error);
+                                }
+                            }
+                        }
+                        _ => {
+                            let resp = ui.add(
+                                TextEdit::singleline(&mut draft)
+                                    .id_salt(("omp-text", &key))
+                                    .frame(field_frame())
+                                    .desired_width(168.0)
+                                    .font(if row.redacted { pal.mono(12.0) } else { pal.body(13.0) })
+                                    .password(row.redacted)
+                                    .text_color(pal.text)
+                                    .hint_text(if row.redacted {
+                                        RichText::new("•••••••• (set)").color(pal.dim)
+                                    } else if ty == "enum" {
+                                        RichText::new(tr(self.lang, "enum value", "枚举值", "列舉值")).color(pal.dim)
+                                    } else {
+                                        RichText::new("").color(pal.dim)
+                                    }),
+                            );
+                            if resp.lost_focus() && draft != original && !(row.redacted && draft.is_empty()) {
+                                commit = Some(Some(draft.trim().to_string()));
+                            }
+                        }
+                    }
+                });
+            });
+            ui.add_space(16.0);
+        });
+        ui.add_space(13.0);
+        if draft != original || self.settings.omp_drafts.contains_key(&key) {
+            self.settings.omp_drafts.insert(key.clone(), draft);
+        }
+        if let Some(choice) = commit {
+            self.settings.omp_drafts.remove(&key);
+            self.spawn_set_setting(ctx, key, choice);
+        }
+    }
+
+    fn render_files_tab(&mut self, ui: &mut Ui, ctx: &egui::Context, lang: Lang) {
+        let pal = self.pal;
+        let avail = ui.available_width();
+        let col_w = (avail - 48.0).max(320.0).min(1080.0);
+        let dirty = self.settings.file_content != self.settings.file_original;
+        let saving = self.settings.file_saving;
+        let loading = self.settings.file_loading;
+        let error = self.settings.file_error.clone();
+        let doc_path = self
+            .settings
+            .file_doc
+            .as_ref()
+            .map(|d| d.path.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let exists = self.settings.file_doc.as_ref().map(|d| d.exists).unwrap_or(false);
+
+        ui.allocate_ui_with_layout(Vec2::new(avail, ui.available_height()), egui::Layout::top_down(Align::Center), |ui| {
+            ui.set_width(avail);
+            ui.allocate_ui_with_layout(Vec2::new(col_w, ui.available_height()), egui::Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
+                ui.horizontal(|ui| {
+                    for name in EDITABLE_OMP_FILES {
+                        let active = self.settings.file_name == *name;
+                        if segment_button(ui, &pal, name, active).clicked() && !active {
+                            self.settings.file_doc = None;
+                            self.settings.file_content.clear();
+                            self.settings.file_original.clear();
+                            self.settings.file_error = None;
+                            self.spawn_file_read(ctx, (*name).to_string());
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if button_icon(
+                            ui,
+                            Some(Icon::Save),
+                            if saving { tr(lang, "Saving…", "保存中…", "儲存中…") } else { tr(lang, "Save", "保存", "儲存") },
+                            ButtonKind::Primary,
+                            dirty && !saving && !loading,
+                        ).clicked() {
+                            self.spawn_file_write(ctx);
+                        }
+                        if button_icon(ui, Some(Icon::Refresh), tr(lang, "Reload", "重新加载", "重新載入"), ButtonKind::Secondary, !loading && !saving).clicked() {
+                            self.settings.file_doc = None;
+                            self.spawn_file_read(ctx, self.settings.file_name.clone());
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let path = if doc_path.is_empty() { pretty_path(&self.agent_dir.join(&self.settings.file_name)) } else { doc_path.clone() };
+                    ui.add(egui::Label::new(RichText::new(path).font(pal.mono(10.8)).color(pal.muted)).selectable(true));
+                    if dirty {
+                        badge(ui, tr(lang, "UNSAVED", "未保存", "未儲存"), pal.amber);
+                    } else if !exists && self.settings.file_doc.is_some() {
+                        badge(ui, tr(lang, "NEW FILE", "新文件", "新檔案"), pal.muted);
+                    } else if self.settings.file_doc.is_some() {
+                        badge(ui, tr(lang, "SAVED", "已保存", "已儲存"), pal.green);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(tr(lang, "Saving keeps a .nyx.bak backup", "保存前会生成 .nyx.bak 备份", "儲存前會產生 .nyx.bak 備份")).size(10.4).color(pal.dim)));
+                    });
+                });
+                ui.add_space(8.0);
+                if let Some(err) = &error {
+                    egui::Frame::new()
+                        .fill(alpha(pal.red, 14))
+                        .stroke(Stroke::new(1.0, alpha(pal.red, 70)))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(egui::Label::new(RichText::new(err).size(12.0).color(pal.red)));
+                        });
+                    ui.add_space(8.0);
+                }
+                if loading && self.settings.file_doc.is_none() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(60.0);
+                        widgets::spinner(ui, 26.0);
+                        ui.add_space(6.0);
+                        ui.add(egui::Label::new(RichText::new(tr(lang, "Reading file…", "正在读取文件…", "正在讀取檔案…")).size(12.2).color(pal.muted)));
+                        ui.add_space(60.0);
+                    });
+                    return;
+                }
+                ui.add_space(2.0);
+                let max_h = (ui.available_height() - 12.0).max(300.0);
+                let mut content = std::mem::take(&mut self.settings.file_content);
+                let line_count = content.lines().count().max(1);
+                let editor_h = (line_count as f32 * 19.0 + 40.0).max(360.0);
+                let frame_resp = egui::Frame::new()
+                    .fill(Color32::from_rgb(10, 9, 16))
+                    .stroke(Stroke::new(1.0, pal.line))
+                    .corner_radius(CornerRadius::same(13))
+                    .inner_margin(Margin::same(0))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ScrollArea::both().id_salt("omp-file-editor").max_height(max_h).auto_shrink([false, false]).show(ui, |ui| {
+                            ui.horizontal_top(|ui| {
+                                // gutter
+                                let (gutter_rect, _) = ui.allocate_exact_size(Vec2::new(52.0, editor_h), Sense::hover());
+                                let painter = ui.painter_at(gutter_rect);
+                                painter.rect_filled(gutter_rect, CornerRadius::ZERO, Color32::from_rgb(8, 7, 13));
+                                painter.line_segment([egui::Pos2::new(gutter_rect.right() - 0.5, gutter_rect.top()), egui::Pos2::new(gutter_rect.right() - 0.5, gutter_rect.bottom())], Stroke::new(1.0, pal.line));
+                                for i in 0..line_count {
+                                    let y = gutter_rect.top() + 10.0 + i as f32 * 19.0;
+                                    let g = painter.layout_no_wrap((i + 1).to_string(), pal.mono(10.8), pal.dim);
+                                    painter.galley(egui::Pos2::new(gutter_rect.right() - 10.0 - g.size().x, y), g, pal.dim);
+                                }
+                                let out = TextEdit::multiline(&mut content)
+                                    .id(egui::Id::new("nyx-file-editor-input"))
+                                    .code_editor()
+                                    .frame(egui::Frame::NONE)
+                                    .margin(Margin::symmetric(12, 8))
+                                    .desired_rows(line_count.max(30))
+                                    .desired_width(1800.0)
+                                    .font(pal.mono(12.8))
+                                    .text_color(pal.text2)
+                                    .show(ui);
+                                let _ = out;
+                            });
+                        });
+                    });
+                let _ = frame_resp;
+                self.settings.file_content = content;
+                ui.add_space(6.0);
+            });
+        });
+    }
+
+    fn render_shortcuts_tab(&mut self, ui: &mut Ui, lang: Lang) {
+        let pal = self.pal;
+        let avail = (ui.available_width() - 48.0).max(320.0);
+        let rows: [(&str, &str, &str); 15] = [
+            (tr(lang, "New session", "新建会话", "新增工作階段"), "Ctrl/⌘ + Shift + O", tr(lang, "Start a fresh omp conversation", "开始新的 omp 对话", "開始新的 omp 對話")),
+            (tr(lang, "Command palette", "命令面板", "命令面板"), "Ctrl/⌘ + K", tr(lang, "Jump to any page or action", "跳到任意页面或操作", "跳至任何頁面或操作")),
+            (tr(lang, "Settings", "设置", "設定"), "Ctrl/⌘ + ,", tr(lang, "Open preferences", "打开偏好设置", "開啟偏好設定")),
+            (tr(lang, "Toggle sidebar", "切换侧栏", "切換側邊欄"), "Ctrl/⌘ + B", tr(lang, "Collapse or expand navigation", "收起或展开侧栏", "收起或展開側邊欄")),
+            (tr(lang, "Send message", "发送消息", "傳送訊息"), "Enter", tr(lang, "When send key is Enter", "发送键为 Enter 时", "傳送鍵為 Enter 時")),
+            (tr(lang, "New line", "换行", "換行"), "Shift + Enter", tr(lang, "Insert a newline in the composer", "在输入框中换行", "在輸入框中換行")),
+            (tr(lang, "Send with modifier", "组合键发送", "組合鍵傳送"), "Ctrl/⌘ + Enter", tr(lang, "Always available", "始终可用", "始終可用")),
+            (tr(lang, "Stop turn", "中止回合", "中止回合"), "Ctrl/⌘ + .", tr(lang, "Abort the active omp turn", "中止当前 omp 回合", "中止目前 omp 回合")),
+            (tr(lang, "Chat", "对话", "對話"), "Alt + 1", tr(lang, "Open chat", "打开对话", "開啟對話")),
+            (tr(lang, "Sessions", "会话", "工作階段"), "Alt + 2", tr(lang, "Open saved sessions", "打开已保存会话", "開啟已儲存工作階段")),
+            (tr(lang, "Models", "模型", "模型"), "Alt + 3", tr(lang, "Open model catalog", "打开模型目录", "開啟模型目錄")),
+            (tr(lang, "Usage", "用量", "用量"), "Alt + 4", tr(lang, "Open usage and spend", "打开用量与花费", "開啟用量與花費")),
+            (tr(lang, "Save config file", "保存配置文件", "儲存設定檔案"), "Ctrl/⌘ + S", tr(lang, "While editing a file in Settings", "在设置中编辑文件时", "在設定中編輯檔案時")),
+            (tr(lang, "Slash palette", "斜杠面板", "斜線面板"), "↑ / ↓ / Tab / Enter", tr(lang, "Navigate and pick a command", "浏览并选择命令", "瀏覽並選擇命令")),
+            (tr(lang, "Close overlay", "关闭弹层", "關閉覆蓋層"), "Esc", tr(lang, "Close dialogs, menus and palettes", "关闭对话框、菜单与面板", "關閉對話框、選單與面板")),
+        ];
+        ScrollArea::vertical().id_salt("settings-shortcuts").auto_shrink([false, false]).show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.allocate_ui_with_layout(Vec2::new(avail.min(1080.0), 0.0), egui::Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(avail.min(1080.0));
+                    ui.add_space(6.0);
+                    egui::Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 225))
+                        .stroke(Stroke::new(1.0, pal.line))
+                        .corner_radius(CornerRadius::same(15))
+                        .inner_margin(Margin::same(4))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            for (i, (action, keys, desc)) in rows.iter().enumerate() {
+                                if i > 0 {
+                                    ui.separator();
+                                }
+                                ui.add_space(10.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_space(14.0);
+                                    ui.vertical(|ui| {
+                                        ui.add(egui::Label::new(RichText::new(*action).size(13.2).color(pal.text)));
+                                        ui.add_space(2.0);
+                                        ui.add(egui::Label::new(RichText::new(*desc).size(11.4).color(pal.muted)));
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                        ui.add_space(14.0);
+                                        kbd(ui, keys);
+                                    });
+                                });
+                                ui.add_space(10.0);
+                            }
+                        });
+                    ui.add_space(8.0);
+                    ui.add(egui::Label::new(RichText::new(tr(lang, "On macOS, ⌘ maps to Command. Shortcuts are active whenever Nyx has focus.", "在 macOS 上，⌘ 表示 Command。Nyx 获得焦点时快捷键始终生效。", "在 macOS 上，⌘ 表示 Command。Nyx 取得焦點時快速鍵始終生效。")).size(11.4).color(pal.dim)));
+                    ui.add_space(22.0);
+                });
+            });
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ToggleField {
+    ShowThinking,
+    ExpandTools,
+    Timestamps,
+    Welcome,
+}
+
+fn settings_card(ui: &mut Ui, pal: &Palette, title: &str, subtitle: &str, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(17, 16, 26, 235))
+        .stroke(Stroke::new(1.0, pal.line))
+        .corner_radius(CornerRadius::same(17))
+        .inner_margin(Margin::symmetric(22, 18))
+        .show(ui, |ui| {
+            let w = ui.available_width();
+            ui.set_width(w);
+            ui.add(egui::Label::new(RichText::new(title).font(pal.display(18.0)).color(pal.text)));
+            if !subtitle.is_empty() {
+                ui.add_space(4.0);
+                widgets::paragraph(ui, subtitle, 12.4, pal.muted, w);
+            }
+            ui.add_space(14.0);
+            add(ui);
+        });
+    ui.add_space(14.0);
+}
+
+fn setting_line(ui: &mut Ui, pal: &Palette, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        let right_w = 300.0;
+        let left_w = (ui.available_width() - right_w - 18.0).max(180.0);
+        ui.allocate_ui_with_layout(Vec2::new(left_w, 0.0), egui::Layout::top_down(Align::Min), |ui| {
+            ui.set_width(left_w);
+            ui.add(egui::Label::new(RichText::new(title).size(13.3).color(pal.text)));
+            if !desc.is_empty() {
+                ui.add_space(3.0);
+                widgets::paragraph(ui, desc, 12.0, pal.muted, left_w);
+            }
+        });
+        ui.add_space(18.0);
+        ui.allocate_ui_with_layout(Vec2::new(right_w, 0.0), egui::Layout::top_down(Align::Max), |ui| {
+            ui.set_width(right_w);
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), control);
+        });
+    });
+    ui.add_space(11.0);
+    ui.separator();
+    ui.add_space(9.0);
+}
+
+fn tab_button(ui: &mut Ui, _pal: &Palette, label: &str, active: bool) -> egui::Response {
+    let pal = ui.palette();
+    let font = FontId::new(13.4, egui::FontFamily::Proportional);
+    let w = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), pal.text)
+        .size()
+        .x
+        + 34.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 36.0), Sense::click());
+    let hover = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+    if active {
+        ui.painter().rect_filled(rect, CornerRadius::same(10), alpha(pal.accent, 30));
+        ui.painter().rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, alpha(pal.accent, 110)), StrokeKind::Inside);
+    } else if hover > 0.0 {
+        ui.painter().rect_filled(rect, CornerRadius::same(10), alpha(pal.surface3, (hover * 180.0) as u8));
+    }
+    let color = if active { pal.text } else if resp.hovered() { pal.text } else { pal.muted };
+    let g = ui.painter().layout_no_wrap(label.to_string(), font, color);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+fn segment_button(ui: &mut Ui, pal: &Palette, label: &str, active: bool) -> egui::Response {
+    let font = FontId::new(12.0, egui::FontFamily::Proportional);
+    let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), pal.text).size().x + 24.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
+    let hover = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+    if active {
+        ui.painter().rect_filled(rect, CornerRadius::same(8), alpha(pal.accent, 42));
+        ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, alpha(pal.accent, 140)), StrokeKind::Inside);
+    } else {
+        ui.painter().rect_filled(rect, CornerRadius::same(8), alpha(pal.surface2, (170.0 + hover * 60.0) as u8));
+        ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, pal.line), StrokeKind::Inside);
+    }
+    let color = if active { pal.text } else if resp.hovered() { pal.text } else { pal.text2 };
+    let g = ui.painter().layout_no_wrap(label.to_string(), font, color);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+fn swatch(ui: &mut Ui, pal: &Palette, color: Color32, label: &str, active: bool) -> egui::Response {
+    let font = FontId::new(11.6, egui::FontFamily::Proportional);
+    let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), pal.text).size().x + 44.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
+    let hover = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+    ui.painter().rect_filled(rect, CornerRadius::same(8), if active { alpha(color, 28) } else { alpha(pal.surface2, (170.0 + hover * 60.0) as u8) });
+    ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, if active { alpha(color, 160) } else { pal.line }), StrokeKind::Inside);
+    ui.painter().circle_filled(egui::Pos2::new(rect.left() + 16.0, rect.center().y), 6.0, color);
+    let g = ui.painter().layout_no_wrap(label.to_string(), font, if active { pal.text } else { pal.text2 });
+    ui.painter().galley(egui::Pos2::new(rect.left() + 28.0, rect.center().y - g.size().y / 2.0), g, pal.text2);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+fn truncate_str(s: &str, max: usize) -> String {
+    let count = s.chars().count();
+    if count <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}

@@ -77,6 +77,11 @@ pub struct SettingsState {
     pub file_saving: bool,
     pub omp_update_busy: bool,
     pub omp_update_status: Option<String>,
+    /// Generic `omp <args>` runner for CLI-only omp subcommands (worktree, gc, browser-relay, …).
+    pub cli_args: String,
+    pub cli_running: bool,
+    pub cli_output: Option<String>,
+    pub cli_error: Option<String>,
 }
 
 impl SettingsState {
@@ -417,6 +422,94 @@ impl NyxApp {
                                 }
                             });
                     });
+                    settings_card(
+                        ui,
+                        &pal,
+                        tr(lang, "omp command line", "omp 命令行", "omp 命令列"),
+                        tr(
+                            lang,
+                            "Run any non-interactive omp subcommand directly through Nyx (for example `worktree list --json`, `gc --json`, `browser-relay install`, `setup speech --check`). Interactive TUIs such as `omp git` and `omp shell` still need a terminal.",
+                            "通过 Nyx 直接运行任意非交互式 omp 子命令（例如 `worktree list --json`、`gc --json`、`browser-relay install`、`setup speech --check`）。`omp git`、`omp shell` 等交互式 TUI 仍需要终端。",
+                            "透過 Nyx 直接執行任意非互動式 omp 子命令（例如 `worktree list --json`、`gc --json`、`browser-relay install`、`setup speech --check`）。`omp git`、`omp shell` 等互動式 TUI 仍需要終端機。",
+                        ),
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                let field_w = (ui.available_width() - 110.0).clamp(180.0, 520.0);
+                                egui::Frame::new()
+                                    .fill(Color32::from_rgb(10, 9, 16))
+                                    .stroke(Stroke::new(1.0, pal.line))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::symmetric(10, 6))
+                                    .show(ui, |ui| {
+                                        ui.set_width(field_w);
+                                        ui.add(
+                                            TextEdit::singleline(&mut self.settings.cli_args)
+                                                .frame(egui::Frame::NONE)
+                                                .desired_width((field_w - 20.0).max(80.0))
+                                                .font(pal.mono(12.0))
+                                                .hint_text(RichText::new(tr(lang, "arguments, e.g. worktree list --json", "参数，例如 worktree list --json", "參數，例如 worktree list --json")).color(pal.dim))
+                                                .text_color(pal.text),
+                                        );
+                                    });
+                                if button(
+                                    ui,
+                                    if self.settings.cli_running {
+                                        tr(lang, "Running…", "运行中…", "執行中…")
+                                    } else {
+                                        tr(lang, "Run", "运行", "執行")
+                                    },
+                                    ButtonKind::Primary,
+                                    !self.settings.cli_running && !self.settings.cli_args.trim().is_empty(),
+                                )
+                                .clicked()
+                                {
+                                    match split_cli_args(&self.settings.cli_args) {
+                                        Ok(argv) => {
+                                            self.settings.cli_running = true;
+                                            self.settings.cli_output = None;
+                                            self.settings.cli_error = None;
+                                            self.spawn_cli_text(ctx, "cli_runner", argv, 120);
+                                        }
+                                        Err(e) => self.settings.cli_error = Some(e),
+                                    }
+                                }
+                                if self.settings.cli_running {
+                                    widgets::spinner(ui, 14.0);
+                                }
+                            });
+                            if let Some(err) = self.settings.cli_error.clone() {
+                                ui.add_space(5.0);
+                                ui.add(egui::Label::new(RichText::new(err).size(11.6).color(pal.red)));
+                            }
+                            if let Some(out) = self.settings.cli_output.clone() {
+                                ui.add_space(6.0);
+                                egui::Frame::new()
+                                    .fill(Color32::from_rgb(10, 9, 16))
+                                    .stroke(Stroke::new(1.0, pal.line))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::same(10))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        let shown = if out.trim().is_empty() {
+                                            tr(lang, "(no output)", "（无输出）", "（無輸出）").to_string()
+                                        } else {
+                                            out
+                                        };
+                                        ScrollArea::both()
+                                            .id_salt("omp-cli-output")
+                                            .max_height(260.0)
+                                            .auto_shrink([false, false])
+                                            .show(ui, |ui| {
+                                                ui.add(
+                                                    egui::Label::new(RichText::new(shown).font(pal.mono(11.0)).color(pal.text2))
+                                                        .selectable(true)
+                                                        .wrap_mode(egui::TextWrapMode::Extend),
+                                                );
+                                            });
+                                    });
+                            }
+                        },
+                    );
                     settings_card(ui, &pal, tr(lang, "Desktop integration", "桌面集成", "桌面整合"), tr(lang, "System tray keeps Nyx reachable from the taskbar/menu bar. Closing the window hides it there.", "系统托盘让 Nyx 常驻任务栏/菜单栏；关闭窗口时会隐藏到托盘。", "系統匣讓 Nyx 常駐工作列/選單列；關閉視窗時會隱藏到系統匣。"), |ui| {
                         setting_line(ui, &pal, tr(lang, "System tray icon", "系统托盘图标", "系統匣圖示"), tr(lang, "Show the tray icon and hide to tray on close.", "显示托盘图标，关闭时隐藏到托盘。", "顯示系統匣圖示，關閉時隱藏至系統匣。"), |ui| {
                             let mut on = self.cfg.tray;
@@ -1343,6 +1436,69 @@ enum ToggleField {
     Welcome,
 }
 
+fn split_cli_args(input: &str) -> Result<Vec<String>, String> {
+    let mut args: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut has_token = false;
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            } else if ch == '\\' && q == '"' {
+                match chars.peek().copied() {
+                    Some(next) if next == '"' || next == '\\' => {
+                        chars.next();
+                        current.push(next);
+                    }
+                    _ => current.push('\\'),
+                }
+            } else {
+                current.push(ch);
+            }
+            has_token = true;
+            continue;
+        }
+        match ch {
+            '"' | '\'' => {
+                quote = Some(ch);
+                has_token = true;
+            }
+            '\\' => {
+                match chars.peek().copied() {
+                    Some(next) if next.is_whitespace() || next == '"' || next == '\'' || next == '\\' => {
+                        chars.next();
+                        current.push(next);
+                    }
+                    _ => current.push('\\'),
+                }
+                has_token = true;
+            }
+            c if c.is_whitespace() => {
+                if has_token {
+                    args.push(std::mem::take(&mut current));
+                    has_token = false;
+                }
+            }
+            c => {
+                current.push(c);
+                has_token = true;
+            }
+        }
+    }
+    if let Some(q) = quote {
+        return Err(format!("Unclosed {q} quote"));
+    }
+    if has_token {
+        args.push(current);
+    }
+    if args.is_empty() {
+        return Err("Enter omp arguments first".into());
+    }
+    Ok(args)
+}
+
 fn settings_card(ui: &mut Ui, pal: &Palette, title: &str, subtitle: &str, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(Color32::from_rgba_unmultiplied(17, 16, 26, 235))
@@ -1365,6 +1521,11 @@ fn settings_card(ui: &mut Ui, pal: &Palette, title: &str, subtitle: &str, add: i
 
 fn setting_line(ui: &mut Ui, pal: &Palette, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
+        // Account for horizontal item spacing explicitly; inheriting it on top of the
+        // computed left/right widths made every row ~10 px wider than the card, so each
+        // subsequent card expanded the settings column past the window edge.
+        let gap = ui.spacing().item_spacing.x;
+        ui.spacing_mut().item_spacing.x = 0.0;
         let right_w = 300.0;
         let left_w = (ui.available_width() - right_w - 18.0).max(180.0);
         ui.allocate_ui_with_layout(Vec2::new(left_w, 0.0), egui::Layout::top_down(Align::Min), |ui| {
@@ -1377,6 +1538,7 @@ fn setting_line(ui: &mut Ui, pal: &Palette, title: &str, desc: &str, control: im
         });
         ui.add_space(18.0);
         ui.allocate_ui_with_layout(Vec2::new(right_w, 0.0), egui::Layout::top_down(Align::Max), |ui| {
+            ui.spacing_mut().item_spacing.x = gap;
             ui.set_width(right_w);
             ui.with_layout(egui::Layout::right_to_left(Align::Center), control);
         });
@@ -1554,5 +1716,22 @@ fn truncate_str(s: &str, max: usize) -> String {
         let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
         out.push('…');
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_cli_args;
+
+    #[test]
+    fn cli_args_preserve_quotes_and_escapes() {
+        assert_eq!(split_cli_args("worktree list --json").unwrap(), vec!["worktree", "list", "--json"]);
+        assert_eq!(
+            split_cli_args("agents unpack --dir \"C:\\My Agents\\out\"").unwrap(),
+            vec!["agents", "unpack", "--dir", "C:\\My Agents\\out"]
+        );
+        assert_eq!(split_cli_args("share 'hello world'").unwrap(), vec!["share", "hello world"]);
+        assert!(split_cli_args("share 'unclosed").is_err());
+        assert!(split_cli_args("   ").is_err());
     }
 }

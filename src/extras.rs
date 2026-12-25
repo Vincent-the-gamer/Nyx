@@ -61,6 +61,7 @@ pub struct DictationState {
     pub active: bool,
     pub starting: bool,
     pub capture_id: Option<String>,
+    pub transcript: String,
 }
 
 #[derive(Default)]
@@ -597,11 +598,7 @@ impl NyxApp {
                     self.chat.ready,
                     self.session.is_some(),
                     self.last_error.clone(),
-                    self.chat
-                        .session_name
-                        .clone()
-                        .or_else(|| self.chat.session_file.clone())
-                        .unwrap_or_default(),
+                    self.chat.session_name.clone().unwrap_or_default(),
                     self.branch.clone().unwrap_or_default(),
                     self.approval_mode.clone(),
                 )
@@ -614,11 +611,7 @@ impl NyxApp {
                     rt.chat.ready,
                     rt.session.is_some(),
                     rt.last_error.clone(),
-                    rt.chat
-                        .session_name
-                        .clone()
-                        .or_else(|| rt.chat.session_file.clone())
-                        .unwrap_or_default(),
+                    rt.chat.session_name.clone().unwrap_or_default(),
                     rt.branch.clone().unwrap_or_default(),
                     rt.approval_mode.clone(),
                 )
@@ -665,8 +658,10 @@ impl NyxApp {
         ScrollArea::vertical().id_salt("workers-page").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(26.0);
             crate::pages::page_column(ui, 1140.0, |ui| {
+                let header_w = ui.available_width();
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
+                        ui.set_max_width((header_w - 190.0).max(240.0));
                         ui.add(egui::Label::new(RichText::new(tr(lang, "Workers", "工作进程", "工作程序")).font(pal.display(33.0)).color(pal.text)));
                         ui.add_space(4.0);
                         widgets::paragraph(
@@ -708,7 +703,9 @@ impl NyxApp {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
+                                let card_w = ui.available_width();
                                 ui.vertical(|ui| {
+                                    ui.set_max_width((card_w - 290.0).max(160.0));
                                     ui.horizontal_wrapped(|ui| {
                                         ui.add(egui::Label::new(RichText::new(&card.name).size(15.0).color(pal.text)));
                                         if card.active {
@@ -818,8 +815,10 @@ impl NyxApp {
         ScrollArea::vertical().id_salt("agents-page").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(26.0);
             crate::pages::page_column(ui, 1140.0, |ui| {
+                let header_w = ui.available_width();
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
+                        ui.set_max_width((header_w - 150.0).max(240.0));
                         ui.add(egui::Label::new(RichText::new(tr(lang, "Agents", "智能体", "智慧體")).font(pal.display(33.0)).color(pal.text)));
                         ui.add_space(4.0);
                         widgets::paragraph(
@@ -1560,16 +1559,54 @@ impl NyxApp {
         self.dictation.starting = false;
         self.dictation.active = false;
         self.dictation.capture_id = None;
+        self.dictation.transcript.clear();
         if let Some(text) = data.get("text").and_then(Value::as_str) {
-            let text = text.trim();
-            if !text.is_empty() {
-                if !self.composer.is_empty() && !self.composer.ends_with(' ') && !self.composer.ends_with('\n') {
-                    self.composer.push(' ');
-                }
-                self.composer.push_str(text);
-                self.focus_composer = true;
-            }
+            self.append_dictation_text(text);
         }
+    }
+
+    fn append_dictation_text(&mut self, text: &str) {
+        let text = text.trim();
+        if text.is_empty() || self.composer.ends_with(text) {
+            return;
+        }
+        if !self.composer.is_empty() && !self.composer.ends_with(' ') && !self.composer.ends_with('\n') {
+            self.composer.push(' ');
+        }
+        self.composer.push_str(text);
+        self.focus_composer = true;
+    }
+
+    /// Compact status strip while a draft-only dictation capture is active.
+    pub(crate) fn render_dictation_strip(&mut self, ui: &mut Ui) {
+        if !self.dictation.active && !self.dictation.starting && self.dictation.transcript.is_empty() {
+            return;
+        }
+        let pal = self.pal;
+        let lang = self.lang;
+        let label = if self.dictation.starting {
+            tr(lang, "Dictation · transcribing…", "听写 · 正在转写…", "聽寫 · 正在轉寫…")
+        } else {
+            tr(lang, "Dictation · listening", "听写 · 正在收音", "聽寫 · 正在收音")
+        };
+        egui::Frame::new()
+            .fill(alpha(pal.surface, 235))
+            .stroke(Stroke::new(1.0, alpha(pal.accent, 80)))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.set_width((ui.available_width() - 20.0).max(160.0));
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(RichText::new(label).size(11.4).color(pal.accent2)));
+                    let preview = if self.dictation.transcript.trim().is_empty() {
+                        tr(lang, "Speak now…", "请开始说话…", "請開始說話…").to_string()
+                    } else {
+                        truncate_chars(&self.dictation.transcript, 160)
+                    };
+                    ui.add(egui::Label::new(RichText::new(preview).size(11.4).color(pal.muted)).truncate());
+                });
+            });
+        ui.add_space(6.0);
     }
 
     pub(crate) fn on_live_start(&mut self, _data: &Value) {
@@ -1787,6 +1824,48 @@ impl NyxApp {
                 self.live.output = 0.0;
                 if let Some(err) = frame.get("error").and_then(Value::as_str) {
                     self.live.error = Some(err.to_string());
+                }
+                true
+            }
+            "dictation_state" => {
+                if let Some(state) = frame.get("state").and_then(Value::as_str) {
+                    match state {
+                        "starting" => {
+                            self.dictation.starting = true;
+                            self.dictation.active = false;
+                        }
+                        "recording" => {
+                            self.dictation.starting = false;
+                            self.dictation.active = true;
+                        }
+                        "transcribing" => {
+                            self.dictation.starting = true;
+                            self.dictation.active = false;
+                        }
+                        _ => {}
+                    }
+                }
+                true
+            }
+            "dictation_transcript" => {
+                if let Some(text) = frame.get("text").and_then(Value::as_str) {
+                    self.dictation.transcript = text.to_string();
+                }
+                true
+            }
+            "dictation_end" => {
+                let id = frame.get("captureId").and_then(Value::as_str).unwrap_or("");
+                if self.dictation.capture_id.as_deref().map(|c| c == id).unwrap_or(true) {
+                    self.dictation.starting = false;
+                    self.dictation.active = false;
+                    self.dictation.capture_id = None;
+                    if let Some(text) = frame.get("text").and_then(Value::as_str) {
+                        self.append_dictation_text(text);
+                    }
+                    self.dictation.transcript.clear();
+                    if let Some(err) = frame.get("error").and_then(Value::as_str) {
+                        self.toast(format!("Dictation: {err}"), ToastKind::Error);
+                    }
                 }
                 true
             }
@@ -2065,6 +2144,19 @@ impl NyxApp {
 
     pub(crate) fn handle_cli_text(&mut self, ctx: &egui::Context, tag: &str, result: Result<String, String>) {
         match tag {
+            "cli_runner" => {
+                self.settings.cli_running = false;
+                match result {
+                    Ok(text) => {
+                        self.settings.cli_output = Some(text);
+                        self.settings.cli_error = None;
+                    }
+                    Err(e) => {
+                        self.settings.cli_output = None;
+                        self.settings.cli_error = Some(e);
+                    }
+                }
+            }
             t if t.starts_with("job_log:") => {
                 let id = t.trim_start_matches("job_log:").to_string();
                 self.agents.job_log_loading = false;

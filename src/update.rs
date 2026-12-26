@@ -353,6 +353,7 @@ pub fn download(release: &Release) -> Result<PathBuf, String> {
     Ok(dest)
 }
 
+#[cfg(windows)]
 fn ps_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }

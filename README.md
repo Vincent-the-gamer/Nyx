@@ -20,7 +20,7 @@ Download the latest build from [GitHub Releases](https://github.com/Vincent-the-
 
 Requirements:
 
-- [oh-my-pi](https://github.com/can1357/oh-my-pi) (`omp`) installed and on `PATH` (verified against omp 19.7.0), or set its executable in **Settings → General**.
+- [oh-my-pi](https://github.com/can1357/oh-my-pi) (`omp`) installed and on `PATH` (verified against omp 19.8.14), or set its executable in **Settings → General**.
 - A desktop with Vulkan, DX12, or Metal support.
 - `curl` on `PATH` for self-updates.
 - A microphone for voice input.
@@ -36,17 +36,19 @@ Builds are not code-signed yet. On macOS/Linux make the downloaded binary execut
 
 The selected channel applies to both manual checks and automatic updates.
 
+The same page also checks and installs `omp` updates through the configured `omp` CLI (`omp update --check` / `omp update`). Restart a running worker after updating `omp` so it uses the new binary.
+
 ## Using Nyx
 
 1. Pick a workspace and start a session. Choose a model or sign in to a provider from **Models**.
 2. Add more workspaces as workers from **Workers**. Each worker keeps its own session list, branch, and omp process; Nyx runs as a single instance.
-3. Chat, queue messages, abort turns, attach images, mention files with `@`, run shell commands with `!`, and use `/` slash commands. Use **Agents** for subagents and background jobs.
+3. Chat, queue messages, abort turns, run shell commands with `!`, and use `/` slash commands. The paperclip button (and typing `@`) opens the OS file picker: images become attachments, while other files are inserted as `@path` mentions. Use **Agents** for subagents and background jobs.
 4. Manage all omp settings and raw config files under **Settings**, and MCP servers, plugins, marketplace, skills, and credentials under **Integrations**.
 5. Tool approvals and option dialogs open directly in Nyx: click a single-choice option to submit. Multi-select dialogs keep an explicit Submit button.
 
 ### Voice input
 
-Click the microphone in the composer. If `stt.enabled` is off, Nyx enables it in omp config, restarts the active worker with the same conversation, and starts dictation automatically. The first use may download omp's speech model. Click the microphone again to stop and insert the transcript into the composer. Voice language and model follow omp's `stt.*` settings.
+Click the microphone in the composer. If `stt.enabled` is off, Nyx enables it in omp config and starts dictation on the same worker without restarting the session. omp prepares its speech model before opening the microphone; the first use downloads the model (about 800 MB for the default `local/fluid-speech-pro`), and the composer status strip explains when the microphone is waiting on that download. Click the microphone again to cancel or stop; the transcript is inserted into the composer. Voice language and model follow omp's `stt.*` and `modelRoles.dictation` settings. On macOS, grant microphone access when prompted.
 
 ### Screenshots
 
@@ -54,9 +56,9 @@ Click the microphone in the composer. If `stt.enabled` is off, Nyx enables it in
 | --- | --- |
 | ![Home](shots/home.png) | ![omp settings](shots/settings-omp.png) |
 
-| Settings | Mention picker (`@`) |
+| Settings | Updates (Nyx and omp) |
 | --- | --- |
-| ![Settings](shots/settings.png) | ![Mention picker](shots/mention.png) |
+| ![Settings](shots/settings.png) | ![Updates](shots/updates.png) |
 
 Chinese interface:
 
@@ -88,7 +90,7 @@ Preferences live in `~/.nyx/config.json`; omp settings stay in omp's own agent d
 - `omp git`, `omp shell`, `omp acp`, and other full-screen interactive subcommands still need a terminal. Non-interactive subcommands can run from **Settings → General → omp command line**.
 - Extension HTML forms support a safe subset (inputs, textarea, select, radio/checkbox, labels, validation attributes); scripts are not executed. Extension widgets are plain text lines.
 - `.nyxcast` recordings can be exported to `.ompcast` for `omp clip`; shared clip resolution is limited to the terminal cell grid (120×38) at about 4 fps.
-- No code signing or notarization yet. Updates require write permission to the installed executable path; omp's own update buttons use `omp`'s channel and permissions.
+- No code signing or notarization yet. Nyx updates require `curl` and write permission to the installed executable path; omp updates use `omp`'s own channel and permissions.
 
 ## Development
 
@@ -136,6 +138,7 @@ src/
   tray.rs           system tray integration
   single_instance.rs  per-profile single-instance lock
   markdown.rs, syntax.rs, theme.rs, widgets.rs, smooth_text.rs, i18n.rs
+build.rs, Info.plist  embed the macOS microphone usage description in the binary
 ```
 
 ### Fonts and license

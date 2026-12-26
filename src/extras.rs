@@ -17,6 +17,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 // ---------------------------------------------------------------------------
 // Session tree
@@ -1533,7 +1534,7 @@ impl NyxApp {
     }
 
     pub(crate) fn start_voice_input(&mut self, ctx: &egui::Context) {
-        if self.dictation.transcribing {
+        if self.dictation.transcribing || self.pending_voice_start {
             return;
         }
         if self.dictation.active || self.dictation.starting {
@@ -1547,14 +1548,56 @@ impl NyxApp {
         if self.settings.omp_saving.contains("stt.enabled") {
             return;
         }
-        // The omp worker reads `stt.enabled` only at session creation. Enable it, reload the
-        // config, restart the worker with the same conversation, then start dictation once ready.
+        // omp reads stt.enabled from its config when a dictation controller starts, so save
+        // the setting and begin dictation on the same worker without restarting the session.
         self.pending_voice_start = true;
+        self.pending_voice_after = None;
+        self.voice_enable_retries = 0;
         self.toast(
-            tr(self.lang, "Enabling speech-to-text and restarting the worker…", "正在启用语音输入并重启工作进程…", "正在啟用語音輸入並重新啟動工作程序…"),
+            tr(self.lang, "Enabling speech-to-text…", "正在启用语音输入…", "正在啟用語音輸入…"),
             ToastKind::Info,
         );
         self.spawn_set_setting(ctx, "stt.enabled".into(), Some("true".into()));
+    }
+
+    /// Start the queued dictation once the worker/session is ready and stt.enabled is on.
+    pub(crate) fn maybe_start_pending_voice(&mut self, ctx: &egui::Context) {
+        if !self.pending_voice_start {
+            return;
+        }
+        if let Some(at) = self.pending_voice_after {
+            let now = Instant::now();
+            if now < at {
+                ctx.request_repaint_after(at - now);
+                return;
+            }
+            self.pending_voice_after = None;
+        }
+        if self.session.is_none()
+            || self.starting
+            || !self.chat.ready
+            || !self.bootstrap_started
+            || self.chat.closed
+            || self.dictation.starting
+            || self.dictation.active
+            || self.dictation.transcribing
+        {
+            return;
+        }
+        if !self.stt_enabled() {
+            if !self.settings.omp_saving.contains("stt.enabled") {
+                self.pending_voice_start = false;
+                self.pending_voice_after = None;
+                self.voice_enable_retries = 0;
+                self.toast(
+                    tr(self.lang, "Speech-to-text is still disabled in omp settings", "omp 设置中的语音输入仍未启用", "omp 設定中的語音輸入仍未啟用"),
+                    ToastKind::Warning,
+                );
+            }
+            return;
+        }
+        self.pending_voice_start = false;
+        self.toggle_dictation(ctx);
     }
 
     pub(crate) fn toggle_dictation(&mut self, ctx: &egui::Context) {
@@ -1595,6 +1638,8 @@ impl NyxApp {
         self.dictation.starting = false;
         self.dictation.active = true;
         self.dictation.transcribing = false;
+        self.pending_voice_after = None;
+        self.voice_enable_retries = 0;
     }
 
     pub(crate) fn on_dictation_stop(&mut self, data: &Value) {
@@ -1645,19 +1690,28 @@ impl NyxApp {
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.set_width((ui.available_width() - 20.0).max(160.0));
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.add(egui::Label::new(RichText::new(label).size(11.4).color(pal.accent2)));
                     let preview = if !self.dictation.transcript.trim().is_empty() {
                         truncate_chars(&self.dictation.transcript, 160)
-                    } else if self.dictation.starting {
-                        tr(lang, "Waiting for microphone and model…", "正在等待麦克风与模型…", "正在等待麥克風與模型…").to_string()
                     } else if self.dictation.transcribing {
                         String::new()
                     } else {
                         tr(lang, "Speak now…", "请开始说话…", "請開始說話…").to_string()
                     };
-                    ui.add(egui::Label::new(RichText::new(preview).size(11.4).color(pal.muted)).truncate());
+                    if !preview.is_empty() {
+                        ui.add(egui::Label::new(RichText::new(preview).size(11.4).color(pal.muted)).truncate());
+                    }
                 });
+                if self.dictation.starting {
+                    ui.add_space(2.0);
+                    ui.add(egui::Label::new(RichText::new(tr(
+                        lang,
+                        "First use may download omp's speech model (~800 MB). The microphone opens once it is ready; click the mic again to cancel.",
+                        "首次使用可能下载 omp 语音模型（约 800 MB）。模型就绪后才会打开麦克风；再次点击麦克风可取消。",
+                        "首次使用可能下載 omp 語音模型（約 800 MB）。模型就緒後才會開啟麥克風；再次點擊麥克風可取消。",
+                    )).size(10.8).color(pal.muted)).wrap());
+                }
             });
         ui.add_space(6.0);
     }
@@ -1891,6 +1945,8 @@ impl NyxApp {
                             self.dictation.starting = false;
                             self.dictation.active = true;
                             self.dictation.transcribing = false;
+                            self.pending_voice_after = None;
+                            self.voice_enable_retries = 0;
                         }
                         "transcribing" => {
                             self.dictation.starting = false;
@@ -2277,6 +2333,7 @@ impl NyxApp {
             }
             "omp_update_check" | "omp_update_install" => {
                 self.settings.omp_update_busy = false;
+                self.settings.omp_update_error = result.is_err();
                 match result {
                     Ok(msg) => {
                         let text = if msg.trim().is_empty() {

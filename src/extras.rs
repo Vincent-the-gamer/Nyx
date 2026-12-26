@@ -61,6 +61,7 @@ pub struct LiveState {
 pub struct DictationState {
     pub active: bool,
     pub starting: bool,
+    pub transcribing: bool,
     pub capture_id: Option<String>,
     pub transcript: String,
 }
@@ -1523,12 +1524,52 @@ impl NyxApp {
     // Live voice + dictation
     // -------------------------------------------------------------------------
 
+    pub(crate) fn stt_enabled(&self) -> bool {
+        self.settings
+            .omp_all
+            .get("stt.enabled")
+            .and_then(|v| v.get("value"))
+            .and_then(Value::as_bool)
+            .unwrap_or(self.chat.dictation_available)
+    }
+
+    pub(crate) fn start_voice_input(&mut self, ctx: &egui::Context) {
+        if self.dictation.transcribing {
+            return;
+        }
+        if self.dictation.active || self.dictation.starting {
+            self.toggle_dictation(ctx);
+            return;
+        }
+        if self.stt_enabled() {
+            self.toggle_dictation(ctx);
+            return;
+        }
+        if self.settings.omp_saving.contains("stt.enabled") {
+            return;
+        }
+        // The omp worker reads `stt.enabled` only at session creation. Enable it, reload the
+        // config, restart the worker with the same conversation, then start dictation once ready.
+        self.pending_voice_start = true;
+        self.toast(
+            tr(self.lang, "Enabling speech-to-text and restarting the worker…", "正在启用语音输入并重启工作进程…", "正在啟用語音輸入並重新啟動工作程序…"),
+            ToastKind::Info,
+        );
+        self.spawn_set_setting(ctx, "stt.enabled".into(), Some("true".into()));
+    }
+
     pub(crate) fn toggle_dictation(&mut self, ctx: &egui::Context) {
-        if self.dictation.active {
+        if self.dictation.transcribing {
+            return;
+        }
+        if self.dictation.active || self.dictation.starting {
             self.send_rpc(ctx, json!({"type": "dictation_stop"}), RpcKind::DictationStop, 0);
         } else {
             let capture = format!("nyx-{}", now_stamp());
             self.dictation.starting = true;
+            self.dictation.active = false;
+            self.dictation.transcribing = false;
+            self.dictation.transcript.clear();
             self.dictation.capture_id = Some(capture.clone());
             self.send_rpc(
                 ctx,
@@ -1554,16 +1595,18 @@ impl NyxApp {
     pub(crate) fn on_dictation_start(&mut self) {
         self.dictation.starting = false;
         self.dictation.active = true;
+        self.dictation.transcribing = false;
     }
 
     pub(crate) fn on_dictation_stop(&mut self, data: &Value) {
         self.dictation.starting = false;
         self.dictation.active = false;
+        self.dictation.transcribing = false;
         self.dictation.capture_id = None;
-        self.dictation.transcript.clear();
         if let Some(text) = data.get("text").and_then(Value::as_str) {
             self.append_dictation_text(text);
         }
+        self.dictation.transcript.clear();
     }
 
     fn append_dictation_text(&mut self, text: &str) {
@@ -1580,13 +1623,19 @@ impl NyxApp {
 
     /// Compact status strip while a draft-only dictation capture is active.
     pub(crate) fn render_dictation_strip(&mut self, ui: &mut Ui) {
-        if !self.dictation.active && !self.dictation.starting && self.dictation.transcript.is_empty() {
+        if !self.dictation.active
+            && !self.dictation.starting
+            && !self.dictation.transcribing
+            && self.dictation.transcript.is_empty()
+        {
             return;
         }
         let pal = self.pal;
         let lang = self.lang;
-        let label = if self.dictation.starting {
+        let label = if self.dictation.transcribing {
             tr(lang, "Dictation · transcribing…", "听写 · 正在转写…", "聽寫 · 正在轉寫…")
+        } else if self.dictation.starting {
+            tr(lang, "Dictation · preparing microphone / model…", "听写 · 正在准备麦克风与模型…", "聽寫 · 正在準備麥克風與模型…")
         } else {
             tr(lang, "Dictation · listening", "听写 · 正在收音", "聽寫 · 正在收音")
         };
@@ -1599,10 +1648,14 @@ impl NyxApp {
                 ui.set_width((ui.available_width() - 20.0).max(160.0));
                 ui.horizontal(|ui| {
                     ui.add(egui::Label::new(RichText::new(label).size(11.4).color(pal.accent2)));
-                    let preview = if self.dictation.transcript.trim().is_empty() {
-                        tr(lang, "Speak now…", "请开始说话…", "請開始說話…").to_string()
-                    } else {
+                    let preview = if !self.dictation.transcript.trim().is_empty() {
                         truncate_chars(&self.dictation.transcript, 160)
+                    } else if self.dictation.starting {
+                        tr(lang, "Waiting for microphone and model…", "正在等待麦克风与模型…", "正在等待麥克風與模型…").to_string()
+                    } else if self.dictation.transcribing {
+                        String::new()
+                    } else {
+                        tr(lang, "Speak now…", "请开始说话…", "請開始說話…").to_string()
                     };
                     ui.add(egui::Label::new(RichText::new(preview).size(11.4).color(pal.muted)).truncate());
                 });
@@ -1834,14 +1887,17 @@ impl NyxApp {
                         "starting" => {
                             self.dictation.starting = true;
                             self.dictation.active = false;
+                            self.dictation.transcribing = false;
                         }
                         "recording" => {
                             self.dictation.starting = false;
                             self.dictation.active = true;
+                            self.dictation.transcribing = false;
                         }
                         "transcribing" => {
-                            self.dictation.starting = true;
+                            self.dictation.starting = false;
                             self.dictation.active = false;
+                            self.dictation.transcribing = true;
                         }
                         _ => {}
                     }
@@ -1859,6 +1915,7 @@ impl NyxApp {
                 if self.dictation.capture_id.as_deref().map(|c| c == id).unwrap_or(true) {
                     self.dictation.starting = false;
                     self.dictation.active = false;
+                    self.dictation.transcribing = false;
                     self.dictation.capture_id = None;
                     if let Some(text) = frame.get("text").and_then(Value::as_str) {
                         self.append_dictation_text(text);

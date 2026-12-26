@@ -61,12 +61,12 @@ cargo run --release
 | Shell 命令 | 原生界面 | 消息以 `!` 开头时通过 omp 的 `bash` RPC 执行；输出写入对话，停止按钮可中止正在运行的命令 |
 | Goal 目标模式 | 原生界面 | 查看、新建、暂停、继续、移除；目标文案读取自 omp 状态 |
 | 输入框预测 | 原生界面 | 跟随 omp 的 `composer.predictions`；空闲时对正文请求 `predict_word` 并在光标后显示幽灵后缀，`Tab` 接受，继续输入时上报 `predict_word_feedback`；空闲时输入 `.` / `c` 会发送 `resume`，与 omp 的继续快捷键一致 |
-| 扩展 UI 请求 | 原生界面 | `confirm`、`select`、`input`、`editor`、`ask`、`form`（HTML 子集解析：包裹/外部 `label`、textarea、select、range/color/hidden 输入、radio/checkbox 组、required/disabled/readonly、placeholder），以及通知、状态、标题、编辑器文本、URL 与超时处理；通过 `set_ask_dialog` 启用 `ask`，`setWidget` 文本行显示在输入框上方/下方 |
+| 扩展 UI 请求 | 原生界面 | `confirm`、`select`、`input`、`editor`、`ask`、`form`（HTML 子集解析：包裹/外部 `label`、textarea、select、range/color/hidden 输入、radio/checkbox 组、required/disabled/readonly、placeholder），以及通知、状态、标题、编辑器文本、URL 与超时处理；通过 `set_ask_dialog` 启用 `ask`，`setWidget` 文本行显示在输入框上方/下方。单选 `select`（含工具审批）点击选项即提交，单问题 `ask` 选择选项也会直接提交 |
 | 会话与工作区 | 原生界面 | 扫描 `~/.omp/agent/sessions`，搜索、打开/恢复（重开当前会话只返回对话，不重启进程；同一工作进程内用 `switch_session` 切换）、新建（在同一工作进程内用 `new_session` 新开会话）、删除（当前会话也可删除，随后新开对话；侧栏最近会话行也提供删除按钮）、重命名、压缩上下文、清空上下文、复制最新回复；工作区弹层与原生文件夹浏览器 |
 | 多工作进程管理 | 原生界面 | 工作进程页面、工作区切换弹层与命令面板可为一个工作区文件夹创建一个 `omp --mode rpc-ui` 进程；切换工作进程不会中断后台回合；可在每个工作进程内新建/查看多个会话，查看分支、权限模式与状态，并独立关闭。工作区列表在重启后保留，恢复的工作进程在首次选中时懒启动 |
 | 单实例 | 原生界面 | 每个用户配置只运行一个 Nyx 实例；再次启动 Nyx 会激活已有窗口，而不是打开第二个实例。额外工作区在该窗口内作为工作进程管理 |
 | 系统托盘 | 原生界面 | 托盘菜单：显示 Nyx、新建会话、新建工作进程、检查更新、退出；左键恢复窗口；关闭窗口默认隐藏到托盘（设置 → 通用 可关闭）。macOS 使用模板菜单栏图标加标题，并在事件循环就绪后创建托盘项 |
-| 更新 | 原生界面 | 检查 GitHub Releases、显示更新日志、下载当前平台产物、退出后由独立辅助脚本安装并重启；可选择自动检查/下载/退出安装（设置 → 更新）。设置 → 通用 还可通过 `omp update` 检查并安装 omp 更新 |
+| 更新 | 原生界面 | 检查 GitHub Releases、显示更新日志、下载当前平台产物、退出后由独立辅助脚本安装并重启；设置 → 更新 可选择稳定通道（只收正式版）或测试通道（同时接收 alpha/beta 预发布版），自动检查/下载/退出安装也遵循所选通道。设置 → 通用 还可通过 `omp update` 检查并安装 omp 更新 |
 | 模型目录与模型角色 | 原生界面 | 实时 `omp models --json` 目录（按 Provider 显示专属图标）、按 provider 筛选，以及 `smol`、`slow`、`plan`、`default`、`vision`、`commit`、`title`、`memory`、`advisor`、`task` 角色快捷入口 |
 | 厂商登录 / 登出 | 原生界面 | RPC 登录与登出流程；授权链接与提示均以对话框呈现 |
 | 用量与统计 | 原生界面 | 全宽提供商额度卡片（支持嵌套 `amount.usedFraction`/`remainingFraction`、百分比与 token 窗口、重置倒计时、状态标签）；`omp stats --json` 的请求、Token、费用、缓存节省及分模型表格；全宽可展开原始 JSON 查看器 |
@@ -81,7 +81,7 @@ cargo run --release
 | Slow 模式、缓存预热、自动压缩、自动重试、队列/中断语义、provider 调优 | 原生界面 | 会话菜单可通过 RPC 切换慢速模式、自动压缩、自动重试，循环缓存预热（`off → streaming → idle`），并切换引导投递、后续投递与打断模式；持久化值位于 omp 设置 |
 | 子智能体、后台任务、直播宿主、树 / Fork / Branch 导航 | 原生界面 | 智能体页面列出实时子智能体（查看对话记录、引导、取消）、守护进程后台作业（日志、停止、重启、强杀）、协作宿主，以及 `omp stream --no-tui` 直播控制台（标题、直播链接、日志、聊天输入、复制/打开链接）；会话树弹窗支持移动、派生与分支 |
 | MCP / 插件 / 市场 / Skills 管理界面 | 原生界面 | 集成页面：列出/添加/移除用户与项目 `mcp.json` 的 MCP 服务器、插件安装/卸载、市场列表/添加/更新/浏览/安装、Skillshare 列表/搜索/安装/卸载、桌面控制开关，以及命名 `omp secrets`（列出、通过 stdin 添加、移除） |
-| 实时语音、听写、屏幕录制/片段、协作宿主列表、桌面控制 | 原生界面 | 输入框提供实时语音与听写按钮（RPC `live_*` / `dictation_*`，显示阶段、音量条、静音与转写条）；协作宿主与链接在智能体页面；桌面控制通过 `computer.enabled`；会话菜单或 `/record` 可在 Nyx 中原生录制屏幕到 `~/.nyx/recordings/*.nyxcast`，内置播放器支持暂停、拖动、重新开始与 0.5×/1×/2× 倍速。完整兼容 `omp clip`：`.nyxcast` 按需转换为真正的 `.ompcast`（真彩色 `.ompcast` viewport/patch 帧），通过 `omp clip` 上传，可填写标题、描述与可选 `--server`，返回链接支持复制/浏览器打开。Nyx 也会列出并原生播放 `~/.nyx/recordings` 和 omp `/record` 临时目录中的 `.ompcast`，兼容 `omp play` |
+| 实时语音、听写、屏幕录制/片段、协作宿主列表、桌面控制 | 原生界面 | 输入框提供实时语音与听写按钮（RPC `live_*` / `dictation_*`，显示阶段、音量条、静音与转写条）；`stt.enabled` 未开启时点击麦克风会通过 omp 配置自动启用、保会话重启工作进程并开始听写（首次使用由 omp 下载语音模型）；协作宿主与链接在智能体页面；桌面控制通过 `computer.enabled`；会话菜单或 `/record` 可在 Nyx 中原生录制屏幕到 `~/.nyx/recordings/*.nyxcast`，内置播放器支持暂停、拖动、重新开始与 0.5×/1×/2× 倍速。完整兼容 `omp clip`：`.nyxcast` 按需转换为真正的 `.ompcast`（真彩色 `.ompcast` viewport/patch 帧），通过 `omp clip` 上传，可填写标题、描述与可选 `--server`，返回链接支持复制/浏览器打开。Nyx 也会列出并原生播放 `~/.nyx/recordings` 和 omp `/record` 临时目录中的 `.ompcast`，兼容 `omp play` |
 | omp CLI 桥接 | 原生界面 | 设置 → 通用 → omp 命令行可直接运行任意非交互式 `omp` 子命令（如 `worktree list --json`、`gc --json`、`browser-relay install`、`agents unpack`、`setup speech --check`），支持引号参数并显示 stdout/stderr；有状态的功能同时提供上面的原生界面 |
 | Host tool / URI 注册、凭据导入导出、按账号重置用量界面 | 原生界面 | Nyx 注册宿主工具（`nyx_open_url`、`nyx_notify`）与只读 `nyx://config.json|session.json|state.json` 协议；凭据导出/导入位于集成页面；已保存用量重置可在用量页面列出并使用 |
 
@@ -115,6 +115,8 @@ cargo run --release
 
 每次运行都会将二进制作为 workflow artifact 上传。目前尚未配置代码签名与公证。
 
+推送匹配 `*-alpha*` 或 `*-beta*` 的标签会触发 `.github/workflows/prerelease.yml`：校验标签与 `Cargo.toml` 版本一致，构建三个平台并发布 GitHub 预发布版。Nyx 只有在用户选择测试通道时才会获取这些预发布版；稳定通道只接收正式版。
+
 本地发布构建：
 
 ```bash
@@ -126,6 +128,7 @@ cargo build --release --locked
 ```text
 nyx/
   .github/workflows/build.yml   release 分支触发的 Windows / macOS / Linux 构建
+  .github/workflows/prerelease.yml  alpha/beta 标签校验、构建并发布 GitHub 预发布版
   Cargo.toml                    eframe/egui（wgpu）、serde_json、chrono、image、webbrowser
   assets/
     logo.svg                    Night Iris 矢量源文件
@@ -178,7 +181,8 @@ Geist 与 JetBrains Mono 为拉丁静态子集；Noto Sans SC Medium 由官方�
 
 - 每个工作进程是一个绑定到工作区文件夹的 `omp --mode rpc-ui` 进程；一个窗口可同时托管多个工作进程，每个工作进程内可通过 `new_session` / `switch_session` 托管多个会话。工作区列表与当前文件夹在重启后恢复，恢复的工作进程在首次选中时才启动。每个用户配置只允许运行一个 Nyx 实例。
 - omp 的 `--mode rpc-ui` 协议没有提供计划模式、协作宿主启动/停止或加入、loop、schedule、vibe、precise、guided-goal 的命令；这些仍是终端界面功能。Nyx 支持 omp 通过 `get_available_commands` 上报的全部命令，以及会话树/Fork/Branch RPC、goal、btw、实时语音、听写与扩展 API。
-- 更新下载与安装依赖 `curl`；覆盖正在运行的可执行文件会延迟到 Nyx 退出后由独立辅助进程执行，安装到受保护目录时可能需要写入权限。omp 更新按钮会调用已安装 omp 自己的 `omp update`，沿用其更新通道与权限。
+- 自更新来自 GitHub Releases：稳定通道只接受正式版，测试通道还会接收 alpha/beta 预发布版。更新下载与安装依赖 `curl`；覆盖正在运行的可执行文件会延迟到 Nyx 退出后由独立辅助进程执行，安装到受保护目录时可能需要写入权限。omp 更新按钮会调用已安装 omp 自己的 `omp update`，沿用其更新通道与权限。
+- 语音输入使用 omp 的麦克风采集与语音模型。首次收音可能下载 omp 的语音依赖（当前版本为 `fluid-speech-pro` 模型）；麦克风权限与模型下载失败会通过提示消息显示。
 - `.nyxcast` 在 Nyx 播放器中保留完整截图清晰度。为兼容 `omp clip` / live.omp.sh，导出会转换成真正的 `.ompcast` 帧，并以真彩色终端半块字符渲染，因此分享片段受终端网格分辨率（120×38 字符）与约 4 fps 限制。
 - 智能体 → 直播 标签运行的是 omp 自己的 `omp stream --no-tui` 控制台，广播的是该控制台与聊天，而不是 Nyx 窗口的像素中继。
 - 扩展 HTML 表单使用轻量解析器（input 含 range/color/hidden、textarea、select、radio/checkbox 组、包裹式与 `label for` 标签、legend、required/disabled/readonly/placeholder 属性）；不执行脚本与 Web Components，复杂表单会退化为可用子集。扩展 widget 只显示纯文本行，不是交互组件。

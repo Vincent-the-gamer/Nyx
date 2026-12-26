@@ -172,10 +172,10 @@ pub enum BgEvent {
     CliValue { tag: String, result: Result<Value, String> },
     /// Result of an omp CLI call that is plain text.
     CliText { tag: String, result: Result<String, String> },
-    /// Latest GitHub release check result.
-    UpdateCheck(Result<Option<crate::update::Release>, String>),
+    /// Latest GitHub release check result for a specific update channel.
+    UpdateCheck { channel: crate::update::UpdateChannel, result: Result<Option<crate::update::Release>, String> },
     /// Downloaded update staged for install.
-    UpdateDownloaded(Result<std::path::PathBuf, String>),
+    UpdateDownloaded { channel: crate::update::UpdateChannel, version: String, result: Result<std::path::PathBuf, String> },
 }
 
 /// Full state owned by one workspace-bound `omp --mode rpc-ui` worker.
@@ -575,6 +575,10 @@ pub struct NyxApp {
     pub agents: crate::extras::AgentsState,
     pub live: crate::extras::LiveState,
     pub dictation: crate::extras::DictationState,
+    /// Start dictation once the worker has applied a newly enabled speech-to-text setting.
+    pub pending_voice_start: bool,
+    /// Restart the active worker after `stt.enabled` changes in omp config.
+    pub voice_setting_changed: bool,
     pub host: crate::extras::HostState,
     pub integrations: crate::integrations::IntegrationsState,
     pub image_cache: HashMap<String, egui::TextureHandle>,
@@ -718,6 +722,8 @@ impl NyxApp {
             agents: crate::extras::AgentsState::default(),
             live: crate::extras::LiveState::default(),
             dictation: crate::extras::DictationState::default(),
+            pending_voice_start: false,
+            voice_setting_changed: false,
             host: crate::extras::HostState::default(),
             integrations: crate::integrations::IntegrationsState::default(),
             image_cache: HashMap::new(),
@@ -756,6 +762,7 @@ impl NyxApp {
             app.settings.tab = tab;
         }
         app.sidebar_collapsed = app.cfg.sidebar_collapsed;
+        app.update.channel = crate::update::UpdateChannel::parse(&app.cfg.update_channel);
         app.spawn_sessions(ctx);
         app.start_session(ctx, cwd, None, Some(approval), None, None);
         if app.cfg.auto_update {
@@ -1208,15 +1215,29 @@ impl NyxApp {
         if self.update.checking {
             return;
         }
+        let channel = crate::update::UpdateChannel::parse(&self.cfg.update_channel);
+        if self.update.channel != channel {
+            self.update.reset_for_channel(channel);
+        }
         self.update.checking = true;
         self.update.error = None;
         let tx = self.bg_tx.clone();
         let repaint = ctx.clone();
         std::thread::spawn(move || {
-            let result = crate::update::check();
-            let _ = tx.send(BgEvent::UpdateCheck(result));
+            let result = crate::update::check(channel);
+            let _ = tx.send(BgEvent::UpdateCheck { channel, result });
             repaint.request_repaint();
         });
+    }
+
+    pub fn set_update_channel(&mut self, raw: &str) {
+        let channel = crate::update::UpdateChannel::parse(raw);
+        let id = channel.as_str().to_string();
+        if self.cfg.update_channel != id {
+            self.cfg.update_channel = id;
+            self.save_cfg();
+        }
+        self.update.reset_for_channel(channel);
     }
 
     pub fn spawn_update_download(&mut self, ctx: &egui::Context) {
@@ -1233,11 +1254,13 @@ impl NyxApp {
         }
         self.update.downloading = true;
         self.update.error = None;
+        let channel = self.update.channel;
+        let version = release.version.clone();
         let tx = self.bg_tx.clone();
         let repaint = ctx.clone();
         std::thread::spawn(move || {
             let result = crate::update::download(&release);
-            let _ = tx.send(BgEvent::UpdateDownloaded(result));
+            let _ = tx.send(BgEvent::UpdateDownloaded { channel, version, result });
             repaint.request_repaint();
         });
     }
@@ -1590,6 +1613,7 @@ impl NyxApp {
                                 old.kill();
                             }
                         }
+                        self.dictation = crate::extras::DictationState::default();
                         self.session = Some(session.clone());
                         self.session_id = Some(session.id.clone());
                         self.session_cwd = session.cwd.clone();
@@ -1636,6 +1660,7 @@ impl NyxApp {
                         }
                     }
                     Err(e) => {
+                        self.pending_voice_start = false;
                         self.last_error = Some(e.clone());
                         self.toast(
                             format!("{}: {e}", tr(self.lang, "Failed to start omp", "启动 omp 失败", "啟動 omp 失敗")),
@@ -1714,7 +1739,8 @@ impl NyxApp {
                 self.settings.omp_enums = enums;
                 match (all, global) {
                     (Ok(all), Ok(global)) => {
-                        crate::backend::apply_omp_display_usage(&all, &mut self.defaults);
+                        crate::backend::apply_omp_bootstrap_fields(&all, &mut self.defaults);
+                        self.chat.dictation_available = self.defaults.stt_enabled;
                         self.settings.omp_all = all
                             .as_object()
                             .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
@@ -1727,6 +1753,20 @@ impl NyxApp {
                         self.settings.omp_error = None;
                         self.settings.omp_drafts.clear();
                         self.settings.rebuild_rows();
+                        if self.voice_setting_changed {
+                            self.voice_setting_changed = false;
+                            if !self.defaults.stt_enabled {
+                                self.pending_voice_start = false;
+                            }
+                            if self.session.is_some() && !self.starting {
+                                let mode = self.approval_mode.clone();
+                                self.restart_with_approval(ctx, mode);
+                                self.toast(
+                                    tr(self.lang, "Restarting worker to apply speech setting", "正在重启工作进程以应用语音设置", "正在重新啟動工作程序以套用語音設定"),
+                                    ToastKind::Info,
+                                );
+                            }
+                        }
                         if self.settings.omp_open.is_empty() {
                             // Open the most useful groups first, plus any group with explicit overrides.
                             let mut init = HashSet::new();
@@ -1743,11 +1783,18 @@ impl NyxApp {
                             self.settings.omp_open = init;
                         }
                     }
-                    (Err(e), _) | (_, Err(e)) => self.settings.omp_error = Some(e),
+                    (Err(e), _) | (_, Err(e)) => {
+                        self.settings.omp_error = Some(e);
+                        if self.voice_setting_changed {
+                            self.voice_setting_changed = false;
+                            self.pending_voice_start = false;
+                        }
+                    }
                 }
             }
             BgEvent::OmpSet { key, reset, result } => {
                 self.settings.omp_saving.remove(&key);
+                let speech_setting = key == "stt.enabled";
                 match result {
                     Ok(_) => {
                         self.toast(
@@ -1758,10 +1805,19 @@ impl NyxApp {
                             },
                             ToastKind::Success,
                         );
+                        if speech_setting {
+                            self.voice_setting_changed = true;
+                        }
                         self.settings.omp_loaded = false;
                         self.spawn_omp_config(ctx);
                     }
-                    Err(e) => self.toast(format!("{key}: {e}"), ToastKind::Error),
+                    Err(e) => {
+                        if speech_setting {
+                            self.pending_voice_start = false;
+                            self.voice_setting_changed = false;
+                        }
+                        self.toast(format!("{key}: {e}"), ToastKind::Error)
+                    }
                 }
             }
             BgEvent::FileRead(res) => {
@@ -1818,7 +1874,10 @@ impl NyxApp {
                 }
                 self.spawn_sessions(ctx);
             }
-            BgEvent::UpdateCheck(result) => {
+            BgEvent::UpdateCheck { channel, result } => {
+                if channel != self.update.channel {
+                    return;
+                }
                 self.update.checking = false;
                 self.update.checked = true;
                 match result {
@@ -1852,7 +1911,13 @@ impl NyxApp {
                     }
                 }
             }
-            BgEvent::UpdateDownloaded(result) => {
+            BgEvent::UpdateDownloaded { channel, version, result } => {
+                if channel != self.update.channel {
+                    return;
+                }
+                if self.update.latest.as_ref().map(|r| r.version.as_str()) != Some(version.as_str()) {
+                    return;
+                }
                 self.update.downloading = false;
                 match result {
                     Ok(path) => {
@@ -2269,10 +2334,19 @@ impl NyxApp {
                     self.toast(format!("Live voice: {err}"), ToastKind::Error);
                 }
                 RpcKind::DictationStart | RpcKind::DictationStop => {
+                    // Failure usually arrives as `dictation_end` first; avoid a duplicate toast.
+                    let surface = self.dictation.starting
+                        || self.dictation.active
+                        || self.dictation.transcribing
+                        || self.dictation.capture_id.is_some();
                     self.dictation.starting = false;
                     self.dictation.active = false;
+                    self.dictation.transcribing = false;
                     self.dictation.capture_id = None;
-                    self.toast(format!("Dictation: {err}"), ToastKind::Error);
+                    self.dictation.transcript.clear();
+                    if surface {
+                        self.toast(format!("Dictation: {err}"), ToastKind::Error);
+                    }
                 }
                 RpcKind::SubagentCancel { .. } | RpcKind::SubagentSteer => {
                     self.toast(format!("Subagent: {err}"), ToastKind::Error);
@@ -5163,22 +5237,21 @@ impl NyxApp {
                             if icon_button(ui, Icon::File, false, can_attach, tr(lang, "Mention a file (@)", "提及文件（@）", "提及檔案（@）")).clicked() {
                                 self.open_file_picker(PickerMode::Mention, self.session_cwd.clone());
                             }
-                            let dictation_available = self.settings.omp_all
-                                .get("stt.enabled")
-                                .and_then(|v| v.get("value"))
-                                .and_then(Value::as_bool)
-                                .unwrap_or(self.chat.dictation_available);
-                            let dict_tip = if dictation_available {
-                                if self.dictation.active {
-                                    tr(lang, "Stop dictation", "停止听写", "停止聽寫")
-                                } else {
-                                    tr(lang, "Start dictation (stt.enabled)", "开始听写（stt.enabled）", "開始聽寫（stt.enabled）")
-                                }
+                            let dictation_available = self.stt_enabled();
+                            let dict_tip = if self.dictation.transcribing {
+                                tr(lang, "Transcribing dictation…", "正在转写听写内容…", "正在轉寫聽寫內容…")
+                            } else if self.dictation.starting {
+                                tr(lang, "Preparing dictation · click to cancel", "正在准备语音输入 · 点击取消", "正在準備語音輸入 · 點擊取消")
+                            } else if self.dictation.active {
+                                tr(lang, "Stop dictation", "停止听写", "停止聽寫")
+                            } else if dictation_available {
+                                tr(lang, "Start dictation", "开始语音输入", "開始語音輸入")
                             } else {
-                                tr(lang, "Enable stt.enabled in omp settings to dictate", "在 omp 设置中启用 stt.enabled 以使用听写", "在 omp 設定中啟用 stt.enabled 以使用聽寫")
+                                tr(lang, "Enable speech-to-text and start dictation", "启用语音输入并开始听写", "啟用語音輸入並開始聽寫")
                             };
-                            if icon_button(ui, Icon::Mic, self.dictation.active, can_attach && dictation_available && !self.live.active, dict_tip).clicked() {
-                                self.toggle_dictation(ctx);
+                            let mic_busy = self.dictation.active || self.dictation.starting || self.dictation.transcribing;
+                            if icon_button(ui, Icon::Mic, mic_busy, can_attach && !self.live.active && !self.dictation.transcribing, dict_tip).clicked() {
+                                self.start_voice_input(ctx);
                             }
                             let live_on = self.live.active || self.live.starting;
                             let live_tip = if live_on {
@@ -6083,6 +6156,26 @@ impl eframe::App for NyxApp {
         self.process_bg(&ctx);
         self.check_timeouts(&ctx);
         self.tick_modal(&ctx);
+        if self.pending_voice_start
+            && self.session.is_some()
+            && !self.starting
+            && self.chat.ready
+            && self.bootstrap_started
+            && !self.chat.closed
+            && !self.dictation.starting
+            && !self.dictation.active
+            && !self.dictation.transcribing
+        {
+            self.pending_voice_start = false;
+            if self.stt_enabled() {
+                self.toggle_dictation(&ctx);
+            } else {
+                self.toast(
+                    tr(self.lang, "Speech-to-text is still disabled in omp settings", "omp 设置中的语音输入仍未启用", "omp 設定中的語音輸入仍未啟用"),
+                    ToastKind::Warning,
+                );
+            }
+        }
         self.recording.tick(&ctx);
         if self.startup_view_pending {
             self.startup_view_pending = false;

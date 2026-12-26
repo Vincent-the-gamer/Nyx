@@ -639,9 +639,9 @@ pub fn chip_compact_meter(
 /// Provider glyphs so the model chip reads at a glance across omp providers.
 pub fn provider_icon(provider: &str) -> Icon {
     let p = provider.trim().to_ascii_lowercase();
-    // Models served by omp itself (including its built-in opencode-go gateway) carry the
-    // oh-my-pi mark; a direct DeepSeek API connection uses the DeepSeek mark instead.
-    if p == "omp" || p == "oh-my-pi" || p == "ohmy" || p == "oh_my_pi" || p == "opencode-go" {
+    // The chip reflects the provider that serves the model, never the model brand:
+    // opencode-go and opencode-zen use the OpenCode mark, direct DeepSeek uses DeepSeek.
+    if p == "omp" || p == "oh-my-pi" || p == "ohmy" || p == "oh_my_pi" {
         Icon::ProviderOhMyPi
     } else if p.contains("anthropic") || p.contains("claude") {
         Icon::ProviderAnthropic
@@ -971,15 +971,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn provider_marks_follow_the_connection_not_the_model_brand() {
-        // Requests served by omp itself use the oh-my-pi mark, including its built-in gateway.
-        for p in ["omp", "oh-my-pi", "opencode-go", "OMP"] {
+    fn provider_marks_follow_the_serving_provider() {
+        // Models served by omp itself use the oh-my-pi mark.
+        for p in ["omp", "oh-my-pi", "OMP"] {
             assert_eq!(provider_icon(p), Icon::ProviderOhMyPi, "{p}");
         }
-        // Direct provider connections use their own brand marks.
+        // OpenCode gateways and direct provider APIs use their own brand marks.
+        for p in ["opencode", "opencode-go", "opencode-zen"] {
+            assert_eq!(provider_icon(p), Icon::ProviderOpenCode, "{p}");
+        }
         assert_eq!(provider_icon("deepseek"), Icon::ProviderDeepSeek);
         assert_eq!(provider_icon("deepseek-direct"), Icon::ProviderDeepSeek);
+        assert_eq!(provider_icon("openai"), Icon::ProviderOpenAi);
+        assert_eq!(provider_icon("anthropic"), Icon::ProviderAnthropic);
         assert_eq!(provider_icon("openrouter"), Icon::ProviderOpenRouter);
-        assert_eq!(provider_icon("opencode-zen"), Icon::ProviderOpenCode);
     }
 }

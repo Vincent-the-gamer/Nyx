@@ -48,7 +48,7 @@ Nyx 是 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生桌�
 
 ### 语音输入
 
-点击输入框里的麦克风。如果 `stt.enabled` 尚未开启，Nyx 会通过 omp 配置启用它，并在同一个工作进程上直接开始听写，不会重启当前会话。omp 需要先准备好语音模型才会打开麦克风；首次使用会下载模型（默认 `local/fluid-speech-pro` 约 800 MB），输入框上方的状态条会说明正在等待麦克风与模型。再次点击麦克风即可取消或停止收音，转写文字会插入输入框。语音语言与模型遵循 omp 的 `stt.*` 与 `modelRoles.dictation` 设置。macOS 首次使用时请允许麦克风权限。
+点击输入框里的麦克风。如果 `stt.enabled` 尚未开启，Nyx 会通过 omp 配置启用它，并在同一个工作进程上直接开始听写，不会重启当前会话。Nyx 会先检查语音模型：首次使用会在输入框上方的状态条中用进度条显示模型下载百分比（默认 `local/fluid-speech-pro` 约 800 MB）。模型与语音运行时默认保存在 `~/.nyx/models`，状态条会显示当前下载目录。再次点击麦克风即可取消下载或停止收音；收音/转写时输入框上方会显示动态音频波形，转写文字会插入输入框。语音语言与模型遵循 omp 的 `stt.*` 与 `modelRoles.dictation` 设置。macOS 首次使用时请允许麦克风权限。
 
 ### 界面截图
 
@@ -82,7 +82,7 @@ Nyx 是 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生桌�
 | 保存配置文件（编辑器内） | `Ctrl/⌘ + S` |
 | 关闭弹层 / 取消对话框 | `Esc` |
 
-偏好保存在 `~/.nyx/config.json`；omp 设置仍保存在 omp 自己的配置目录中，可在 Nyx 内编辑。
+偏好保存在 `~/.nyx/config.json`；omp 设置仍保存在 omp 自己的配置目录中，可在 Nyx 内编辑。语音模型目录可在 **设置 → 通用 → 语音模型** 中自定义（默认 `~/.nyx/models`），修改时会迁移已下载文件并通过缓存链接让 omp 直接使用，无需重启会话。Git 工作区可点击顶栏分支标签查看当前分支、upstream/ahead/behind、工作区状态与最近提交；**工作进程** 页面也会显示各工作进程的分支、状态与最新提交。
 
 ### 说明与限制
 
@@ -134,6 +134,9 @@ src/
   integrations.rs   MCP、插件、市场、Skills 与凭据
   update.rs         GitHub Release 检查、更新通道与安装辅助
   recording.rs      .nyxcast 播放、.ompcast 导出与片段上传
+  model_store.rs    语音模型缓存链接与可配置存储迁移
+  speech.rs         语音模型检查与进度下载编排
+  gitinfo.rs        只读分支、状态与最近提交检查
   window_chrome.rs  无边框标题栏、原生窗口按钮与缩放手柄
   tray.rs           系统托盘
   single_instance.rs  单实例锁
@@ -143,6 +146,6 @@ build.rs, Info.plist  将 macOS 麦克风权限说明嵌入二进制
 
 ### 字体与许可
 
-Nyx 采用 MIT 许可证。内置字体采用 SIL Open Font License 1.1：**Geist**（西文标题与界面）、**Noto Sans SC**（中文标题与界面）、**JetBrains Mono**（代码）。许可证文件位于 `assets/fonts/`。
+Nyx 采用 MIT 许可证。内置字体采用 SIL Open Font License 1.1：**Space Grotesk**（西文标题）、**Plus Jakarta Sans**（西文界面）、**Noto Sans SC**（中文标题与界面）、**JetBrains Mono**（代码）。许可证文件位于 `assets/fonts/`。
 
 omp 及其文档归各自作者所有。

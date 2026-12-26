@@ -67,6 +67,7 @@ impl NyxApp {
             PopoverKind::SessionMenu => 340.0,
             PopoverKind::Workspace => 380.0,
             PopoverKind::Language => 220.0,
+            PopoverKind::Git => 520.0,
         };
 
         let mut close = false;
@@ -78,6 +79,12 @@ impl NyxApp {
         let mut pick_ws: Option<String> = None;
         let mut pick_lang: Option<Lang> = None;
         let mut retry_picker = false;
+        let mut refresh_git = false;
+        let git_cwd = self
+            .workers
+            .iter()
+            .find(|w| w.id == self.active_worker)
+            .map(|w| w.cwd.clone());
 
         let mut area = egui::Area::new(Id::unique("nyx-popover"))
             .order(Order::Foreground)
@@ -90,6 +97,10 @@ impl NyxApp {
             }
             PopoverKind::SessionMenu => {
                 let x = (anchor.right() - width).clamp(screen.left() + margin, (screen.right() - width - margin).max(screen.left() + margin));
+                area = area.pivot(Align2::LEFT_TOP).fixed_pos(Pos2::new(x, anchor.bottom() + 8.0));
+            }
+            PopoverKind::Git => {
+                let x = anchor.left().clamp(screen.left() + margin, (screen.right() - width - margin).max(screen.left() + margin));
                 area = area.pivot(Align2::LEFT_TOP).fixed_pos(Pos2::new(x, anchor.bottom() + 8.0));
             }
             _ => {
@@ -557,6 +568,217 @@ impl NyxApp {
                             }
                         }
                     }
+                    PopoverKind::Git => {
+                        let wid = self.active_worker;
+                        let info = self.git_cache.get(&wid).cloned();
+                        let loading = self.git_loading.contains(&wid);
+                        let error = self.git_errors.get(&wid).cloned();
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Label::new(
+                                RichText::new(tr(lang, "Git", "Git", "Git"))
+                                    .font(pal.display(15.5))
+                                    .color(pal.text),
+                            ));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if widgets::icon_button(
+                                    ui,
+                                    Icon::Refresh,
+                                    false,
+                                    true,
+                                    tr(lang, "Refresh Git status", "刷新 Git 状态", "重新整理 Git 狀態"),
+                                )
+                                .clicked()
+                                {
+                                    refresh_git = true;
+                                }
+                            });
+                        });
+                        ui.add_space(2.0);
+                        if loading && info.is_none() {
+                            ui.horizontal(|ui| {
+                                widgets::spinner(ui, 14.0);
+                                ui.add(egui::Label::new(
+                                    RichText::new(tr(lang, "Reading repository…", "正在读取仓库…", "正在讀取儲存庫…"))
+                                        .size(11.4)
+                                        .color(pal.muted),
+                                ));
+                            });
+                        } else if let Some(err) = error {
+                            ui.add(egui::Label::new(RichText::new(err).size(11.4).color(pal.red)).wrap());
+                        } else {
+                            match info {
+                                Some(Some(git)) => {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(crate::config::pretty_path(&git.root))
+                                                .font(pal.mono(10.4))
+                                                .color(pal.muted),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add_space(5.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        widgets::badge(ui, &git.branch, pal.accent2);
+                                        if git.detached {
+                                            widgets::badge(ui, tr(lang, "detached", "分离头指针", "分離頭指標"), pal.amber);
+                                        }
+                                        if !git.upstream.is_empty() {
+                                            widgets::badge(ui, &format!("upstream {}", git.upstream), pal.muted);
+                                        }
+                                        if git.ahead > 0 {
+                                            widgets::badge(ui, &format!("↑{}", git.ahead), pal.green);
+                                        }
+                                        if git.behind > 0 {
+                                            widgets::badge(ui, &format!("↓{}", git.behind), pal.amber);
+                                        }
+                                    });
+                                    ui.add_space(5.0);
+                                    let dirty = git.staged + git.modified + git.untracked + git.conflicts;
+                                    if dirty == 0 {
+                                        widgets::badge(ui, tr(lang, "Working tree clean", "工作区干净", "工作區乾淨"), pal.green);
+                                    } else {
+                                        ui.horizontal_wrapped(|ui| {
+                                            if git.staged > 0 {
+                                                widgets::badge(ui, &format!("{} {}", tr(lang, "Staged", "已暂存", "已暫存"), git.staged), pal.green);
+                                            }
+                                            if git.modified > 0 {
+                                                widgets::badge(ui, &format!("{} {}", tr(lang, "Modified", "已修改", "已修改"), git.modified), pal.amber);
+                                            }
+                                            if git.untracked > 0 {
+                                                widgets::badge(ui, &format!("{} {}", tr(lang, "Untracked", "未跟踪", "未追蹤"), git.untracked), pal.muted);
+                                            }
+                                            if git.conflicts > 0 {
+                                                widgets::badge(ui, &format!("{} {}", tr(lang, "Conflicts", "冲突", "衝突"), git.conflicts), pal.red);
+                                            }
+                                        });
+                                    }
+                                    if let Some(remote) = &git.remote {
+                                        ui.add_space(4.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("origin · {remote}"))
+                                                    .font(pal.mono(10.0))
+                                                    .color(pal.dim),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.separator();
+                                    ui.add_space(4.0);
+                                    ui.add(egui::Label::new(
+                                        RichText::new(tr(lang, "RECENT COMMITS", "最近提交", "最近提交"))
+                                            .size(10.0)
+                                            .color(pal.dim),
+                                    ));
+                                    ui.add_space(3.0);
+                                    if git.commits.is_empty() {
+                                        ui.add(egui::Label::new(
+                                            RichText::new(tr(lang, "No commits yet", "还没有提交", "還沒有提交"))
+                                                .size(11.2)
+                                                .color(pal.muted),
+                                        ));
+                                    } else {
+                                        let row_w = (width - 22.0).max(120.0);
+                                        for commit in &git.commits {
+                                            let (row, resp) = ui.allocate_exact_size(
+                                                Vec2::new(row_w, 28.0),
+                                                Sense::hover(),
+                                            );
+                                            let hover = ui.ctx().animate_bool_with_time(
+                                                resp.id.with("gc"),
+                                                resp.hovered(),
+                                                0.10,
+                                            );
+                                            if hover > 0.0 {
+                                                ui.painter().rect_filled(
+                                                    row,
+                                                    CornerRadius::same(6),
+                                                    alpha(pal.surface3, (hover * 130.0) as u8),
+                                                );
+                                            }
+                                            let hg = ui.painter().layout_no_wrap(
+                                                commit.short.clone(),
+                                                pal.mono(10.6),
+                                                pal.accent2,
+                                            );
+                                            ui.painter().galley(
+                                                Pos2::new(row.left() + 5.0, row.center().y - hg.size().y / 2.0),
+                                                hg,
+                                                pal.accent2,
+                                            );
+                                            let subj_x = row.left() + 64.0;
+                                            let meta = format!("{} · {}", commit.author, commit.date);
+                                            let meta_g = ui.painter().layout_no_wrap(
+                                                meta.clone(),
+                                                FontId::new(9.8, egui::FontFamily::Proportional),
+                                                pal.dim,
+                                            );
+                                            let meta_w = meta_g.size().x.min(row_w * 0.34);
+                                            let subject_w = (row.right() - 8.0 - meta_w - 8.0 - subj_x).max(60.0);
+                                            let subject = crate::app::ellipsize_width(
+                                                ui.painter(),
+                                                &commit.subject,
+                                                FontId::new(11.4, egui::FontFamily::Proportional),
+                                                pal.text,
+                                                subject_w,
+                                            );
+                                            let sg = ui.painter().layout_no_wrap(
+                                                subject,
+                                                FontId::new(11.4, egui::FontFamily::Proportional),
+                                                pal.text,
+                                            );
+                                            ui.painter().galley(
+                                                Pos2::new(subj_x, row.center().y - sg.size().y / 2.0),
+                                                sg,
+                                                pal.text,
+                                            );
+                                            let mg = ui.painter().layout_no_wrap(
+                                                crate::app::ellipsize_width(
+                                                    ui.painter(),
+                                                    &meta,
+                                                    FontId::new(9.8, egui::FontFamily::Proportional),
+                                                    pal.dim,
+                                                    meta_w,
+                                                ),
+                                                FontId::new(9.8, egui::FontFamily::Proportional),
+                                                pal.dim,
+                                            );
+                                            ui.painter().galley(
+                                                Pos2::new(row.right() - mg.size().x - 5.0, row.center().y - mg.size().y / 2.0),
+                                                mg,
+                                                pal.dim,
+                                            );
+                                            let _ = resp.on_hover_text(format!(
+                                                "{} · {}\n{}",
+                                                commit.author, commit.date, commit.subject
+                                            ));
+                                        }
+                                    }
+                                }
+                                Some(None) => {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(tr(lang, "This workspace is not a Git repository.", "此工作区不是 Git 仓库。", "此工作區不是 Git 儲存庫。"))
+                                                .size(11.5)
+                                                .color(pal.muted),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                                None => {
+                                    ui.horizontal(|ui| {
+                                        widgets::spinner(ui, 14.0);
+                                        ui.add(egui::Label::new(
+                                            RichText::new(tr(lang, "Loading Git info…", "正在加载 Git 信息…", "正在載入 Git 資訊…"))
+                                                .size(11.4)
+                                                .color(pal.muted),
+                                        ));
+                                    });
+                                }
+                            }
+                        }
+                    }
                     PopoverKind::Language => {
                         ui.add(egui::Label::new(RichText::new(tr(lang, "Language", "语言", "語言")).font(pal.display(15.0)).color(pal.text)));
                         ui.add_space(4.0);
@@ -789,6 +1011,11 @@ impl NyxApp {
         if retry_picker {
             let q = self.picker.query.clone();
             self.request_model_picker_pub(ctx, q);
+        }
+        if refresh_git {
+            if let Some(cwd) = git_cwd.clone() {
+                self.refresh_git_info(ctx, self.active_worker, &cwd);
+            }
         }
         if close {
             self.popover = None;

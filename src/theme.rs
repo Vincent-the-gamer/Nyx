@@ -92,14 +92,14 @@ impl Palette {
 
 // All faces ship inside the binary so typography is identical on Windows, macOS and Linux.
 // Licences: SIL Open Font License 1.1 (see assets/fonts/OFL-*.txt).
-const GEIST_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Geist-Medium.ttf");
-const GEIST_BOLD: &[u8] = include_bytes!("../assets/fonts/Geist-Bold.ttf");
+const PLUS_JAKARTA_SANS_MEDIUM: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans-Medium.ttf");
+const SPACE_GROTESK_BOLD: &[u8] = include_bytes!("../assets/fonts/SpaceGrotesk-Bold.ttf");
 const JETBRAINS_MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf");
 const NOTO_SANS_SC_MEDIUM: &[u8] = include_bytes!("../assets/fonts/NotoSansSC-Medium.ttf");
 const NOTO_SANS_SC_BOLD: &[u8] = include_bytes!("../assets/fonts/NotoSansSC-Bold.ttf");
 
-/// Register bundled faces: Geist Medium + Noto Sans SC Medium for interface text,
-/// Geist Bold + Noto Sans SC Bold for display type, JetBrains Mono Medium for code.
+/// Register bundled faces: Plus Jakarta Sans Medium + Noto Sans SC Medium for interface text,
+/// Space Grotesk Bold + Noto Sans SC Bold for display type, and JetBrains Mono for code.
 /// Chinese fallbacks are present in every family, so mixed-language text looks deliberate
 /// even when the interface is English. Egui's own families stay at the tail for emoji/rare glyphs.
 pub fn setup_fonts(ctx: &egui::Context) {
@@ -109,8 +109,8 @@ pub fn setup_fonts(ctx: &egui::Context) {
         name.to_string()
     };
 
-    let body = register("nyx-body", GEIST_MEDIUM);
-    let display = register("nyx-display", GEIST_BOLD);
+    let body = register("nyx-body", PLUS_JAKARTA_SANS_MEDIUM);
+    let display = register("nyx-display", SPACE_GROTESK_BOLD);
     let cjk_bold = register("nyx-display-cjk", NOTO_SANS_SC_BOLD);
     let sans_cjk = register("nyx-cjk", NOTO_SANS_SC_MEDIUM);
     let mono = register("nyx-mono", JETBRAINS_MONO);

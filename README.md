@@ -48,7 +48,7 @@ The same page also checks and installs `omp` updates through the configured `omp
 
 ### Voice input
 
-Click the microphone in the composer. If `stt.enabled` is off, Nyx enables it in omp config and starts dictation on the same worker without restarting the session. omp prepares its speech model before opening the microphone; the first use downloads the model (about 800 MB for the default `local/fluid-speech-pro`), and the composer status strip explains when the microphone is waiting on that download. Click the microphone again to cancel or stop; the transcript is inserted into the composer. Voice language and model follow omp's `stt.*` and `modelRoles.dictation` settings. On macOS, grant microphone access when prompted.
+Click the microphone in the composer. If `stt.enabled` is off, Nyx enables it in omp config and starts dictation on the same worker without restarting the session. Nyx checks the speech model first: the first use downloads it (about 800 MB for the default `local/fluid-speech-pro`) with a percentage progress bar in the composer strip. Models and the speech runtime live under `~/.nyx/models` by default, and the download folder is shown in the strip. Click the microphone again to cancel a download or stop recording; while listening, an animated waveform indicates the microphone is open and the transcript is inserted into the composer. Voice language and model follow omp's `stt.*` and `modelRoles.dictation` settings. On macOS, grant microphone access when prompted.
 
 ### Screenshots
 
@@ -82,7 +82,7 @@ Chinese interface:
 | Save config file (in editor) | `Ctrl/⌘ + S` |
 | Close overlay / cancel dialog | `Esc` |
 
-Preferences live in `~/.nyx/config.json`; omp settings stay in omp's own agent directory and are editable from Nyx.
+Preferences live in `~/.nyx/config.json`; omp settings stay in omp's own agent directory and are editable from Nyx. Speech model storage is configurable under **Settings → General → Speech models** (default `~/.nyx/models`); changing it moves existing files through omp's cache links without restarting the session. For Git workspaces, click the branch chip in the top bar to see the current branch, upstream/ahead/behind, working-tree status and recent commits; the **Workers** page also shows each worker's branch/status and latest commits.
 
 ### Notes and limitations
 
@@ -134,6 +134,9 @@ src/
   integrations.rs   MCP, plugins, marketplace, skills, credentials
   update.rs         GitHub release checks, channel selection, install helper
   recording.rs      .nyxcast player, .ompcast export, clip upload
+  model_store.rs    speech model cache links and configurable storage migration
+  speech.rs         speech model check/progress download orchestration
+  gitinfo.rs        read-only branch, status and recent-commit inspection
   window_chrome.rs  frameless title bar, native controls, resize grips
   tray.rs           system tray integration
   single_instance.rs  per-profile single-instance lock
@@ -143,6 +146,6 @@ build.rs, Info.plist  embed the macOS microphone usage description in the binary
 
 ### Fonts and license
 
-Nyx is MIT licensed. Bundled typefaces use the SIL Open Font License 1.1: **Geist** (English display/UI), **Noto Sans SC** (Chinese display/UI), and **JetBrains Mono** (code). License files live beside the fonts in `assets/fonts/`.
+Nyx is MIT licensed. Bundled typefaces use the SIL Open Font License 1.1: **Space Grotesk** (English display), **Plus Jakarta Sans** (English interface text), **Noto Sans SC** (Chinese display/UI), and **JetBrains Mono** (code). License files live beside the fonts in `assets/fonts/`.
 
 omp and its documentation belong to their respective authors.

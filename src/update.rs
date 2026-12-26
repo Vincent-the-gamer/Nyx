@@ -5,6 +5,7 @@
 
 use crate::config;
 use crate::omp;
+use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -19,6 +20,31 @@ pub struct ReleaseAsset {
     pub size: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum UpdateChannel {
+    /// Stable releases only.
+    #[default]
+    Stable,
+    /// Stable releases plus alpha/beta pre-releases.
+    Testing,
+}
+
+impl UpdateChannel {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "testing" | "test" | "beta" | "prerelease" | "pre-release" => Self::Testing,
+            _ => Self::Stable,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Testing => "testing",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Release {
     pub version: String,
@@ -27,12 +53,14 @@ pub struct Release {
     pub notes: String,
     pub html_url: String,
     pub published_at: String,
+    pub prerelease: bool,
     pub asset: Option<ReleaseAsset>,
 }
 
 #[derive(Default)]
 pub struct UpdateState {
     pub current: String,
+    pub channel: UpdateChannel,
     pub checking: bool,
     pub checked: bool,
     pub latest: Option<Release>,
@@ -50,6 +78,19 @@ impl UpdateState {
         Self { current: env!("CARGO_PKG_VERSION").to_string(), ..Default::default() }
     }
 
+    pub fn reset_for_channel(&mut self, channel: UpdateChannel) {
+        self.channel = channel;
+        self.checking = false;
+        self.checked = false;
+        self.latest = None;
+        self.error = None;
+        self.downloading = false;
+        self.staged = None;
+        self.install_error = None;
+        self.install_started = false;
+        self.dismissed = false;
+    }
+
     pub fn update_available(&self) -> bool {
         self.latest
             .as_ref()
@@ -61,9 +102,10 @@ impl UpdateState {
 /// A prerelease suffix sorts before the same numeric version.
 pub fn parse_version(raw: &str) -> ([u64; 3], Option<String>) {
     let trimmed = raw.trim().trim_start_matches(['v', 'V']);
-    let (core, pre) = match trimmed.split_once('-') {
+    let without_build = trimmed.split('+').next().unwrap_or(trimmed);
+    let (core, pre) = match without_build.split_once('-') {
         Some((c, p)) => (c, Some(p.to_ascii_lowercase())),
-        None => (trimmed, None),
+        None => (without_build, None),
     };
     let mut nums = [0u64; 3];
     for (i, part) in core.split('.').take(3).enumerate() {
@@ -73,18 +115,49 @@ pub fn parse_version(raw: &str) -> ([u64; 3], Option<String>) {
     (nums, pre)
 }
 
+pub fn is_prerelease_version(raw: &str) -> bool {
+    parse_version(raw).1.is_some()
+}
+
+fn cmp_prerelease(a: Option<&str>, b: Option<&str>) -> Ordering {
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(a), Some(b)) => {
+            let mut ai = a.split('.');
+            let mut bi = b.split('.');
+            loop {
+                match (ai.next(), bi.next()) {
+                    (None, None) => return Ordering::Equal,
+                    (None, Some(_)) => return Ordering::Less,
+                    (Some(_), None) => return Ordering::Greater,
+                    (Some(x), Some(y)) => {
+                        let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
+                            (Ok(xn), Ok(yn)) => xn.cmp(&yn),
+                            (Ok(_), Err(_)) => Ordering::Less,
+                            (Err(_), Ok(_)) => Ordering::Greater,
+                            (Err(_), Err(_)) => x.cmp(y),
+                        };
+                        if ord != Ordering::Equal {
+                            return ord;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// SemVer ordering used for channel selection and update checks.
+pub fn cmp_versions(a: &str, b: &str) -> Ordering {
+    let (an, ap) = parse_version(a);
+    let (bn, bp) = parse_version(b);
+    an.cmp(&bn).then_with(|| cmp_prerelease(ap.as_deref(), bp.as_deref()))
+}
+
 pub fn is_newer(latest: &str, current: &str) -> bool {
-    let (l, lp) = parse_version(latest);
-    let (c, cp) = parse_version(current);
-    if l != c {
-        return l > c;
-    }
-    match (lp, cp) {
-        (None, Some(_)) => true,
-        (Some(_), None) => false,
-        (Some(a), Some(b)) => a > b,
-        (None, None) => false,
-    }
+    cmp_versions(latest, current) == Ordering::Greater
 }
 
 fn platform_asset_score(name: &str) -> i32 {
@@ -136,9 +209,12 @@ fn pick_asset(assets: &[serde_json::Value]) -> Option<ReleaseAsset> {
     best.map(|(_, a)| a)
 }
 
-/// Query the latest published GitHub release. `Ok(None)` means the repo has no releases yet.
-pub fn check() -> Result<Option<Release>, String> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+/// Query GitHub Releases for the selected channel. `Ok(None)` means no eligible release exists.
+pub fn check(channel: UpdateChannel) -> Result<Option<Release>, String> {
+    let url = match channel {
+        UpdateChannel::Stable => format!("https://api.github.com/repos/{REPO}/releases/latest"),
+        UpdateChannel::Testing => format!("https://api.github.com/repos/{REPO}/releases?per_page=100"),
+    };
     let args = vec![
         "-sS".to_string(),
         "-L".to_string(),
@@ -163,10 +239,34 @@ pub fn check() -> Result<Option<Release>, String> {
         Some((b, s)) => (b, s.trim().parse::<u16>().unwrap_or(0)),
         None => (out.stdout.as_str(), 0),
     };
-    parse_release_response(body, status)
+    parse_release_response(body, status, channel)
 }
 
-fn parse_release_response(body: &str, status: u16) -> Result<Option<Release>, String> {
+fn parse_release_json(json: &serde_json::Value) -> Option<Release> {
+    let tag = json.get("tag_name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if tag.is_empty() {
+        return None;
+    }
+    let version = tag.trim_start_matches(['v', 'V']).to_string();
+    let flagged_prerelease = json.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false);
+    let assets = json.get("assets").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    Some(Release {
+        prerelease: flagged_prerelease || is_prerelease_version(&version),
+        version,
+        tag,
+        name: json.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        notes: json.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        html_url: json.get("html_url").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        published_at: json.get("published_at").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        asset: pick_asset(&assets),
+    })
+}
+
+fn parse_release_response(
+    body: &str,
+    status: u16,
+    channel: UpdateChannel,
+) -> Result<Option<Release>, String> {
     if status == 404 {
         return Ok(None);
     }
@@ -179,20 +279,20 @@ fn parse_release_response(body: &str, status: u16) -> Result<Option<Release>, St
     }
     let json: serde_json::Value =
         serde_json::from_str(body).map_err(|e| format!("invalid release JSON: {e}"))?;
-    let tag = json.get("tag_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    if tag.is_empty() {
-        return Ok(None);
+    match channel {
+        UpdateChannel::Stable => {
+            // `/releases/latest` omits pre-releases, but also reject a tag-suffixed alpha/beta
+            // if a repository ever marks one as stable by mistake.
+            Ok(parse_release_json(&json).filter(|r| !r.prerelease))
+        }
+        UpdateChannel::Testing => {
+            let list = json.as_array().ok_or_else(|| "invalid release list JSON".to_string())?;
+            Ok(list
+                .iter()
+                .filter_map(parse_release_json)
+                .max_by(|a, b| cmp_versions(&a.version, &b.version)))
+        }
     }
-    let assets = json.get("assets").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    Ok(Some(Release {
-        version: tag.trim_start_matches(['v', 'V']).to_string(),
-        tag,
-        name: json.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        notes: json.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        html_url: json.get("html_url").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        published_at: json.get("published_at").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        asset: pick_asset(&assets),
-    }))
 }
 
 pub fn updates_dir() -> PathBuf {
@@ -341,17 +441,22 @@ mod tests {
         assert!(is_newer("0.2.0", "0.2.0-beta.1"));
         assert!(!is_newer("0.2.0-beta.2", "0.2.0"));
         assert!(is_newer("0.2.0-beta.2", "0.2.0-beta.1"));
+        assert!(is_newer("0.2.0-beta.10", "0.2.0-beta.2"));
+        assert!(is_newer("0.2.0-beta.1", "0.2.0-alpha.9"));
+        assert!(is_newer("0.2.0-alpha.1", "0.2.0-alpha"));
+        assert!(is_newer("0.2.0-beta.1", "0.2.0-beta"));
     }
 
     #[test]
     fn release_response_parsing() {
-        assert!(parse_release_response("{\"message\":\"Not Found\"}", 404).unwrap().is_none());
-        let err = parse_release_response("{\"message\":\"API rate limit exceeded\"}", 403).unwrap_err();
+        assert!(parse_release_response("{\"message\":\"Not Found\"}", 404, UpdateChannel::Stable).unwrap().is_none());
+        let err = parse_release_response("{\"message\":\"API rate limit exceeded\"}", 403, UpdateChannel::Stable).unwrap_err();
         assert!(err.contains("rate limit"));
         let body = r#"{
             "tag_name": "v0.2.0",
             "name": "Nyx 0.2",
             "body": "Notes",
+            "prerelease": false,
             "html_url": "https://github.com/Vincent-the-gamer/nyx/releases/tag/v0.2.0",
             "published_at": "2026-12-01T00:00:00Z",
             "assets": [
@@ -360,12 +465,59 @@ mod tests {
                 {"name": "nyx-linux-x64", "browser_download_url": "https://example.com/linux", "size": 14}
             ]
         }"#;
-        let release = parse_release_response(body, 200).unwrap().unwrap();
+        let release = parse_release_response(body, 200, UpdateChannel::Stable).unwrap().unwrap();
         assert_eq!(release.version, "0.2.0");
         assert_eq!(release.tag, "v0.2.0");
         assert_eq!(release.notes, "Notes");
+        assert!(!release.prerelease);
         let asset = release.asset.expect("platform asset selected");
         assert!(!asset.url.is_empty());
+    }
+
+    #[test]
+    fn stable_channel_rejects_prerelease_even_if_unflagged() {
+        let body = r#"{"tag_name":"v0.2.0-beta.1","prerelease":false,"assets":[]}"#;
+        assert!(parse_release_response(body, 200, UpdateChannel::Stable).unwrap().is_none());
+        let flagged = r#"{"tag_name":"v0.2.0","prerelease":true,"assets":[]}"#;
+        assert!(parse_release_response(flagged, 200, UpdateChannel::Stable).unwrap().is_none());
+    }
+
+    #[test]
+    fn testing_channel_selects_newest_alpha_or_beta() {
+        let body = r#"[
+            {"tag_name":"v0.1.0","name":"stable","prerelease":false,"assets":[{"name":"nyx-windows-x64.exe","browser_download_url":"https://example.com/stable","size":1}]},
+            {"tag_name":"v0.2.0-alpha.2","name":"alpha2","prerelease":true,"assets":[]},
+            {"tag_name":"v0.2.0-beta.1","name":"beta1","prerelease":true,"assets":[{"name":"nyx-windows-x64.exe","browser_download_url":"https://example.com/beta","size":2}]},
+            {"tag_name":"v0.2.0-alpha.10","name":"alpha10","prerelease":true,"assets":[]}
+        ]"#;
+        let release = parse_release_response(body, 200, UpdateChannel::Testing).unwrap().unwrap();
+        assert_eq!(release.version, "0.2.0-beta.1");
+        assert!(release.prerelease);
+
+        let stable_only = r#"[
+            {"tag_name":"v0.1.0","prerelease":false,"assets":[]},
+            {"tag_name":"v0.2.0","prerelease":false,"assets":[]}
+        ]"#;
+        let release = parse_release_response(stable_only, 200, UpdateChannel::Testing).unwrap().unwrap();
+        assert_eq!(release.version, "0.2.0");
+        assert!(!release.prerelease);
+
+        let unmarked_alpha = r#"[
+            {"tag_name":"v0.2.0","prerelease":false,"assets":[]},
+            {"tag_name":"v0.3.0-alpha.1","prerelease":false,"assets":[]}
+        ]"#;
+        let release = parse_release_response(unmarked_alpha, 200, UpdateChannel::Testing).unwrap().unwrap();
+        assert_eq!(release.version, "0.3.0-alpha.1");
+        assert!(release.prerelease);
+
+        // A stable release on the same core version sorts above its pre-releases.
+        let same_core = r#"[
+            {"tag_name":"v0.2.0","prerelease":false,"assets":[]},
+            {"tag_name":"v0.2.0-beta.1","prerelease":true,"assets":[]}
+        ]"#;
+        let release = parse_release_response(same_core, 200, UpdateChannel::Testing).unwrap().unwrap();
+        assert_eq!(release.version, "0.2.0");
+        assert!(!release.prerelease);
     }
 
     #[test]

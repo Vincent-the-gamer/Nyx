@@ -1609,6 +1609,33 @@ fn file_row(ui: &mut Ui, pal: &Palette, lang: Lang, e: &backend::FileEntry, dir:
 // Extension UI modal rendering
 // ----------------------------------------------------------------------
 
+/// Handle one click on a `select` option. Single-choice selects (including tool approvals)
+/// submit immediately; multi-choice selects toggle markable choices and submit action rows.
+fn apply_select_pick(selected: &mut Vec<usize>, i: usize, multi: bool, markable: usize, total: usize) -> bool {
+    if i >= total {
+        return false;
+    }
+    let is_action = markable > 0 && i >= markable;
+    if multi {
+        if is_action {
+            selected.clear();
+            selected.push(i);
+            true
+        } else {
+            if let Some(pos) = selected.iter().position(|x| *x == i) {
+                selected.remove(pos);
+            } else {
+                selected.push(i);
+            }
+            false
+        }
+    } else {
+        selected.clear();
+        selected.push(i);
+        true
+    }
+}
+
 fn render_ui_modal(
     ui: &mut Ui,
     pal: &Palette,
@@ -1771,36 +1798,16 @@ fn render_ui_modal(
             for (i, label) in m.options.iter().enumerate() {
                 let selected = m.selected.contains(&i);
                 let desc = m.option_descs.get(i).map(|s| s.as_str()).unwrap_or("");
-                let is_markable = i < markable;
                 let resp = pop_option(ui, pal, if selected { Icon::Check } else { Icon::ChevronRight }, label, desc, selected, modal_w - 44.0);
-                if resp.clicked() {
-                    if is_markable || markable == 0 {
-                        if m.multi {
-                            if selected {
-                                if let Some(pos) = m.selected.iter().position(|x| *x == i) {
-                                    m.selected.remove(pos);
-                                }
-                            } else {
-                                m.selected.push(i);
-                            }
-                        } else {
-                            m.selected = vec![i];
-                        }
-                        if !m.multi && markable > 0 && i >= markable.saturating_sub(1) && markable < m.options.len() {
-                            // action items below markableCount submit immediately
-                        }
-                    } else {
-                        // Action option: choose and submit.
-                        m.selected = vec![i];
-                        submit_now = true;
-                    }
-                }
-                if !is_markable && selected {
+                if resp.clicked()
+                    && apply_select_pick(&mut m.selected, i, m.multi, markable, m.options.len())
+                {
                     submit_now = true;
                 }
             }
         }
         "ask" => {
+            let only_question = m.questions.len() == 1;
             ScrollArea::vertical().id_salt("nyx-ui-ask").max_height(430.0).auto_shrink([false, false]).show(ui, |ui| {
                 for (qi, q) in m.questions.iter_mut().enumerate() {
                     if qi > 0 {
@@ -1835,6 +1842,9 @@ fn render_ui_modal(
                                 }
                             } else {
                                 q.selected = vec![oi];
+                                if only_question {
+                                    submit_now = true;
+                                }
                             }
                         }
                         if !opt.preview.is_empty() && selected {
@@ -2770,6 +2780,26 @@ fn parse_options(select_inner: &str) -> Vec<(String, String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_choice_select_approves_on_one_click() {
+        let mut selected = vec![0];
+        assert!(apply_select_pick(&mut selected, 2, false, 4, 4));
+        assert_eq!(selected, vec![2]);
+        assert!(!apply_select_pick(&mut selected, 9, false, 4, 4));
+    }
+
+    #[test]
+    fn multi_choice_select_toggles_and_action_rows_submit() {
+        let mut selected = Vec::new();
+        assert!(!apply_select_pick(&mut selected, 0, true, 2, 4));
+        assert!(!apply_select_pick(&mut selected, 1, true, 2, 4));
+        assert_eq!(selected, vec![0, 1]);
+        assert!(!apply_select_pick(&mut selected, 0, true, 2, 4));
+        assert_eq!(selected, vec![1]);
+        assert!(apply_select_pick(&mut selected, 3, true, 2, 4));
+        assert_eq!(selected, vec![3]);
+    }
 
     #[test]
     fn parses_extended_form_controls_and_preserves_case() {

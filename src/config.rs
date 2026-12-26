@@ -27,6 +27,7 @@ pub struct NyxConfig {
     pub sound: bool,
     pub onboarding_done: bool,
     pub auto_update: bool,
+    pub update_channel: String,
     pub tray: bool,
 }
 
@@ -53,6 +54,7 @@ impl Default for NyxConfig {
             sound: false,
             onboarding_done: false,
             auto_update: false,
+            update_channel: "stable".into(),
             tray: true,
         }
     }
@@ -74,6 +76,9 @@ impl NyxConfig {
         }
         if !matches!(self.queue_mode.as_str(), "steer" | "follow-up") {
             self.queue_mode = "steer".into();
+        }
+        if !matches!(self.update_channel.as_str(), "stable" | "testing") {
+            self.update_channel = "stable".into();
         }
         self.font_scale = self.font_scale.clamp(0.85, 1.25);
         if !matches!(self.accent.as_str(), "violet" | "orchid" | "plasma") {

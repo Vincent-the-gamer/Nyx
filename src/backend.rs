@@ -85,14 +85,9 @@ pub fn apply_omp_display_usage(parsed: &Value, out: &mut BootstrapDefaults) {
     }
 }
 
-pub fn load_bootstrap_defaults(omp: &str) -> BootstrapDefaults {
-    let mut out = BootstrapDefaults::default();
-    let Ok(run) = omp_capture(omp, &["config", "list", "--json"], 20) else { return out };
-    if !run.success {
-        return out;
-    }
-    let Ok(parsed) = serde_json::from_str::<Value>(run.stdout.trim()) else { return out };
-    apply_omp_display_usage(&parsed, &mut out);
+/// Copy omp bootstrap-relevant settings from a `config list --json` document.
+pub fn apply_omp_bootstrap_fields(parsed: &Value, out: &mut BootstrapDefaults) {
+    apply_omp_display_usage(parsed, out);
     if let Some(mode) = parsed
         .get("tools.approvalMode")
         .and_then(|v| v.get("value"))
@@ -140,6 +135,16 @@ pub fn load_bootstrap_defaults(omp: &str) -> BootstrapDefaults {
     if let Some(v) = bool_at("composer.predictions") {
         out.predictions = v;
     }
+}
+
+pub fn load_bootstrap_defaults(omp: &str) -> BootstrapDefaults {
+    let mut out = BootstrapDefaults::default();
+    let Ok(run) = omp_capture(omp, &["config", "list", "--json"], 20) else { return out };
+    if !run.success {
+        return out;
+    }
+    let Ok(parsed) = serde_json::from_str::<Value>(run.stdout.trim()) else { return out };
+    apply_omp_bootstrap_fields(&parsed, &mut out);
     out
 }
 
@@ -779,6 +784,20 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].get("content").and_then(Value::as_str), Some("one"));
         assert_eq!(rows[1].get("content").and_then(Value::as_str), Some("branch"));
+    }
+
+    #[test]
+    fn extracts_speech_and_approval_defaults() {
+        let parsed = serde_json::json!({
+            "stt.enabled": { "value": true },
+            "tools.approvalMode": { "value": "always-ask" },
+            "composer.predictions": { "value": false }
+        });
+        let mut defaults = BootstrapDefaults::default();
+        apply_omp_bootstrap_fields(&parsed, &mut defaults);
+        assert!(defaults.stt_enabled);
+        assert_eq!(defaults.approval_mode.as_deref(), Some("always-ask"));
+        assert!(!defaults.predictions);
     }
 
     #[test]

@@ -541,6 +541,7 @@ impl NyxApp {
         let mut download = false;
         let mut install = false;
         let mut open_release = false;
+        let mut switch_channel: Option<String> = None;
         ScrollArea::vertical().id_salt("settings-updates").auto_shrink([false, false]).show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.allocate_ui_with_layout(Vec2::new(avail.min(1080.0), 0.0), egui::Layout::top_down(Align::Min), |ui| {
@@ -550,7 +551,12 @@ impl NyxApp {
                         ui,
                         &pal,
                         tr(lang, "Nyx updates", "Nyx 更新", "Nyx 更新"),
-                        tr(lang, "Updates come from GitHub Releases. Downloads use curl and install after Nyx exits.", "更新来自 GitHub Releases；下载使用 curl，并在 Nyx 退出后安装。", "更新來自 GitHub Releases；下載使用 curl，並在 Nyx 結束後安裝。"),
+                        tr(
+                            lang,
+                            "Updates come from GitHub Releases. Stable installs stable releases only; Testing also offers alpha and beta pre-releases. Downloads use curl and install after Nyx exits.",
+                            "更新来自 GitHub Releases。稳定通道只安装正式版；测试通道还会接收 alpha 与 beta 预发布版。下载使用 curl，并在 Nyx 退出后安装。",
+                            "更新來自 GitHub Releases。穩定通道只安裝正式版；測試通道還會接收 alpha 與 beta 預發佈版。下載使用 curl，並在 Nyx 結束後安裝。",
+                        ),
                         |ui| {
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
@@ -571,11 +577,37 @@ impl NyxApp {
                                 });
                             });
                             ui.add_space(10.0);
+                            let current_channel = self.cfg.update_channel.clone();
+                            setting_line(
+                                ui,
+                                &pal,
+                                tr(lang, "Update channel", "更新通道", "更新通道"),
+                                tr(
+                                    lang,
+                                    "Stable receives stable releases only. Testing also receives alpha and beta pre-releases from GitHub Releases.",
+                                    "稳定通道只接收正式版；测试通道还会接收 GitHub Releases 上的 alpha 与 beta 预发布版。",
+                                    "穩定通道只接收正式版；測試通道還會接收 GitHub Releases 上的 alpha 與 beta 預發佈版。",
+                                ),
+                                |ui| {
+                                    // Right-to-left setting rows render the last item leftmost; keep
+                                    // stable on the left and testing on the right visually.
+                                    for (id, en, cn, tw) in [
+                                        ("testing", "Testing (alpha/beta)", "测试版（alpha/beta）", "測試版（alpha/beta）"),
+                                        ("stable", "Stable", "稳定版", "穩定版"),
+                                    ] {
+                                        if segment_button(ui, &pal, tr(lang, en, cn, tw), current_channel == id).clicked()
+                                            && current_channel != id
+                                        {
+                                            switch_channel = Some(id.to_string());
+                                        }
+                                    }
+                                },
+                            );
                             setting_line(
                                 ui,
                                 &pal,
                                 tr(lang, "Automatic updates", "自动更新", "自動更新"),
-                                tr(lang, "Check on launch, download a newer release, and install it when Nyx exits. Off: only check when you press the button.", "启动时检查、自动下载新版本，并在退出 Nyx 时安装。关闭：仅在你点击按钮时检查。", "啟動時檢查、自動下載新版本，並在結束 Nyx 時安裝。關閉：僅在你按下按鈕時檢查。"),
+                                tr(lang, "Check on launch, download a newer release, and install it when Nyx exits. Uses the selected channel. Off: only check when you press the button.", "启动时检查、自动下载新版本，并在退出 Nyx 时安装；遵循所选更新通道。关闭：仅在你点击按钮时检查。", "啟動時檢查、自動下載新版本，並在結束 Nyx 時安裝；遵循所選更新通道。關閉：僅在你按下按鈕時檢查。"),
                                 |ui| {
                                     let mut on = self.cfg.auto_update;
                                     if switch(ui, &mut on, true).changed() {
@@ -616,7 +648,12 @@ impl NyxApp {
                             if let Some(release) = self.update.latest.clone() {
                                 let newer = crate::update::is_newer(&release.version, &self.update.current);
                                 if newer {
-                                    ui.add(egui::Label::new(RichText::new(format!("v{} · {}", release.version, release.tag)).font(pal.display(18.0)).color(pal.accent2)));
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.add(egui::Label::new(RichText::new(format!("v{} · {}", release.version, release.tag)).font(pal.display(18.0)).color(pal.accent2)));
+                                        if release.prerelease {
+                                            badge(ui, &tr(lang, "Pre-release", "预发布版", "預發佈版"), pal.amber);
+                                        }
+                                    });
                                     if !release.name.is_empty() && release.name != release.tag {
                                         ui.add(egui::Label::new(RichText::new(&release.name).size(12.2).color(pal.text2)));
                                     }
@@ -680,7 +717,17 @@ impl NyxApp {
                                     }
                                 }
                             } else if !self.update.checking && self.update.checked && self.update.error.is_none() {
-                                ui.add(egui::Label::new(RichText::new(tr(lang, "No releases published yet.", "尚未发布任何版本。", "尚未發佈任何版本。")).size(12.4).color(pal.muted)));
+                                let msg = if crate::update::UpdateChannel::parse(&self.cfg.update_channel) == crate::update::UpdateChannel::Stable {
+                                    tr(
+                                        lang,
+                                        "No stable release is published yet. Switch to Testing above to receive alpha and beta pre-releases.",
+                                        "尚未发布正式版。请在上方切换到测试版通道以接收 alpha 与 beta 预发布版。",
+                                        "尚未發佈正式版。請在上方切換到測試版通道以接收 alpha 與 beta 預發佈版。",
+                                    )
+                                } else {
+                                    tr(lang, "No releases published yet.", "尚未发布任何版本。", "尚未發佈任何版本。")
+                                };
+                                ui.add(egui::Label::new(RichText::new(msg).size(12.4).color(pal.muted)));
                             } else if !self.update.checked && !self.update.checking {
                                 ui.add(egui::Label::new(RichText::new(tr(lang, "Press “Check for updates” to query GitHub Releases.", "点击“检查更新”查询 GitHub Releases。", "點擊「檢查更新」查詢 GitHub Releases。")).size(12.2).color(pal.muted)));
                             }
@@ -692,6 +739,10 @@ impl NyxApp {
                 });
             });
         });
+        if let Some(id) = switch_channel {
+            self.set_update_channel(&id);
+            check = true;
+        }
         if check {
             self.spawn_update_check(ctx);
         }

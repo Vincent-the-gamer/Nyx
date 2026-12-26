@@ -178,6 +178,14 @@ pub enum BgEvent {
     UpdateCheck { channel: crate::update::UpdateChannel, result: Result<Option<crate::update::Release>, String> },
     /// Downloaded update staged for install.
     UpdateDownloaded { channel: crate::update::UpdateChannel, version: String, result: Result<std::path::PathBuf, String> },
+    /// Progress from `omp setup speech` while Nyx prepares the speech model.
+    SpeechProgress { id: u64, progress: crate::speech::SpeechProgress },
+    /// Result of checking/downloading the speech model before dictation starts.
+    SpeechPrepared { id: u64, result: Result<(), String> },
+    /// Folder selected for the model directory (None when cancelled).
+    ModelDirPicked(Option<PathBuf>),
+    /// Result of inspecting a worker workspace's Git repository.
+    GitInfo { worker_id: u64, result: Result<Option<crate::gitinfo::GitInfo>, String> },
 }
 
 /// Full state owned by one workspace-bound `omp --mode rpc-ui` worker.
@@ -503,6 +511,7 @@ pub enum PopoverKind {
     SessionMenu,
     Workspace,
     Language,
+    Git,
 }
 
 pub struct PopoverState {
@@ -581,11 +590,19 @@ pub struct NyxApp {
     pub pending_voice_after: Option<Instant>,
     /// Automatic retries left for a newly enabled speech-to-text setting.
     pub voice_enable_retries: u8,
+    /// Generation id for the current speech-model check/download task.
+    pub speech_setup_id: u64,
+    /// Cancellation flag for the background `omp setup speech` process.
+    pub speech_setup_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// True while a native OS file dialog is open for the composer attachment button.
     pub file_dialog_open: bool,
     pub host: crate::extras::HostState,
     pub integrations: crate::integrations::IntegrationsState,
     pub image_cache: HashMap<String, egui::TextureHandle>,
+    /// Cached Git inspection results keyed by worker id.
+    pub git_cache: HashMap<u64, Option<crate::gitinfo::GitInfo>>,
+    pub git_loading: HashSet<u64>,
+    pub git_errors: HashMap<u64, String>,
     // Multi-worker management: each worker is a workspace-bound omp process with its own sessions.
     pub workers: Vec<WorkerEntry>,
     pub active_worker: u64,
@@ -729,10 +746,15 @@ impl NyxApp {
             pending_voice_start: false,
             pending_voice_after: None,
             voice_enable_retries: 0,
+            speech_setup_id: 0,
+            speech_setup_cancel: None,
             file_dialog_open: false,
             host: crate::extras::HostState::default(),
             integrations: crate::integrations::IntegrationsState::default(),
             image_cache: HashMap::new(),
+            git_cache: HashMap::new(),
+            git_loading: HashSet::new(),
+            git_errors: HashMap::new(),
             workers,
             active_worker,
             next_worker_id,
@@ -1569,6 +1591,55 @@ impl NyxApp {
 
     fn handle_bg_event(&mut self, ctx: &egui::Context, ev: BgEvent) {
         match ev {
+            BgEvent::SpeechProgress { id, progress } => {
+                if id == self.speech_setup_id && self.dictation.model_setup_active {
+                    self.dictation.model_percent = progress.percent.map(|p| p.clamp(0.0, 100.0));
+                    if !progress.label.trim().is_empty() {
+                        self.dictation.model_label = progress.label;
+                    }
+                }
+            }
+            BgEvent::SpeechPrepared { id, result } => {
+                if id != self.speech_setup_id || !self.dictation.model_setup_active {
+                    return;
+                }
+                self.speech_setup_cancel = None;
+                self.dictation.model_setup_active = false;
+                self.dictation.model_percent = None;
+                self.dictation.model_label.clear();
+                match result {
+                    Ok(()) => {
+                        self.dictation.starting = true;
+                        self.begin_dictation_capture(ctx);
+                    }
+                    Err(e) => {
+                        self.dictation = crate::extras::DictationState::default();
+                        self.toast(
+                            format!("{}: {e}", tr(self.lang, "Speech model", "语音模型", "語音模型")),
+                            ToastKind::Error,
+                        );
+                    }
+                }
+            }
+            BgEvent::ModelDirPicked(path) => {
+                self.settings.model_dir_picking = false;
+                if let Some(path) = path {
+                    self.set_model_dir(ctx, path.to_string_lossy().to_string());
+                }
+            }
+            BgEvent::GitInfo { worker_id, result } => {
+                self.git_loading.remove(&worker_id);
+                match result {
+                    Ok(info) => {
+                        self.git_errors.remove(&worker_id);
+                        self.git_cache.insert(worker_id, info);
+                    }
+                    Err(e) => {
+                        self.git_cache.remove(&worker_id);
+                        self.git_errors.insert(worker_id, e);
+                    }
+                }
+            }
             BgEvent::SessionReady { worker_id, result, resume, approval } => {
                 if worker_id != self.active_worker {
                     // A background worker finished starting after the user switched away.
@@ -1619,6 +1690,7 @@ impl NyxApp {
                                 old.kill();
                             }
                         }
+                        self.cancel_speech_setup();
                         self.dictation = crate::extras::DictationState::default();
                         self.session = Some(session.clone());
                         self.session_id = Some(session.id.clone());
@@ -4272,8 +4344,12 @@ impl NyxApp {
             }
             if let Some(branch) = self.branch.clone() {
                 ui.add_space(2.0);
-                let resp = chip(ui, Icon::Edit, &branch, false, false, false, "");
-                let _ = resp;
+                let git_open = self.popover.as_ref().map(|p| p.kind == PopoverKind::Git).unwrap_or(false);
+                let tip = tr(lang, "Git branch, working tree and recent commits", "Git 分支、工作区状态与最近提交", "Git 分支、工作區狀態與最近提交");
+                let resp = chip(ui, Icon::Edit, &branch, git_open, true, true, tip);
+                if resp.clicked() {
+                    self.open_popover_from_response(PopoverKind::Git, resp.rect, ctx);
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
@@ -4395,6 +4471,39 @@ impl NyxApp {
         }
     }
 
+    /// Load Git metadata for a worker once; cached until explicitly refreshed.
+    pub fn ensure_git_info(&mut self, ctx: &egui::Context, worker_id: u64, cwd: &Path) {
+        if self.git_cache.contains_key(&worker_id)
+            || self.git_loading.contains(&worker_id)
+            || self.git_errors.contains_key(&worker_id)
+        {
+            return;
+        }
+        self.spawn_git_info(ctx, worker_id, cwd.to_path_buf());
+    }
+
+    /// Force a fresh Git inspection for a worker (used by refresh buttons and popover open).
+    pub fn refresh_git_info(&mut self, ctx: &egui::Context, worker_id: u64, cwd: &Path) {
+        self.git_cache.remove(&worker_id);
+        self.git_errors.remove(&worker_id);
+        if self.git_loading.contains(&worker_id) {
+            return;
+        }
+        self.spawn_git_info(ctx, worker_id, cwd.to_path_buf());
+    }
+
+    fn spawn_git_info(&mut self, ctx: &egui::Context, worker_id: u64, cwd: PathBuf) {
+        self.git_loading.insert(worker_id);
+        self.git_errors.remove(&worker_id);
+        let tx = self.bg_tx.clone();
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let result = crate::gitinfo::inspect(&cwd);
+            let _ = tx.send(BgEvent::GitInfo { worker_id, result });
+            repaint.request_repaint();
+        });
+    }
+
     pub fn open_popover_from_response(&mut self, kind: PopoverKind, anchor: Rect, ctx: &egui::Context) {
         if let Some(p) = &self.popover {
             if p.kind == kind {
@@ -4410,6 +4519,16 @@ impl NyxApp {
             self.picker.error = None;
             self.picker.loading = true;
             self.request_model_picker(ctx, String::new());
+        }
+        if kind == PopoverKind::Git {
+            if let Some((id, cwd)) = self
+                .workers
+                .iter()
+                .find(|w| w.id == self.active_worker)
+                .map(|w| (w.id, w.cwd.clone()))
+            {
+                self.refresh_git_info(ctx, id, &cwd);
+            }
         }
     }
 
@@ -5334,6 +5453,8 @@ impl NyxApp {
                             let dictation_available = self.stt_enabled();
                             let dict_tip = if self.dictation.transcribing {
                                 tr(lang, "Transcribing dictation…", "正在转写听写内容…", "正在轉寫聽寫內容…")
+                            } else if self.dictation.model_setup_active {
+                                tr(lang, "Preparing speech model · click to cancel", "正在准备语音模型 · 点击取消", "正在準備語音模型 · 點擊取消")
                             } else if self.dictation.starting {
                                 tr(lang, "Preparing dictation · click to cancel", "正在准备语音输入 · 点击取消", "正在準備語音輸入 · 點擊取消")
                             } else if self.dictation.active {
@@ -5933,7 +6054,7 @@ fn context_tooltip_ui(ui: &mut Ui, pal: &Palette, lang: Lang, data: &ContextTool
     }
 }
 
-fn ellipsize_width(painter: &egui::Painter, text: &str, font: FontId, color: Color32, max_w: f32) -> String {
+pub(crate) fn ellipsize_width(painter: &egui::Painter, text: &str, font: FontId, color: Color32, max_w: f32) -> String {
     if max_w <= 0.0 || text.is_empty() {
         return String::new();
     }

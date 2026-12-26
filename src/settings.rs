@@ -10,8 +10,8 @@ use crate::widgets::{
 };
 use crate::smooth_text::SmoothTextEdit as TextEdit;
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, FontId, Margin, Pos2, RichText, ScrollArea, Sense, Stroke,
-    StrokeKind, Ui, Vec2,
+    self, Align, Color32, CornerRadius, FontId, Key, Margin, Pos2, RichText, ScrollArea, Sense,
+    Stroke, StrokeKind, Ui, Vec2,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -84,6 +84,12 @@ pub struct SettingsState {
     pub cli_running: bool,
     pub cli_output: Option<String>,
     pub cli_error: Option<String>,
+    /// True while the native folder picker is open for the speech model directory.
+    pub model_dir_picking: bool,
+    /// Persistent text buffer for the model-directory input (egui edits a buffer frame to frame).
+    pub model_dir_draft: String,
+    /// Whether that input currently owns keyboard focus.
+    pub model_dir_has_focus: bool,
 }
 
 impl SettingsState {
@@ -182,6 +188,63 @@ fn parsed_bool(v: &Value) -> bool {
 }
 
 impl NyxApp {
+    /// Open the native folder picker for the speech-model directory.
+    pub fn pick_model_dir(&mut self, ctx: &egui::Context) {
+        if self.settings.model_dir_picking {
+            return;
+        }
+        self.settings.model_dir_picking = true;
+        let start = crate::model_store::resolve_model_dir(&self.cfg.model_dir);
+        let start = if start.is_dir() { start } else { self.home.clone() };
+        let title = tr(self.lang, "Choose speech model directory", "选择语音模型目录", "選擇語音模型目錄").to_string();
+        let tx = self.bg_tx.clone();
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title(title)
+                .set_directory(start)
+                .pick_folder();
+            let _ = tx.send(BgEvent::ModelDirPicked(picked));
+            repaint.request_repaint();
+        });
+    }
+
+    /// Apply a new speech-model directory, migrate existing files, and persist the setting.
+    pub fn set_model_dir(&mut self, ctx: &egui::Context, raw: String) {
+        if self.dictation.model_setup_active || self.dictation.active || self.dictation.transcribing {
+            self.toast(
+                tr(self.lang, "Finish dictation before changing the model directory", "请先结束语音输入再修改模型目录", "請先結束語音輸入再修改模型目錄"),
+                ToastKind::Warning,
+            );
+            return;
+        }
+        let raw = raw.trim().to_string();
+        let resolved = crate::model_store::resolve_model_dir(&raw);
+        if let Err(e) = crate::model_store::ensure_links(&self.agent_dir, &resolved) {
+            self.toast(
+                format!("{}: {e}", tr(self.lang, "Speech model directory", "语音模型目录", "語音模型目錄")),
+                ToastKind::Error,
+            );
+            return;
+        }
+        if self.cfg.model_dir != raw {
+            self.cfg.model_dir = raw;
+            self.save_cfg();
+        }
+        self.settings.model_dir_draft = self.cfg.model_dir.clone();
+        self.settings.model_dir_has_focus = false;
+        self.dictation.model_path = crate::model_store::display_path(&resolved);
+        self.toast(
+            format!(
+                "{}: {}",
+                tr(self.lang, "Speech models", "语音模型", "語音模型"),
+                crate::model_store::display_path(&resolved)
+            ),
+            ToastKind::Success,
+        );
+        ctx.request_repaint();
+    }
+
     pub(crate) fn render_settings_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let pal = self.pal;
         let lang = self.lang;
@@ -348,6 +411,111 @@ impl NyxApp {
                             });
                         }
                     });
+
+                    {
+                        if !self.settings.model_dir_has_focus
+                            && self.settings.model_dir_draft != self.cfg.model_dir
+                        {
+                            self.settings.model_dir_draft = self.cfg.model_dir.clone();
+                        }
+                        let resolved_model_dir = crate::model_store::resolve_model_dir(&self.cfg.model_dir);
+                        let mut apply_model_dir: Option<String> = None;
+                        let mut browse_model_dir = false;
+                        settings_card(
+                            ui,
+                            &pal,
+                            tr(lang, "Speech models", "语音模型", "語音模型"),
+                            tr(
+                                lang,
+                                "Speech models and speech runtime are stored in a Nyx-managed folder. The default is ~/.nyx/models; changing it moves existing files and applies to the next dictation.",
+                                "语音模型与语音运行时会保存在 Nyx 管理的目录中，默认是 ~/.nyx/models。修改目录会迁移现有文件，并在下一次语音输入时生效。",
+                                "語音模型與語音執行時期會儲存在 Nyx 管理的目錄中，預設是 ~/.nyx/models。修改目錄會遷移現有檔案，並在下一次語音輸入時生效。",
+                            ),
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    let field_w = (ui.available_width() - 190.0).clamp(180.0, 430.0);
+                                    let mut lost_focus = false;
+                                    let mut has_focus = self.settings.model_dir_has_focus;
+                                    egui::Frame::new()
+                                        .fill(Color32::from_rgb(10, 9, 16))
+                                        .stroke(Stroke::new(1.0, pal.line))
+                                        .corner_radius(CornerRadius::same(10))
+                                        .inner_margin(Margin { left: 10, right: 10, top: 8, bottom: 4 })
+                                        .show(ui, |ui| {
+                                            ui.set_width(field_w);
+                                            let resp = ui.add(
+                                                TextEdit::singleline(&mut self.settings.model_dir_draft)
+                                                    .frame(egui::Frame::NONE)
+                                                    .desired_width((field_w - 20.0).max(100.0))
+                                                    .hint_text(RichText::new(tr(lang, "Default: ~/.nyx/models", "默认：~/.nyx/models", "預設：~/.nyx/models")).color(pal.dim))
+                                                    .text_color(pal.text),
+                                            );
+                                            let enter = resp.has_focus()
+                                                && ui.input(|i| i.key_pressed(Key::Enter));
+                                            lost_focus = resp.lost_focus() || enter;
+                                            has_focus = resp.has_focus() && !enter;
+                                            if enter {
+                                                resp.surrender_focus();
+                                            }
+                                        });
+                                    self.settings.model_dir_has_focus = has_focus;
+                                    if button(
+                                        ui,
+                                        if self.settings.model_dir_picking {
+                                            tr(lang, "Choosing…", "选择中…", "選擇中…")
+                                        } else {
+                                            tr(lang, "Browse…", "浏览…", "瀏覽…")
+                                        },
+                                        ButtonKind::Secondary,
+                                        !self.settings.model_dir_picking,
+                                    )
+                                    .clicked()
+                                    {
+                                        browse_model_dir = true;
+                                    }
+                                    if button(
+                                        ui,
+                                        tr(lang, "Reset", "重置", "重設"),
+                                        ButtonKind::Ghost,
+                                        !self.cfg.model_dir.trim().is_empty(),
+                                    )
+                                    .clicked()
+                                    {
+                                        apply_model_dir = Some(String::new());
+                                    }
+                                    if lost_focus
+                                        && apply_model_dir.is_none()
+                                        && !browse_model_dir
+                                        && self.settings.model_dir_draft.trim() != self.cfg.model_dir.trim()
+                                    {
+                                        apply_model_dir = Some(self.settings.model_dir_draft.clone());
+                                    }
+                                });
+                                ui.add_space(5.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.add(egui::Label::new(
+                                        RichText::new(tr(lang, "Current folder:", "当前目录：", "目前目錄："))
+                                            .size(10.8)
+                                            .color(pal.muted),
+                                    ));
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(crate::model_store::display_path(&resolved_model_dir))
+                                                .font(pal.mono(10.8))
+                                                .color(pal.text2),
+                                        )
+                                        .selectable(true),
+                                    );
+                                });
+                            },
+                        );
+                        if let Some(raw) = apply_model_dir {
+                            self.set_model_dir(ctx, raw);
+                        }
+                        if browse_model_dir {
+                            self.pick_model_dir(ctx);
+                        }
+                    }
 
                     settings_card(ui, &pal, tr(lang, "omp integration", "omp 集成", "omp 整合"), tr(lang, "Nyx launches the real omp RPC worker found here. Leave empty to auto-detect.", "Nyx 会启动此处解析到的真实 omp RPC 工作进程。留空则自动检测。", "Nyx 會啟動此處解析到的真實 omp RPC 工作程序。留空則自動偵測。"), |ui| {
                         let mut path_input = self.cfg.omp_path.clone();

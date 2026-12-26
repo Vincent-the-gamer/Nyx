@@ -65,6 +65,14 @@ pub struct DictationState {
     pub transcribing: bool,
     pub capture_id: Option<String>,
     pub transcript: String,
+    /// True while Nyx is checking/downloading the speech model before opening the mic.
+    pub model_setup_active: bool,
+    /// Live percentage reported by `omp setup speech`, or `None` while checking/preparing.
+    pub model_percent: Option<f32>,
+    /// Model/stage label reported by omp while downloading.
+    pub model_label: String,
+    /// Human-readable location where the model files are stored.
+    pub model_path: String,
 }
 
 #[derive(Default)]
@@ -583,6 +591,18 @@ impl NyxApp {
             error: Option<String>,
             session_name: String,
             sessions: Vec<(String, String, String, bool)>,
+            git: Option<crate::gitinfo::GitInfo>,
+            git_loading: bool,
+            git_error: Option<String>,
+        }
+
+        let git_requests: Vec<(u64, std::path::PathBuf)> = self
+            .workers
+            .iter()
+            .map(|w| (w.id, w.cwd.clone()))
+            .collect();
+        for (id, cwd) in git_requests {
+            self.ensure_git_info(ctx, id, &cwd);
         }
 
         let mut cards: Vec<Card> = Vec::new();
@@ -655,6 +675,9 @@ impl NyxApp {
                 error: last_error,
                 session_name,
                 sessions,
+                git: self.git_cache.get(&w.id).and_then(|g| g.clone()),
+                git_loading: self.git_loading.contains(&w.id),
+                git_error: self.git_errors.get(&w.id).cloned(),
             });
         }
 
@@ -726,6 +749,69 @@ impl NyxApp {
                                     }
                                     if let Some(err) = &card.error {
                                         ui.add(egui::Label::new(RichText::new(err).size(11.2).color(pal.red)).truncate());
+                                    }
+                                    if let Some(git) = &card.git {
+                                        ui.add_space(5.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            let dirty = git.staged + git.modified + git.untracked + git.conflicts;
+                                            if dirty == 0 {
+                                                badge(ui, tr(lang, "Working tree clean", "工作区干净", "工作區乾淨"), pal.green);
+                                            } else {
+                                                if git.staged > 0 {
+                                                    badge(ui, &format!("{} {}", tr(lang, "Staged", "已暂存", "已暫存"), git.staged), pal.green);
+                                                }
+                                                if git.modified > 0 {
+                                                    badge(ui, &format!("{} {}", tr(lang, "Modified", "已修改", "已修改"), git.modified), pal.amber);
+                                                }
+                                                if git.untracked > 0 {
+                                                    badge(ui, &format!("{} {}", tr(lang, "Untracked", "未跟踪", "未追蹤"), git.untracked), pal.muted);
+                                                }
+                                                if git.conflicts > 0 {
+                                                    badge(ui, &format!("{} {}", tr(lang, "Conflicts", "冲突", "衝突"), git.conflicts), pal.red);
+                                                }
+                                            }
+                                            if git.ahead > 0 {
+                                                badge(ui, &format!("↑{}", git.ahead), pal.green);
+                                            }
+                                            if git.behind > 0 {
+                                                badge(ui, &format!("↓{}", git.behind), pal.amber);
+                                            }
+                                        });
+                                        for commit in git.commits.iter().take(3) {
+                                            ui.horizontal(|ui| {
+                                                ui.add(egui::Label::new(
+                                                    RichText::new(&commit.short)
+                                                        .font(pal.mono(10.2))
+                                                        .color(pal.accent2),
+                                                ));
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&commit.subject).size(11.0).color(pal.text2),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            });
+                                        }
+                                        if git.commits.len() > 3 {
+                                            ui.add(egui::Label::new(
+                                                RichText::new(tr(lang, "Click the branch chip for full recent history", "点击顶部分支可查看完整最近提交", "點擊頂部分支可查看完整最近提交"))
+                                                    .size(10.0)
+                                                    .color(pal.dim),
+                                            ));
+                                        }
+                                    } else if card.git_loading {
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            widgets::spinner(ui, 12.0);
+                                            ui.add(egui::Label::new(
+                                                RichText::new(tr(lang, "Reading Git…", "正在读取 Git…", "正在讀取 Git…"))
+                                                    .size(10.8)
+                                                    .color(pal.muted),
+                                            ));
+                                        });
+                                    } else if let Some(err) = &card.git_error {
+                                        ui.add_space(4.0);
+                                        ui.add(egui::Label::new(RichText::new(err).size(10.6).color(pal.red)).truncate());
                                     }
                                 });
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1604,22 +1690,103 @@ impl NyxApp {
         if self.dictation.transcribing {
             return;
         }
+        if self.dictation.model_setup_active {
+            self.cancel_speech_setup();
+            return;
+        }
         if self.dictation.active || self.dictation.starting {
             self.send_rpc(ctx, json!({"type": "dictation_stop"}), RpcKind::DictationStop, 0);
         } else {
-            let capture = format!("nyx-{}", now_stamp());
-            self.dictation.starting = true;
-            self.dictation.active = false;
-            self.dictation.transcribing = false;
-            self.dictation.transcript.clear();
-            self.dictation.capture_id = Some(capture.clone());
-            self.send_rpc(
-                ctx,
-                json!({"type": "dictation_start", "captureId": capture}),
-                RpcKind::DictationStart,
-                0,
-            );
+            self.prepare_speech_then_dictate(ctx);
         }
+    }
+
+    /// Ensure the speech model is present before asking omp to open the microphone.
+    /// Running `omp setup speech` ourselves gives us a real download percentage and
+    /// lets the model/runtime live in Nyx's configurable model directory.
+    fn prepare_speech_then_dictate(&mut self, ctx: &egui::Context) {
+        if self.session.is_none() || self.chat.closed {
+            self.toast(
+                tr(self.lang, "No active omp session", "没有活动的 omp 会话", "沒有作用中的 omp 工作階段"),
+                ToastKind::Warning,
+            );
+            return;
+        }
+        let model_dir = crate::model_store::resolve_model_dir(&self.cfg.model_dir);
+        if let Err(e) = crate::model_store::ensure_links(&self.agent_dir, &model_dir) {
+            self.toast(
+                format!("{}: {e}", tr(self.lang, "Speech model directory", "语音模型目录", "語音模型目錄")),
+                ToastKind::Error,
+            );
+            return;
+        }
+        self.speech_setup_id = self.speech_setup_id.wrapping_add(1);
+        let id = self.speech_setup_id;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.speech_setup_cancel = Some(cancel.clone());
+        self.dictation = DictationState {
+            starting: true,
+            model_setup_active: true,
+            model_path: crate::model_store::display_path(&model_dir),
+            model_label: tr(
+                self.lang,
+                "Checking speech model…",
+                "正在检查语音模型…",
+                "正在檢查語音模型…",
+            )
+            .into(),
+            ..DictationState::default()
+        };
+        let omp = self.omp.clone();
+        let cwd = self.session_cwd.clone();
+        let tx = self.bg_tx.clone();
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let result = match crate::speech::check_ready(&omp, &cwd) {
+                Ok(true) if cancel.load(Ordering::SeqCst) => Err("cancelled".into()),
+                Ok(true) => Ok(()),
+                Ok(false) if cancel.load(Ordering::SeqCst) => Err("cancelled".into()),
+                Ok(false) => {
+                    let tx_progress = tx.clone();
+                    let repaint_progress = repaint.clone();
+                    crate::speech::download_model(&omp, &cwd, cancel, move |progress| {
+                        let _ = tx_progress.send(crate::app::BgEvent::SpeechProgress { id, progress });
+                        repaint_progress.request_repaint();
+                    })
+                }
+                Err(e) => Err(e),
+            };
+            let _ = tx.send(crate::app::BgEvent::SpeechPrepared { id, result });
+            repaint.request_repaint();
+        });
+    }
+
+    pub(crate) fn cancel_speech_setup(&mut self) {
+        if let Some(cancel) = self.speech_setup_cancel.take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        self.speech_setup_id = self.speech_setup_id.wrapping_add(1);
+        if self.dictation.model_setup_active {
+            self.dictation = DictationState::default();
+        }
+    }
+
+    pub(crate) fn begin_dictation_capture(&mut self, ctx: &egui::Context) {
+        let capture = format!("nyx-{}", now_stamp());
+        self.dictation.starting = true;
+        self.dictation.active = false;
+        self.dictation.transcribing = false;
+        self.dictation.model_setup_active = false;
+        self.dictation.model_percent = None;
+        self.dictation.model_label.clear();
+        self.dictation.transcript.clear();
+        self.dictation.capture_id = Some(capture.clone());
+        self.send_rpc(
+            ctx,
+            json!({"type": "dictation_start", "captureId": capture}),
+            RpcKind::DictationStart,
+            0,
+        );
     }
 
     pub(crate) fn toggle_live(&mut self, ctx: &egui::Context) {
@@ -1638,6 +1805,9 @@ impl NyxApp {
         self.dictation.starting = false;
         self.dictation.active = true;
         self.dictation.transcribing = false;
+        self.dictation.model_setup_active = false;
+        self.dictation.model_percent = None;
+        self.dictation.model_label.clear();
         self.pending_voice_after = None;
         self.voice_enable_retries = 0;
     }
@@ -1647,6 +1817,9 @@ impl NyxApp {
         self.dictation.active = false;
         self.dictation.transcribing = false;
         self.dictation.capture_id = None;
+        self.dictation.model_setup_active = false;
+        self.dictation.model_percent = None;
+        self.dictation.model_label.clear();
         if let Some(text) = data.get("text").and_then(Value::as_str) {
             self.append_dictation_text(text);
         }
@@ -1667,50 +1840,103 @@ impl NyxApp {
 
     /// Compact status strip while a draft-only dictation capture is active.
     pub(crate) fn render_dictation_strip(&mut self, ui: &mut Ui) {
+        let model_setup = self.dictation.model_setup_active;
         if !self.dictation.active
             && !self.dictation.starting
             && !self.dictation.transcribing
+            && !model_setup
             && self.dictation.transcript.is_empty()
         {
             return;
         }
         let pal = self.pal;
         let lang = self.lang;
-        let label = if self.dictation.transcribing {
-            tr(lang, "Dictation · transcribing…", "听写 · 正在转写…", "聽寫 · 正在轉寫…")
-        } else if self.dictation.starting {
-            tr(lang, "Dictation · preparing microphone / model…", "听写 · 正在准备麦克风与模型…", "聽寫 · 正在準備麥克風與模型…")
+        let percent = self.dictation.model_percent;
+        let model_label = self.dictation.model_label.clone();
+        let model_path = self.dictation.model_path.clone();
+        let preview = if !self.dictation.transcript.trim().is_empty() {
+            truncate_chars(&self.dictation.transcript, 160)
+        } else if self.dictation.transcribing || model_setup {
+            String::new()
         } else {
-            tr(lang, "Dictation · listening", "听写 · 正在收音", "聽寫 · 正在收音")
+            tr(lang, "Speak now…", "请开始说话…", "請開始說話…").to_string()
         };
+        let label = if model_setup {
+            if let Some(pct) = percent {
+                format!(
+                    "{} · {:.0}%",
+                    tr(lang, "Speech model · downloading", "语音模型 · 正在下载", "語音模型 · 正在下載"),
+                    pct
+                )
+            } else {
+                tr(lang, "Speech model · preparing…", "语音模型 · 正在准备…", "語音模型 · 正在準備…").to_string()
+            }
+        } else if self.dictation.transcribing {
+            tr(lang, "Dictation · transcribing…", "听写 · 正在转写…", "聽寫 · 正在轉寫…").to_string()
+        } else if self.dictation.starting {
+            tr(lang, "Dictation · preparing microphone…", "听写 · 正在准备麦克风…", "聽寫 · 正在準備麥克風…").to_string()
+        } else {
+            tr(lang, "Dictation · listening", "听写 · 正在收音", "聽寫 · 正在收音").to_string()
+        };
+        let recording = self.dictation.active;
+        let transcribing = self.dictation.transcribing;
+        let animate = !self.cfg.reduce_motion;
         egui::Frame::new()
             .fill(alpha(pal.surface, 235))
             .stroke(Stroke::new(1.0, alpha(pal.accent, 80)))
             .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::symmetric(10, 6))
+            .inner_margin(Margin::symmetric(10, 7))
             .show(ui, |ui| {
-                ui.set_width((ui.available_width() - 20.0).max(160.0));
+                let width = (ui.available_width() - 20.0).max(160.0);
+                ui.set_width(width);
                 ui.horizontal_wrapped(|ui| {
                     ui.add(egui::Label::new(RichText::new(label).size(11.4).color(pal.accent2)));
-                    let preview = if !self.dictation.transcript.trim().is_empty() {
-                        truncate_chars(&self.dictation.transcript, 160)
-                    } else if self.dictation.transcribing {
-                        String::new()
-                    } else {
-                        tr(lang, "Speak now…", "请开始说话…", "請開始說話…").to_string()
-                    };
                     if !preview.is_empty() {
                         ui.add(egui::Label::new(RichText::new(preview).size(11.4).color(pal.muted)).truncate());
                     }
                 });
-                if self.dictation.starting {
+                if model_setup {
+                    ui.add_space(5.0);
+                    if let Some(pct) = percent {
+                        widgets::progress_bar(ui, width.max(120.0), (pct / 100.0).clamp(0.0, 1.0), pal.accent);
+                        ui.add_space(4.0);
+                    }
+                    if !model_label.is_empty() {
+                        ui.add(
+                            egui::Label::new(RichText::new(model_label).size(10.7).color(pal.text2))
+                                .wrap(),
+                        );
+                        ui.add_space(2.0);
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(egui::Label::new(
+                            RichText::new(tr(lang, "Download folder:", "下载路径：", "下載路徑："))
+                                .size(10.6)
+                                .color(pal.muted),
+                        ));
+                        ui.add(
+                            egui::Label::new(RichText::new(model_path).font(pal.mono(10.4)).color(pal.text2))
+                                .selectable(true)
+                                .wrap(),
+                        );
+                    });
                     ui.add_space(2.0);
-                    ui.add(egui::Label::new(RichText::new(tr(
-                        lang,
-                        "First use may download omp's speech model (~800 MB). The microphone opens once it is ready; click the mic again to cancel.",
-                        "首次使用可能下载 omp 语音模型（约 800 MB）。模型就绪后才会打开麦克风；再次点击麦克风可取消。",
-                        "首次使用可能下載 omp 語音模型（約 800 MB）。模型就緒後才會開啟麥克風；再次點擊麥克風可取消。",
-                    )).size(10.8).color(pal.muted)).wrap());
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(tr(
+                                lang,
+                                "The first use downloads the selected speech model. Click the microphone again to cancel.",
+                                "首次使用会下载所选语音模型。再次点击麦克风可取消。",
+                                "首次使用會下載所選語音模型。再次點擊麥克風可取消。",
+                            ))
+                            .size(10.4)
+                            .color(pal.dim),
+                        )
+                        .wrap(),
+                    );
+                } else if recording || self.dictation.starting || transcribing {
+                    ui.add_space(3.0);
+                    draw_voice_waveform(ui, &pal, width, recording, transcribing, animate);
                 }
             });
         ui.add_space(6.0);
@@ -1945,6 +2171,9 @@ impl NyxApp {
                             self.dictation.starting = false;
                             self.dictation.active = true;
                             self.dictation.transcribing = false;
+                            self.dictation.model_setup_active = false;
+                            self.dictation.model_percent = None;
+                            self.dictation.model_label.clear();
                             self.pending_voice_after = None;
                             self.voice_enable_retries = 0;
                         }
@@ -1971,6 +2200,9 @@ impl NyxApp {
                     self.dictation.active = false;
                     self.dictation.transcribing = false;
                     self.dictation.capture_id = None;
+                    self.dictation.model_setup_active = false;
+                    self.dictation.model_percent = None;
+                    self.dictation.model_label.clear();
                     if let Some(text) = frame.get("text").and_then(Value::as_str) {
                         self.append_dictation_text(text);
                     }
@@ -2545,6 +2777,63 @@ pub fn image_thumb(
         None => {
             badge(ui, &format!("Image · {}", mime.rsplit('/').next().unwrap_or("img")), pal.accent2);
         }
+    }
+}
+
+/// Animated waveform used while the microphone is capturing or transcribing.
+/// omp's draft-only dictation RPC has no raw audio-level frame, so the bars are a
+/// deterministic visual pulse rather than a literal PCM meter; they still make the
+/// listening state obvious and stay calm when motion is reduced.
+fn draw_voice_waveform(
+    ui: &mut Ui,
+    pal: &Palette,
+    width: f32,
+    recording: bool,
+    transcribing: bool,
+    animate: bool,
+) {
+    let width = width.clamp(140.0, 460.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::hover());
+    let count = ((width / 7.0).floor() as usize).clamp(18, 56);
+    let step = width / count as f32;
+    let t = if animate { ui.input(|i| i.time) as f32 } else { 0.0 };
+    let base_energy = if transcribing {
+        0.30
+    } else if recording {
+        1.0
+    } else {
+        0.52
+    };
+    for i in 0..count {
+        let x = rect.left() + (i as f32 + 0.5) * step;
+        let u = i as f32 / (count.saturating_sub(1).max(1)) as f32;
+        let center_bias = 1.0 - (u * 2.0 - 1.0).abs();
+        let phase = i as f32 * 0.72;
+        let wave = ((t * 5.2 + phase).sin() * 0.55
+            + (t * 2.7 - phase * 0.61).sin() * 0.45)
+            .abs();
+        let shimmer = (t * 7.9 + phase * 1.31).sin() * 0.16;
+        let breath = 0.72 + 0.28 * (t * 1.7 + u * 0.9).sin();
+        let level = ((0.34 + 0.46 * wave + shimmer) * (0.45 + 0.55 * center_bias)
+            * base_energy
+            * breath)
+            .clamp(0.10, 1.0);
+        let height = 4.0 + level * (rect.height() - 8.0);
+        let bar = egui::Rect::from_center_size(
+            Pos2::new(x, rect.center().y),
+            Vec2::new((step * 0.42).clamp(2.0, 4.0), height),
+        );
+        let color = if recording {
+            alpha(pal.accent2, 170 + (center_bias * 85.0) as u8)
+        } else if transcribing {
+            alpha(pal.accent, 130 + (center_bias * 75.0) as u8)
+        } else {
+            alpha(pal.muted, 100 + (center_bias * 90.0) as u8)
+        };
+        ui.painter().rect_filled(bar, CornerRadius::same(2), color);
+    }
+    if animate && (recording || transcribing) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     }
 }
 

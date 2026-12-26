@@ -19,6 +19,8 @@ pub struct NyxConfig {
     pub queue_mode: String,
     pub show_welcome: bool,
     pub omp_path: String,
+    /// Directory where speech models and runtimes are downloaded. Empty means `~/.nyx/models`.
+    pub model_dir: String,
     pub last_cwd: String,
     pub last_session: String,
     /// Workspace folders of the multi-worker setup, restored on the next launch.
@@ -47,6 +49,7 @@ impl Default for NyxConfig {
             queue_mode: "steer".into(),
             show_welcome: true,
             omp_path: String::new(),
+            model_dir: String::new(),
             last_cwd: String::new(),
             last_session: String::new(),
             worker_workspaces: Vec::new(),
@@ -80,6 +83,7 @@ impl NyxConfig {
         if !matches!(self.update_channel.as_str(), "stable" | "testing") {
             self.update_channel = "stable".into();
         }
+        self.model_dir = self.model_dir.trim().to_string();
         self.font_scale = self.font_scale.clamp(0.85, 1.25);
         if !matches!(self.accent.as_str(), "violet" | "orchid" | "plasma") {
             self.accent = "violet".into();

@@ -394,8 +394,11 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             poly(painter, &[(6.6, -6.6), (-6.6, 6.6)]);
         }
         Icon::ProviderOpenCode => {
-            poly(painter, &[(-6.4, -5.2), (-0.8, 0.0), (-6.4, 5.2)]);
-            poly(painter, &[(0.6, 5.2), (6.8, 5.2)]);
+            // Official OpenCode mark: 4:5 frame with a quarter-width stroke and a shaded lower pane.
+            let outer = Rect::from_min_max(p(c, u, -6.4, -8.0), p(c, u, 6.4, 8.0));
+            painter.rect_stroke(outer, CornerRadius::ZERO, Stroke::new(3.2 * u, color), StrokeKind::Inside);
+            let shade = Rect::from_min_max(p(c, u, -3.2, -1.6), p(c, u, 3.2, 4.8));
+            painter.rect_filled(shade, CornerRadius::ZERO, alpha(color, 88));
         }
         Icon::ProviderOpenRouter => {
             painter.line_segment([p(c, u, -7.2, 0.0), p(c, u, -2.0, 0.0)], s);

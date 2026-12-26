@@ -828,8 +828,6 @@ impl NyxApp {
         let mut ui_close: Option<String> = None;
         let mut run_palette: Option<PaletteAction> = None;
         let mut open_ws: Option<(PickerMode, String)> = None;
-        let mut attach_path: Option<PathBuf> = None;
-        let mut mention_path: Option<PathBuf> = None;
         let mut open_url: Option<String> = None;
 
         // Width and title by variant.
@@ -944,10 +942,8 @@ impl NyxApp {
                         let title = match m.mode {
                             PickerMode::Workspace => tr(lang, "Choose workspace", "选择工作区", "選擇工作區"),
                             PickerMode::NewWorker => tr(lang, "New worker — choose workspace", "新建工作进程 — 选择工作区", "新增工作程序 — 選擇工作區"),
-                            PickerMode::Attach => tr(lang, "Attach an image", "添加图片", "附加圖片"),
-                            PickerMode::Mention => tr(lang, "Mention a file", "提及文件", "提及檔案"),
                         };
-                        modal_header(ui, &pal, if m.mode == PickerMode::Mention { Icon::File } else { Icon::Folder }, title, "");
+                        modal_header(ui, &pal, Icon::Folder, title, "");
                         ui.add_space(8.0);
                         // Path row
                         ui.horizontal(|ui| {
@@ -995,49 +991,14 @@ impl NyxApp {
                                             break;
                                         }
                                     }
-                                    if m.mode == PickerMode::Attach || m.mode == PickerMode::Mention {
-                                        let mut files_shown = 0usize;
-                                        for e in entries.iter().filter(|e| !e.is_dir) {
-                                            if m.mode == PickerMode::Attach {
-                                                let ext = e.path.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
-                                                if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp") {
-                                                    continue;
-                                                }
-                                            }
-                                            if file_row(ui, &pal, lang, e, false, modal_w - 44.0).clicked() {
-                                                match m.mode {
-                                                    PickerMode::Attach => attach_path = Some(e.path.clone()),
-                                                    PickerMode::Mention => {
-                                                        mention_path = Some(e.path.clone());
-                                                        keep = false;
-                                                    }
-                                                    PickerMode::Workspace | PickerMode::NewWorker => {}
-                                                }
-                                            }
-                                            files_shown += 1;
-                                            if files_shown > 400 {
-                                                break;
-                                            }
-                                        }
-                                    }
                                 });
                             });
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                match m.mode {
-                                    PickerMode::Workspace | PickerMode::NewWorker => {
-                                        if button_icon(ui, Some(Icon::Folder), tr(lang, "Use this folder", "使用此文件夹", "使用此資料夾"), ButtonKind::Primary, true).clicked() {
-                                            open_ws = Some((m.mode, m.path.to_string_lossy().to_string()));
-                                            keep = false;
-                                        }
-                                    }
-                                    PickerMode::Attach => {
-                                        ui.add(egui::Label::new(RichText::new(tr(lang, "Click an image to attach it", "点击图片即可添加", "點擊圖片即可附加")).size(11.2).color(pal.muted)));
-                                    }
-                                    PickerMode::Mention => {
-                                        ui.add(egui::Label::new(RichText::new(tr(lang, "Click a file to insert @path", "点击文件即可插入 @路径", "點擊檔案即可插入 @路徑")).size(11.2).color(pal.muted)));
-                                    }
+                                if button_icon(ui, Some(Icon::Folder), tr(lang, "Use this folder", "使用此文件夹", "使用此資料夾"), ButtonKind::Primary, true).clicked() {
+                                    open_ws = Some((m.mode, m.path.to_string_lossy().to_string()));
+                                    keep = false;
                                 }
                                 if button(ui, tr(lang, "Cancel", "取消", "取消"), ButtonKind::Ghost, true).clicked() {
                                     keep = false;
@@ -1137,39 +1098,6 @@ impl NyxApp {
                 self.view = crate::app::View::Chat;
             } else {
                 self.switch_workspace(ctx, ws);
-            }
-        }
-        if let Some(p) = attach_path {
-            if self.attachments.len() >= 4 {
-                self.toast(tr(lang, "At most 4 images per message", "每条消息最多 4 张图片", "每則訊息最多 4 張圖片"), ToastKind::Warning);
-            } else {
-                match backend::read_attachment(&p) {
-                    Ok(a) => self.attachments.push(a),
-                    Err(e) => self.toast(e, ToastKind::Error),
-                }
-            }
-        }
-        if let Some(p) = mention_path {
-            let rel = p.strip_prefix(&self.session_cwd).ok().filter(|r| !r.as_os_str().is_empty()).unwrap_or(&p);
-            let rel = rel.to_string_lossy().replace('\\', "/");
-            let token = format!("@{rel} ");
-            let chars: Vec<char> = self.composer.chars().collect();
-            let pos = self.composer_cursor.min(chars.len());
-            let mut next: String = chars[..pos].iter().collect();
-            next.push_str(&token);
-            next.extend(chars[pos..].iter());
-            self.composer = next;
-            let new_pos = pos + token.chars().count();
-            self.composer_cursor = new_pos;
-            self.focus_composer = true;
-            let id = Id::unique("nyx-composer-input");
-            if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
-                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(new_pos))));
-                state.store(ctx, id);
-            } else {
-                let mut state = egui::text_edit::TextEditState::default();
-                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(new_pos))));
-                egui::TextEdit::store_state(ctx, id, state);
             }
         }
         if let Some(url) = open_url {

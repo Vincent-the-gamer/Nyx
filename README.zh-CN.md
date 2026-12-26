@@ -20,7 +20,7 @@ Nyx 是 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生桌�
 
 运行要求：
 
-- 已安装 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）并在 `PATH` 中（已验证 omp 19.7.0），或在 **设置 → 通用** 指定可执行文件。
+- 已安装 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）并在 `PATH` 中（已验证 omp 19.8.14），或在 **设置 → 通用** 指定可执行文件。
 - 桌面环境支持 Vulkan、DX12 或 Metal。
 - `PATH` 中有 `curl`，用于自更新。
 - 语音输入需要麦克风。
@@ -36,17 +36,19 @@ Nyx 是 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生桌�
 
 手动检查与自动更新都使用当前选择的通道。
 
+同一页面也通过已配置的 `omp` CLI 检查并安装 `omp` 更新（`omp update --check` / `omp update`）。更新正在运行的工作进程前，请重启它以便使用新的 `omp` 可执行文件。
+
 ## 使用方式
 
 1. 选择工作区并新建会话。在 **模型** 页面选择模型或登录模型厂商。
 2. 在 **工作进程** 页面为其他工作区创建工作进程。每个工作进程独立保存会话列表、分支和 omp 进程；Nyx 只运行一个实例。
-3. 可以对话、排队消息、中止回合、附加图片、用 `@` 提及文件、用 `!` 运行 shell 命令，以及使用 `/` 斜杠命令。**智能体** 页面管理子智能体与后台作业。
+3. 可以对话、排队消息、中止回合、用 `!` 运行 shell 命令，以及使用 `/` 斜杠命令。点击回形针按钮（或输入 `@`）会打开系统原生文件选择器：图片作为附件发送，其他文件会插入为 `@路径` 提及。**智能体** 页面管理子智能体与后台作业。
 4. 在 **设置** 中管理全部 omp 设置和原始配置文件；在 **集成** 中管理 MCP 服务器、插件、市场、Skills 与凭据。
 5. 工具审批和选项对话框会直接显示在 Nyx 中：单选选项点击即提交；多选对话框保留显式的“提交”按钮。
 
 ### 语音输入
 
-点击输入框里的麦克风。如果 `stt.enabled` 尚未开启，Nyx 会通过 omp 配置启用它、保留当前会话重启工作进程，然后自动开始听写。首次使用可能由 omp 下载语音模型。再次点击麦克风即可停止收音并把转写文字插入输入框。语音语言与模型遵循 omp 的 `stt.*` 设置。
+点击输入框里的麦克风。如果 `stt.enabled` 尚未开启，Nyx 会通过 omp 配置启用它，并在同一个工作进程上直接开始听写，不会重启当前会话。omp 需要先准备好语音模型才会打开麦克风；首次使用会下载模型（默认 `local/fluid-speech-pro` 约 800 MB），输入框上方的状态条会说明正在等待麦克风与模型。再次点击麦克风即可取消或停止收音，转写文字会插入输入框。语音语言与模型遵循 omp 的 `stt.*` 与 `modelRoles.dictation` 设置。macOS 首次使用时请允许麦克风权限。
 
 ### 界面截图
 
@@ -54,9 +56,9 @@ Nyx 是 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生桌�
 | --- | --- |
 | ![首页](shots/home.png) | ![omp 设置](shots/settings-omp.png) |
 
-| 客户端设置 | `@` 文件提及 |
+| 客户端设置 | 更新（Nyx 与 omp） |
 | --- | --- |
-| ![客户端设置](shots/settings.png) | ![文件提及](shots/mention.png) |
+| ![客户端设置](shots/settings.png) | ![更新](shots/updates.png) |
 
 中文界面：
 
@@ -88,7 +90,7 @@ Nyx 是 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生桌�
 - `omp git`、`omp shell`、`omp acp` 等全屏交互式子命令仍需终端；非交互式子命令可在 **设置 → 通用 → omp 命令行** 运行。
 - 扩展 HTML 表单支持安全子集（输入框、textarea、select、单选/复选、label、校验属性），不执行脚本；扩展 widget 只显示纯文本行。
 - `.nyxcast` 录制可导出为 `.ompcast` 用于 `omp clip`；分享片段受终端网格分辨率（120×38 字符）与约 4 fps 限制。
-- 目前尚未代码签名与公证。更新需要安装路径的写权限；omp 更新按钮使用 `omp` 自身配置的更新通道与权限。
+- 目前尚未代码签名与公证。Nyx 更新需要 `curl` 与安装路径的写权限；omp 更新使用 `omp` 自身配置的更新通道与权限。
 
 ## 开发
 
@@ -136,6 +138,7 @@ src/
   tray.rs           系统托盘
   single_instance.rs  单实例锁
   markdown.rs, syntax.rs, theme.rs, widgets.rs, smooth_text.rs, i18n.rs
+build.rs, Info.plist  将 macOS 麦克风权限说明嵌入二进制
 ```
 
 ### 字体与许可

@@ -78,6 +78,7 @@ pub struct SettingsState {
     pub file_saving: bool,
     pub omp_update_busy: bool,
     pub omp_update_status: Option<String>,
+    pub omp_update_error: bool,
     /// Generic `omp <args>` runner for CLI-only omp subcommands (worktree, gc, browser-relay, …).
     pub cli_args: String,
     pub cli_running: bool,
@@ -151,6 +152,13 @@ fn group_priority(group: &str) -> usize {
         "tui" => 20,
         _ => 10,
     }
+}
+
+fn display_omp_version(version: Option<&str>) -> String {
+    version
+        .map(|v| v.strip_prefix("omp/").unwrap_or(v).to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "—".into())
 }
 
 pub fn value_to_input(v: &Value, ty: &str) -> String {
@@ -377,7 +385,13 @@ impl NyxApp {
                                 ui.set_width(ui.available_width());
                                 for (label, value) in [
                                     (tr(lang, "binary", "可执行文件", "可執行檔"), self.omp.clone()),
-                                    (tr(lang, "version", "版本", "版本"), self.omp_version.clone().unwrap_or_else(|| tr(lang, "not found", "未找到", "未找到").into())),
+                                    (
+                                        tr(lang, "version", "版本", "版本"),
+                                        self.omp_version
+                                            .as_deref()
+                                            .map(|v| display_omp_version(Some(v)))
+                                            .unwrap_or_else(|| tr(lang, "not found", "未找到", "未找到").into()),
+                                    ),
                                     (tr(lang, "agent dir", "配置目录", "設定目錄"), pretty_path(&self.agent_dir)),
                                     (tr(lang, "preferences", "客户端偏好", "用戶端偏好"), pretty_path(&crate::config::nyx_config_path())),
                                 ] {
@@ -400,6 +414,7 @@ impl NyxApp {
                                     {
                                         self.settings.omp_update_busy = true;
                                         self.settings.omp_update_status = None;
+                                        self.settings.omp_update_error = false;
                                         self.spawn_cli_text(ctx, "omp_update_check", vec!["update".into(), "--check".into()], 40);
                                     }
                                     if button(
@@ -412,6 +427,7 @@ impl NyxApp {
                                     {
                                         self.settings.omp_update_busy = true;
                                         self.settings.omp_update_status = None;
+                                        self.settings.omp_update_error = false;
                                         self.spawn_cli_text(ctx, "omp_update_install", vec!["update".into()], 600);
                                     }
                                     if self.settings.omp_update_busy {
@@ -420,7 +436,8 @@ impl NyxApp {
                                 });
                                 if let Some(status) = self.settings.omp_update_status.clone() {
                                     ui.add_space(4.0);
-                                    ui.add(egui::Label::new(RichText::new(status).size(11.0).color(pal.text2)));
+                                    let color = if self.settings.omp_update_error { pal.red } else { pal.text2 };
+                                    ui.add(egui::Label::new(RichText::new(status).size(11.0).color(color)).wrap());
                                 }
                             });
                     });
@@ -525,7 +542,7 @@ impl NyxApp {
                     });
                     ui.add_space(8.0);
                     ui.vertical_centered(|ui| {
-                        ui.add(egui::Label::new(RichText::new(format!("Nyx v{} · omp {} · {} / {}", env!("CARGO_PKG_VERSION"), self.omp_version.as_deref().unwrap_or("—"), std::env::consts::OS, std::env::consts::ARCH)).font(pal.mono(10.5)).color(pal.dim)));
+                        ui.add(egui::Label::new(RichText::new(format!("Nyx v{} · omp {} · {} / {}", env!("CARGO_PKG_VERSION"), display_omp_version(self.omp_version.as_deref()), std::env::consts::OS, std::env::consts::ARCH)).font(pal.mono(10.5)).color(pal.dim)));
                     });
                     ui.add_space(24.0);
                 });
@@ -542,6 +559,8 @@ impl NyxApp {
         let mut install = false;
         let mut open_release = false;
         let mut switch_channel: Option<String> = None;
+        let mut omp_check = false;
+        let mut omp_update = false;
         ScrollArea::vertical().id_salt("settings-updates").auto_shrink([false, false]).show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.allocate_ui_with_layout(Vec2::new(avail.min(1080.0), 0.0), egui::Layout::top_down(Align::Min), |ui| {
@@ -561,7 +580,7 @@ impl NyxApp {
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
                                     ui.add(egui::Label::new(RichText::new(format!("Nyx v{}", self.update.current)).font(pal.display(20.0)).color(pal.text)));
-                                    ui.add(egui::Label::new(RichText::new(format!("{} / {} · omp {}", std::env::consts::OS, std::env::consts::ARCH, self.omp_version.as_deref().unwrap_or("—"))).font(pal.mono(10.8)).color(pal.muted)));
+                                    ui.add(egui::Label::new(RichText::new(format!("{} / {} · omp {}", std::env::consts::OS, std::env::consts::ARCH, display_omp_version(self.omp_version.as_deref()))).font(pal.mono(10.8)).color(pal.muted)));
                                 });
                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                     if button(ui, tr(lang, "Check for updates", "检查更新", "檢查更新"), ButtonKind::Primary, !self.update.checking).clicked() {
@@ -626,6 +645,59 @@ impl NyxApp {
                                     }
                                 },
                             );
+                        },
+                    );
+                    ui.add_space(12.0);
+                    settings_card(
+                        ui,
+                        &pal,
+                        tr(lang, "omp updates", "omp 更新", "omp 更新"),
+                        tr(
+                            lang,
+                            "omp updates independently of Nyx through the installed omp CLI. You can check and install its update here; restart a running worker to use the new version.",
+                            "omp 通过已安装的 omp CLI 独立于 Nyx 更新。可以在这里检查并安装 omp 更新；正在运行的工作进程需重启后才会使用新版本。",
+                            "omp 透過已安裝的 omp CLI 獨立於 Nyx 更新。可以在這裡檢查並安裝 omp 更新；正在執行的工作程序需重新啟動後才會使用新版本。",
+                        ),
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.add(egui::Label::new(RichText::new(format!(
+                                        "omp {}",
+                                        display_omp_version(self.omp_version.as_deref())
+                                    )).font(pal.display(18.0)).color(pal.text)));
+                                    ui.add(egui::Label::new(RichText::new(pretty_path(std::path::Path::new(&self.omp))).font(pal.mono(10.6)).color(pal.muted)));
+                                });
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    if button(
+                                        ui,
+                                        tr(lang, "Update omp", "更新 omp", "更新 omp"),
+                                        ButtonKind::Primary,
+                                        !self.settings.omp_update_busy,
+                                    )
+                                    .clicked()
+                                    {
+                                        omp_update = true;
+                                    }
+                                    if button(
+                                        ui,
+                                        tr(lang, "Check omp update", "检查 omp 更新", "檢查 omp 更新"),
+                                        ButtonKind::Secondary,
+                                        !self.settings.omp_update_busy,
+                                    )
+                                    .clicked()
+                                    {
+                                        omp_check = true;
+                                    }
+                                    if self.settings.omp_update_busy {
+                                        widgets::spinner(ui, 14.0);
+                                    }
+                                });
+                            });
+                            if let Some(status) = self.settings.omp_update_status.clone() {
+                                ui.add_space(8.0);
+                                let color = if self.settings.omp_update_error { pal.red } else { pal.text2 };
+                                ui.add(egui::Label::new(RichText::new(status).size(11.6).color(color)).wrap());
+                            }
                         },
                     );
                     ui.add_space(12.0);
@@ -751,6 +823,16 @@ impl NyxApp {
         }
         if install {
             self.install_staged_update(ctx);
+        }
+        if omp_check || omp_update {
+            self.settings.omp_update_busy = true;
+            self.settings.omp_update_status = None;
+            self.settings.omp_update_error = false;
+            if omp_check {
+                self.spawn_cli_text(ctx, "omp_update_check", vec!["update".into(), "--check".into()], 40);
+            } else {
+                self.spawn_cli_text(ctx, "omp_update_install", vec!["update".into()], 600);
+            }
         }
         if open_release {
             let url = self

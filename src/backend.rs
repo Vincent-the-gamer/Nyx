@@ -651,19 +651,27 @@ pub fn encode_base64(bytes: &[u8]) -> String {
     out
 }
 
+pub fn image_mime(path: &Path) -> Option<&'static str> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+pub fn is_image_path(path: &Path) -> bool {
+    image_mime(path).is_some()
+}
+
 pub fn read_attachment(path: &Path) -> Result<Attachment, String> {
     let meta = fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if meta.len() > 12 * 1024 * 1024 {
         return Err("image is larger than 12 MB".into());
     }
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    let mime = match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        _ => return Err("unsupported image type (use png, jpg, gif, webp)".into()),
-    };
+    let mime = image_mime(path).ok_or_else(|| "unsupported image type (use png, jpg, gif, webp)".to_string())?;
     let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     Ok(Attachment {
         name: path.file_name().and_then(|s| s.to_str()).unwrap_or("image").to_string(),
@@ -783,6 +791,16 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].get("content").and_then(Value::as_str), Some("one"));
         assert_eq!(rows[1].get("content").and_then(Value::as_str), Some("branch"));
+    }
+
+    #[test]
+    fn classifies_image_paths_for_native_picker() {
+        for name in ["shot.png", "photo.JPG", "anim.gif", "pic.webp", "x.jpeg"] {
+            assert!(is_image_path(Path::new(name)), "{name}");
+        }
+        for name in ["notes.md", "archive.zip", "clip.mp4", "image.bmp", "noext"] {
+            assert!(!is_image_path(Path::new(name)), "{name}");
+        }
     }
 
     #[test]

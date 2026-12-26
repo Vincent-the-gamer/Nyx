@@ -31,6 +31,7 @@ chrono = { version = "0.4", default-features = false, features = [
 ] }
 tray-icon = { version = "0.29", default-features = false, features = ["ksni"] }
 raw-window-handle = "0.6"
+rfd = { version = "0.15", features = ["common-controls-v6"] }
 
 [profile.release]
 opt-level = 2

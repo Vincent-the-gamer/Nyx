@@ -1,6 +1,6 @@
 [package]
 name = "nyx"
-version = "0.1.0"
+version = "0.1.0-alpha"
 edition = "2021"
 description = "Nyx — a nocturne for omp: a native, cross-platform GUI client for oh-my-pi"
 license = "MIT"

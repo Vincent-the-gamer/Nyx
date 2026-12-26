@@ -224,7 +224,7 @@ impl NyxApp {
                     let title = s.title.clone();
                     self.open_confirm(
                         ctx,
-                        &tr(lang, "Delete this session?", "删除这个会话？", "刪除這個工作階段？"),
+                        tr(lang, "Delete this session?", "删除这个会话？", "刪除這個工作階段？"),
                         &format!("{}: {}\n{}", tr(lang, "This removes the transcript and its local artifacts", "这会删除对话记录及其本地附件", "這會刪除對話記錄及其本機附件"), title, s.path),
                         tr(lang, "Delete", "删除", "刪除"),
                         crate::app::ConfirmAction::DeleteSession { path: s.path, title: s.title },
@@ -318,7 +318,7 @@ impl NyxApp {
                 ui.add_space(16.0);
 
                 if let Some(err) = &error {
-                    error_card(ui, &pal, &tr(lang, "Catalog error", "目录加载失败", "目錄載入失敗"), err, &mut refresh_catalog);
+                    error_card(ui, &pal, tr(lang, "Catalog error", "目录加载失败", "目錄載入失敗"), err, &mut refresh_catalog);
                     ui.add_space(10.0);
                 }
 
@@ -950,7 +950,7 @@ fn session_card(
                     if icon_button(ui, Icon::Trash, false, !busy, tr(lang, "Delete session", "删除会话", "刪除工作階段")).clicked() {
                         act = Some(SessionAction::Delete(s.clone()));
                     }
-                    if button_icon(ui, Some(Icon::ChevronRight), tr(lang, "Open", "打开", "開啟"), if active { ButtonKind::Secondary } else { ButtonKind::Secondary }, !busy).clicked() {
+                    if button_icon(ui, Some(Icon::ChevronRight), tr(lang, "Open", "打开", "開啟"), ButtonKind::Secondary, !busy).clicked() {
                         act = Some(SessionAction::Open(s.clone()));
                     }
                 });
@@ -969,7 +969,7 @@ fn fit_galley(painter: &egui::Painter, text: &str, font: egui::FontId, color: Co
     let mut hi = chars.len();
     let mut best = painter.layout_no_wrap("…".to_owned(), font.clone(), color);
     while lo < hi {
-        let mid = (lo + hi + 1) / 2;
+        let mid = (lo + hi).div_ceil(2);
         let mut s: String = chars[..mid].iter().collect();
         s.push('…');
         let g = painter.layout_no_wrap(s, font.clone(), color);

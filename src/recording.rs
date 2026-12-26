@@ -599,7 +599,7 @@ fn scan_recordings() -> Vec<RecordingEntry> {
     let mut out = Vec::new();
     collect_entries(&recordings_dir(), &mut out, true);
     collect_entries(&omp_recordings_dir(), &mut out, false);
-    out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    out.sort_by_key(|a| std::cmp::Reverse(a.modified));
     out
 }
 
@@ -1012,9 +1012,7 @@ impl RecordingController {
                             ui.add(egui::Label::new(RichText::new(err).size(12.0).color(pal.muted)));
                         }
                         ScrollArea::vertical().id_salt("nyx-recording-library-scroll").max_height(modal_h - 90.0).auto_shrink([false, false]).show(ui, |ui| {
-                            let count = self.library_entries.len();
-                            for i in 0..count {
-                                let entry = &self.library_entries[i];
+                            for entry in &self.library_entries {
                                 let row = egui::Frame::new()
                                     .fill(Color32::from_rgb(17, 16, 27))
                                     .stroke(Stroke::new(1.0, pal.line))
@@ -1839,7 +1837,7 @@ mod tests {
     #[test]
     fn clip_command_args_are_well_formed() {
         // Validate limits locally; the actual `omp clip` call is covered by the CLI smoke test.
-        assert!(ompcast::TITLE_MAX >= 120);
+        const { assert!(ompcast::TITLE_MAX >= 120); }
         let title = "x".repeat(ompcast::TITLE_MAX + 1);
         let dummy = std::env::temp_dir().join("nyx-clip-dummy.ompcast");
         let err = run_omp_clip("omp", &dummy, &title, "", "").unwrap_err();

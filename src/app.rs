@@ -488,7 +488,7 @@ pub struct PaletteModal {
 pub enum Modal {
     Confirm(ConfirmModal),
     Prompt(PromptModal),
-    Ui(UiModal),
+    Ui(Box<UiModal>),
     Workspace(FilePickerModal),
     Palette(PaletteModal),
     Link(LinkModal),
@@ -2174,7 +2174,7 @@ impl NyxApp {
     }
 
     fn drain_chat_effects(&mut self, ctx: &egui::Context) {
-        let notices: Vec<protocol::Notice> = self.chat.notices.drain(..).collect();
+        let notices: Vec<protocol::Notice> = std::mem::take(&mut self.chat.notices);
         for n in notices {
             let kind = match n.level.as_str() {
                 "error" => ToastKind::Error,
@@ -2188,7 +2188,7 @@ impl NyxApp {
             self.focus_composer = true;
             self.slash_dismissed = false;
         }
-        let requests: Vec<Value> = self.chat.ui_requests.drain(..).collect();
+        let requests: Vec<Value> = std::mem::take(&mut self.chat.ui_requests);
         for req in requests {
             self.handle_ui_request(ctx, req);
         }
@@ -3598,7 +3598,7 @@ impl NyxApp {
 
     pub fn send_current(&mut self, ctx: &egui::Context) {
         let text = self.composer.trim().to_string();
-        let atts: Vec<Attachment> = self.attachments.drain(..).collect();
+        let atts: Vec<Attachment> = std::mem::take(&mut self.attachments);
         if text.is_empty() && atts.is_empty() {
             return;
         }
@@ -3737,11 +3737,9 @@ impl NyxApp {
         if self.view == View::Settings
             && self.settings.tab == crate::settings::SettingsTab::Files
             && ctx.input(|i| i.key_pressed(Key::S) && cmd)
-        {
-            if self.settings.file_content != self.settings.file_original {
+            && self.settings.file_content != self.settings.file_original {
                 self.spawn_file_write(ctx);
             }
-        }
         if ctx.input(|i| i.key_pressed(Key::Num1) && alt) {
             self.view = View::Chat;
         }
@@ -3858,10 +3856,11 @@ impl NyxApp {
                 });
         }
         ui.add_space(if rail { 8.0 } else { 9.0 });
+        let logo_side = if rail { 28.0 } else { 30.0 };
         ui.horizontal(|ui| {
-            ui.add_space(if rail { 13.0 } else { 16.0 });
+            let logo_left = if rail { ((width - logo_side) * 0.5).max(0.0) } else { 16.0 };
+            ui.add_space(logo_left);
             // The Night Iris brand mark: the SVG source is embedded as a PNG texture at startup.
-            let logo_side = if rail { 28.0 } else { 30.0 };
             let (rect, resp) = ui.allocate_exact_size(Vec2::splat(logo_side), Sense::click());
             if let Some(tex) = &self.logo {
                 let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
@@ -3877,24 +3876,9 @@ impl NyxApp {
             }
             if !rail {
                 ui.add_space(9.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.add(egui::Label::new(
-                        egui::RichText::new("Nyx").font(pal.display(19.0)).color(pal.text),
-                    ));
-                    let mut tagline = egui::text::LayoutJob::default();
-                    tagline.append(
-                        tr(lang, "A NOCTURNE FOR OMP", "为 omp 而作的夜曲", "為 omp 而作的夜曲"),
-                        0.0,
-                        egui::TextFormat {
-                            font_id: FontId::new(9.0, egui::FontFamily::Proportional),
-                            color: pal.dim,
-                            extra_letter_spacing: 1.25,
-                            ..Default::default()
-                        },
-                    );
-                    ui.add(egui::Label::new(tagline));
-                });
+                ui.add(egui::Label::new(
+                    egui::RichText::new("Nyx").font(pal.display(19.0)).color(pal.text),
+                ));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if icon_button(ui, Icon::Sidebar, false, true, tr(lang, "Collapse sidebar", "收起侧栏", "收起側邊欄")).clicked() {
                         self.sidebar_collapsed = true;
@@ -3968,7 +3952,7 @@ impl NyxApp {
             );
             // shortcut hint
             let hint = format!("{}+Shift+O", crate::i18n::mod_symbol());
-            let hg = ui.painter().layout_no_wrap(hint.into(), pal.mono(9.5), Color32::from_rgb(40, 22, 58));
+            let hg = ui.painter().layout_no_wrap(hint, pal.mono(9.5), Color32::from_rgb(40, 22, 58));
             ui.painter().galley(
                 Pos2::new(rect.right() - hg.size().x - 12.0, rect.center().y - hg.size().y / 2.0),
                 hg,
@@ -4159,13 +4143,12 @@ impl NyxApp {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.add_space(14.0);
-            if self.sidebar_collapsed {
-                if icon_button(ui, Icon::Sidebar, false, true, tr(lang, "Expand sidebar", "展开侧栏", "展開側邊欄")).clicked() {
+            if self.sidebar_collapsed
+                && icon_button(ui, Icon::Sidebar, false, true, tr(lang, "Expand sidebar", "展开侧栏", "展開側邊欄")).clicked() {
                     self.sidebar_collapsed = false;
                     self.cfg.sidebar_collapsed = false;
                     self.save_cfg();
                 }
-            }
             // Workspace selector
             let raw_cwd_name = self
                 .session_cwd
@@ -4462,7 +4445,7 @@ impl NyxApp {
                     ui.painter().circle_filled(ar.center(), 14.0, pal.surface3);
                     ui.painter().circle_stroke(ar.center(), 14.0, Stroke::new(1.0, pal.line_strong));
                     paint_icon(ui.painter(), ar.shrink(8.0), Icon::User, pal.text2);
-                    let content_w = (col_w - 38.0).min(660.0).max(200.0);
+                    let content_w = (col_w - 38.0).clamp(200.0, 660.0);
                     ui.allocate_ui_with_layout(Vec2::new(content_w, 0.0), Layout::top_down(Align::Min), |ui| {
                         ui.set_width(content_w);
                         ui.horizontal(|ui| {
@@ -4667,7 +4650,7 @@ impl NyxApp {
                             }
                             if open {
                                 ui.add_space(4.0);
-                                let color = if redacted { pal.muted } else { pal.muted };
+                                let color = if redacted { pal.dim } else { pal.muted };
                                 ui.add(egui::Label::new(egui::RichText::new(&text).size(12.2).color(color)).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
                             }
                         });
@@ -4830,7 +4813,7 @@ impl NyxApp {
         ScrollArea::vertical().id_salt("nyx-welcome").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(if compact { 10.0 } else { 46.0 });
             ui.vertical_centered(|ui| {
-                let w = (ui.available_width() - 32.0).max(320.0).min(MAX_W);
+                let w = (ui.available_width() - 32.0).clamp(320.0, MAX_W);
                 ui.allocate_ui_with_layout(Vec2::new(w, 0.0), Layout::top_down(Align::Min), |ui| {
                     ui.set_width(w);
                     // Eyebrow with dash
@@ -5848,7 +5831,7 @@ fn ellipsize_width(painter: &egui::Painter, text: &str, font: FontId, color: Col
     let mut lo = 0usize;
     let mut hi = chars.len();
     while lo < hi {
-        let mid = (lo + hi + 1) / 2;
+        let mid = (lo + hi).div_ceil(2);
         let mut probe: String = chars[..mid].iter().collect();
         probe.push('…');
         if painter.layout_no_wrap(probe, font.clone(), color).size().x <= max_w {
@@ -6123,12 +6106,11 @@ impl eframe::App for NyxApp {
             self.init_tray(&ctx);
         }
         // Close-to-tray: hide the window instead of exiting while the tray icon is alive.
-        if ctx.input(|i| i.viewport().close_requested()) {
-            if self.cfg.tray && self.tray.is_some() && !self.quitting {
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.cfg.tray && self.tray.is_some() && !self.quitting {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             }
-        }
         self.process_tray(&ctx);
         self.now = ctx.input(|i| i.time);
         ctx.data_mut(|d| {
@@ -6277,9 +6259,15 @@ impl eframe::App for NyxApp {
         // Keep painting while anything is alive.
         if self.recording.is_active() {
             ctx.request_repaint_after(Duration::from_millis(16));
-        } else if motion && !reduce {
-            ctx.request_repaint_after(Duration::from_millis(33));
-        } else if self.chat.streaming || self.starting || !self.pending.is_empty() || self.usage.loading || self.models.loading || self.sessions.loading || self.settings.omp_loading {
+        } else if (motion && !reduce)
+            || self.chat.streaming
+            || self.starting
+            || !self.pending.is_empty()
+            || self.usage.loading
+            || self.models.loading
+            || self.sessions.loading
+            || self.settings.omp_loading
+        {
             ctx.request_repaint_after(Duration::from_millis(33));
         } else {
             ctx.request_repaint_after(Duration::from_millis(80));

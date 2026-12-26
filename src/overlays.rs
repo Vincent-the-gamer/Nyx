@@ -20,6 +20,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+type ModelPick = (String, String, String, Option<String>, Option<String>);
+
 impl NyxApp {
     pub fn open_ui_modal(&mut self, _ctx: &egui::Context, req: Value) {
         let modal = parse_ui_modal(req);
@@ -30,7 +32,7 @@ impl NyxApp {
             .and_then(Value::as_u64)
             .filter(|t| *t > 0)
             .map(|ms| Instant::now() + Duration::from_millis(ms));
-        self.modal = Some(Modal::Ui(modal));
+        self.modal = Some(Modal::Ui(Box::new(modal)));
     }
 
     pub fn cancel_modal(&mut self, _ctx: &egui::Context) {
@@ -68,7 +70,7 @@ impl NyxApp {
         };
 
         let mut close = false;
-        let mut pick_model: Option<(String, String, String, Option<String>, Option<String>)> = None;
+        let mut pick_model: Option<ModelPick> = None;
         let mut pick_thinking: Option<String> = None;
         let mut pick_approval: Option<String> = None;
         let mut pick_goal: Option<GoalAction> = None;
@@ -1205,6 +1207,7 @@ impl NyxApp {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_palette_modal(
         &mut self,
         ui: &mut Ui,
@@ -1481,16 +1484,13 @@ fn model_pick_row(ui: &mut Ui, pal: &Palette, lang: Lang, row: &Value, current: 
     let ng = ui.painter().layout_no_wrap(crate::pages::truncate(name, 38), FontId::new(12.8, egui::FontFamily::Proportional), pal.text);
     ui.painter().galley(Pos2::new(tile.right() + 10.0, rect.top() + 8.0), ng.clone(), pal.text);
     let role = row.get("role").and_then(Value::as_str).unwrap_or("");
-    let mut x = tile.right() + 16.0 + ng.size().x;
-    for label in [role] {
-        if !label.is_empty() && x + 70.0 < rect.right() - 88.0 {
-            let g = ui.painter().layout_no_wrap(label.to_string(), FontId::new(9.6, egui::FontFamily::Proportional), pal.accent2);
-            let w = g.size().x + 12.0;
-            let r = Rect::from_min_size(Pos2::new(x, rect.top() + 8.0), Vec2::new(w, 17.0));
-            ui.painter().rect_filled(r, CornerRadius::same(5), alpha(pal.accent, 22));
-            ui.painter().galley(Pos2::new(r.center().x - g.size().x / 2.0, r.center().y - g.size().y / 2.0), g, pal.accent2);
-            x += w + 5.0;
-        }
+    let x = tile.right() + 16.0 + ng.size().x;
+    if !role.is_empty() && x + 70.0 < rect.right() - 88.0 {
+        let g = ui.painter().layout_no_wrap(role.to_string(), FontId::new(9.6, egui::FontFamily::Proportional), pal.accent2);
+        let w = g.size().x + 12.0;
+        let r = Rect::from_min_size(Pos2::new(x, rect.top() + 8.0), Vec2::new(w, 17.0));
+        ui.painter().rect_filled(r, CornerRadius::same(5), alpha(pal.accent, 22));
+        ui.painter().galley(Pos2::new(r.center().x - g.size().x / 2.0, r.center().y - g.size().y / 2.0), g, pal.accent2);
     }
     let idg = ui.painter().layout_no_wrap(crate::pages::truncate(&format!("{provider}/{id}"), 50), pal.mono(10.2), pal.muted);
     ui.painter().galley(Pos2::new(tile.right() + 10.0, rect.top() + 30.0), idg, pal.muted);
@@ -1636,6 +1636,7 @@ fn apply_select_pick(selected: &mut Vec<usize>, i: usize, multi: bool, markable:
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_ui_modal(
     ui: &mut Ui,
     pal: &Palette,
@@ -1690,15 +1691,15 @@ fn render_ui_modal(
     let mut badge_row = false;
     if m.method == "select" {
         if m.approval {
-            badge(ui, &tr(lang, "Approval", "需要批准", "需要核准"), pal.amber);
+            badge(ui, tr(lang, "Approval", "需要批准", "需要核准"), pal.amber);
             badge_row = true;
         }
         if m.plan_file.is_some() {
-            badge(ui, &tr(lang, "Plan approval", "计划审批", "計畫核准"), pal.blue);
+            badge(ui, tr(lang, "Plan approval", "计划审批", "計畫核准"), pal.blue);
             badge_row = true;
         }
         if m.multi {
-            badge(ui, &tr(lang, "Multiple choice", "可多选", "可多選"), pal.muted);
+            badge(ui, tr(lang, "Multiple choice", "可多选", "可多選"), pal.muted);
             badge_row = true;
         }
     }
@@ -1820,7 +1821,7 @@ fn render_ui_modal(
                             badge(ui, &q.header, pal.muted);
                         }
                         if q.multi {
-                            badge(ui, &tr(lang, "Multiple choice", "可多选", "可多選"), pal.dim);
+                            badge(ui, tr(lang, "Multiple choice", "可多选", "可多選"), pal.dim);
                         }
                     });
                     if !q.question.is_empty() {

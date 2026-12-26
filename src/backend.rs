@@ -416,7 +416,7 @@ pub fn scan_sessions(agent_dir: &Path) -> Vec<SessionInfo> {
     let mut files: Vec<PathBuf> = Vec::new();
     collect_jsonl(&root, 0, &mut files);
     let mut rows: Vec<SessionInfo> = files.into_iter().filter_map(|p| session_info(&p)).collect();
-    rows.sort_by(|a, b| b.updated.cmp(&a.updated));
+    rows.sort_by_key(|a| std::cmp::Reverse(a.updated));
     rows.truncate(300);
     rows
 }
@@ -531,8 +531,8 @@ fn session_info(path: &Path) -> Option<SessionInfo> {
                     model = m.to_string();
                 }
             }
-            "message" => {
-                if preview.is_empty() {
+            "message"
+                if preview.is_empty() => {
                     let msg = v.get("message").unwrap_or(&v);
                     if msg.get("role").and_then(Value::as_str) == Some("user") {
                         if let Some(arr) = msg.get("content").and_then(Value::as_array) {
@@ -551,7 +551,6 @@ fn session_info(path: &Path) -> Option<SessionInfo> {
                         }
                     }
                 }
-            }
             _ => {}
         }
     }
@@ -638,7 +637,7 @@ pub struct Attachment {
 
 pub fn encode_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = *chunk.get(1).unwrap_or(&0) as u32;

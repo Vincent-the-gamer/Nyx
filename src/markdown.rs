@@ -229,7 +229,7 @@ pub fn render(ui: &mut Ui, text: &str) {
                 i += 1;
             }
             if code.is_empty() {
-                code.push_str(" ");
+                code.push(' ');
             }
             render_code_block(ui, &lang, &code);
             ui.add_space(3.0);

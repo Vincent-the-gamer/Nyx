@@ -28,6 +28,7 @@ pub struct McpServerRow {
     pub enabled: bool,
 }
 
+#[derive(Default)]
 pub struct IntegrationsState {
     pub tab: IntegrationsTab,
     pub loaded_mcp: bool,
@@ -67,48 +68,6 @@ pub struct IntegrationsState {
     pub secrets_status: Option<String>,
 }
 
-impl Default for IntegrationsState {
-    fn default() -> Self {
-        Self {
-            tab: IntegrationsTab::default(),
-            loaded_mcp: false,
-            mcp_rows: Vec::new(),
-            mcp_loading: false,
-            mcp_error: None,
-            mcp_new_name: String::new(),
-            mcp_new_command: String::new(),
-            mcp_new_args: String::new(),
-            plugins_npm: Vec::new(),
-            plugins_marketplace: Vec::new(),
-            plugins_loading: false,
-            plugins_error: None,
-            plugins_loaded: false,
-            plugin_install: String::new(),
-            marketplace_text: String::new(),
-            marketplace_loading: false,
-            marketplace_source: String::new(),
-            marketplace_install: String::new(),
-            skills: Vec::new(),
-            skills_loading: false,
-            skills_loaded: false,
-            skills_error: None,
-            skill_query: String::new(),
-            skill_results: Vec::new(),
-            skill_searching: false,
-            skill_search_done: false,
-            skill_error: None,
-            cred_path: String::new(),
-            cred_busy: false,
-            cred_status: None,
-            secrets: Vec::new(),
-            secrets_loading: false,
-            secrets_loaded: false,
-            secret_name: String::new(),
-            secret_value: String::new(),
-            secrets_status: None,
-        }
-    }
-}
 
 impl NyxApp {
     pub fn load_integrations(&mut self, ctx: &egui::Context) {

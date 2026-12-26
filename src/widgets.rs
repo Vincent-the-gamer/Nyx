@@ -501,7 +501,7 @@ fn fit_text(ui: &Ui, text: &str, font: &FontId, max_w: f32) -> String {
     let mut lo = 0usize;
     let mut hi = chars.len();
     while lo < hi {
-        let mid = (lo + hi + 1) / 2;
+        let mid = (lo + hi).div_ceil(2);
         let candidate: String = chars[..mid].iter().collect();
         if measure(ui, &candidate, font.clone()) <= max_w {
             lo = mid;
@@ -514,6 +514,7 @@ fn fit_text(ui: &Ui, text: &str, font: &FontId, max_w: f32) -> String {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn chip_inner(
     ui: &mut Ui,
     which: Icon,
@@ -561,9 +562,7 @@ fn chip_inner(
     ui.painter().rect_stroke(rect, CornerRadius::same(if height < 30.0 { 8 } else { 10 }), Stroke::new(1.0, stroke), StrokeKind::Inside);
     let color = if !enabled {
         pal.dim
-    } else if active {
-        pal.text
-    } else if response.hovered() {
+    } else if active || response.hovered() {
         pal.text
     } else {
         pal.text2

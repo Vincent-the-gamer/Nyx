@@ -734,11 +734,10 @@ impl NyxApp {
                                     if button(ui, tr(lang, "New session", "新建会话", "新增工作階段"), ButtonKind::Secondary, !card.starting).clicked() {
                                         action = Some(WorkerAction::NewSession(card.id));
                                     }
-                                    if !card.active {
-                                        if button(ui, tr(lang, "Switch", "切换", "切換"), ButtonKind::Primary, true).clicked() {
+                                    if !card.active
+                                        && button(ui, tr(lang, "Switch", "切换", "切換"), ButtonKind::Primary, true).clicked() {
                                             action = Some(WorkerAction::Switch(card.id));
                                         }
-                                    }
                                 });
                             });
                             if !card.sessions.is_empty() {
@@ -1383,7 +1382,7 @@ impl NyxApp {
                 ui.horizontal(|ui| {
                     ui.add(egui::Label::new(RichText::new(tr(lang, "Public stream", "公开直播", "公開直播")).font(pal.display(16.0)).color(pal.text)));
                     if running {
-                        badge(ui, &tr(lang, "LIVE", "直播中", "直播中"), pal.red);
+                        badge(ui, tr(lang, "LIVE", "直播中", "直播中"), pal.red);
                     }
                 });
                 ui.add_space(4.0);
@@ -1744,11 +1743,10 @@ impl NyxApp {
                         {
                             mute = true;
                         }
-                        if !self.live.active && self.live.error.is_some() {
-                            if icon_button(ui, Icon::X, false, true, tr(lang, "Dismiss", "关闭", "關閉")).clicked() {
+                        if !self.live.active && self.live.error.is_some()
+                            && icon_button(ui, Icon::X, false, true, tr(lang, "Dismiss", "关闭", "關閉")).clicked() {
                                 dismiss = true;
                             }
-                        }
                     });
                 });
                 if let Some(err) = &self.live.error {

@@ -1389,11 +1389,7 @@ impl ChatState {
             "agent_end" => {
                 if frame.get("yielded").and_then(Value::as_bool) == Some(true) {
                     self.streaming = false;
-                } else if frame.get("isTerminal").and_then(Value::as_bool) == Some(false) {
-                    self.streaming = true;
-                } else {
-                    self.streaming = false;
-                }
+                } else { self.streaming = frame.get("isTerminal").and_then(Value::as_bool) == Some(false); }
                 if let Some(arr) = frame.get("messages").and_then(Value::as_array) {
                     for m in arr {
                         if m.get("role").and_then(Value::as_str) == Some("toolResult") {

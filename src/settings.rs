@@ -651,7 +651,7 @@ impl NyxApp {
                                     ui.horizontal_wrapped(|ui| {
                                         ui.add(egui::Label::new(RichText::new(format!("v{} · {}", release.version, release.tag)).font(pal.display(18.0)).color(pal.accent2)));
                                         if release.prerelease {
-                                            badge(ui, &tr(lang, "Pre-release", "预发布版", "預發佈版"), pal.amber);
+                                            badge(ui, tr(lang, "Pre-release", "预发布版", "預發佈版"), pal.amber);
                                         }
                                     });
                                     if !release.name.is_empty() && release.name != release.tag {
@@ -1019,11 +1019,10 @@ impl NyxApp {
             ui.allocate_ui_with_layout(Vec2::new(right_w, 0.0), egui::Layout::top_down(Align::Max), |ui| {
                 ui.set_width(right_w);
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if changed {
-                        if icon_button(ui, Icon::Refresh, false, !saving, tr(lang, "Reset to default", "重置为默认值", "重設為預設值")).clicked() {
+                    if changed
+                        && icon_button(ui, Icon::Refresh, false, !saving, tr(lang, "Reset to default", "重置为默认值", "重設為預設值")).clicked() {
                             commit = Some(None);
                         }
-                    }
                     if saving {
                         widgets::spinner(ui, 15.0);
                         return;
@@ -1236,7 +1235,7 @@ impl NyxApp {
     fn render_files_tab(&mut self, ui: &mut Ui, ctx: &egui::Context, lang: Lang) {
         let pal = self.pal;
         let avail = ui.available_width();
-        let col_w = (avail - 48.0).max(320.0).min(1080.0);
+        let col_w = (avail - 48.0).clamp(320.0, 1080.0);
         let dirty = self.settings.file_content != self.settings.file_original;
         let saving = self.settings.file_saving;
         let loading = self.settings.file_loading;
@@ -1610,7 +1609,7 @@ fn tab_button(ui: &mut Ui, _pal: &Palette, label: &str, active: bool) -> egui::R
     } else if hover > 0.0 {
         ui.painter().rect_filled(rect, CornerRadius::same(10), alpha(pal.surface3, (hover * 180.0) as u8));
     }
-    let color = if active { pal.text } else if resp.hovered() { pal.text } else { pal.muted };
+    let color = if active || resp.hovered() { pal.text } else { pal.muted };
     let g = ui.painter().layout_no_wrap(label.to_string(), font, color);
     ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
     if resp.hovered() {
@@ -1636,7 +1635,7 @@ fn segment_button(ui: &mut Ui, pal: &Palette, label: &str, active: bool) -> egui
         ui.painter().rect_filled(rect, CornerRadius::same(8), alpha(pal.surface2, (170.0 + hover * 60.0) as u8));
         ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, pal.line), StrokeKind::Inside);
     }
-    let color = if active { pal.text } else if resp.hovered() { pal.text } else { pal.text2 };
+    let color = if active || resp.hovered() { pal.text } else { pal.text2 };
     let g = ui.painter().layout_no_wrap(label.to_string(), font, color);
     ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
     if resp.hovered() {

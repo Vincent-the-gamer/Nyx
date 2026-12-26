@@ -189,7 +189,6 @@ pub fn apply_style(ctx: &egui::Context, pal: &Palette, font_scale: f32, density:
         blink: true,
         on_duration: 0.55,
         off_duration: 0.55,
-        ..Default::default()
     };
 
     let w = &mut v.widgets;

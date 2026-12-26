@@ -22,7 +22,7 @@ pub fn apply_platform_shape(cc: &eframe::CreationContext<'_>) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         if let Ok(handle) = cc.window_handle() {
             if let RawWindowHandle::Win32(h) = handle.as_raw() {
-                let hwnd = h.hwnd.get() as isize as *mut core::ffi::c_void;
+                let hwnd = h.hwnd.get() as *mut core::ffi::c_void;
                 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
                 const DWMWCP_ROUND: i32 = 2;
                 #[link(name = "dwmapi")]
@@ -296,6 +296,7 @@ pub fn titlebar(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_control(
     painter: &egui::Painter,
     pal: &Palette,

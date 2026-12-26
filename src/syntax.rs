@@ -361,8 +361,8 @@ fn push_inline_md(
                     }
                 }
             }
-            b'*' | b'_' => {
-                if bytes.get(i + 1) == Some(&bytes[i]) {
+            b'*' | b'_'
+                if bytes.get(i + 1) == Some(&bytes[i]) => {
                     if let Some(end_rel) = text[i + 2..].find(&text[i..i + 2]) {
                         let end = i + 2 + end_rel + 2;
                         push(job, &text[plain_start..i], base.clone());
@@ -375,7 +375,6 @@ fn push_inline_md(
                         continue;
                     }
                 }
-            }
             _ => {}
         }
         i += 1;

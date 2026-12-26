@@ -232,8 +232,10 @@ mod tests {
 
     #[test]
     fn sanitize_dedupes_worker_workspaces() {
-        let mut cfg = NyxConfig::default();
-        cfg.worker_workspaces = vec![" /work/a ".into(), "/work/a".into(), "  ".into(), "/work/b".into()];
+        let mut cfg = NyxConfig {
+            worker_workspaces: vec![" /work/a ".into(), "/work/a".into(), "  ".into(), "/work/b".into()],
+            ..Default::default()
+        };
         cfg.sanitize();
         assert_eq!(cfg.worker_workspaces, vec!["/work/a", "/work/b"]);
     }

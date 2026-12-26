@@ -8,9 +8,10 @@ use crate::widgets::{
     self, badge, button, button_icon, empty_state, icon_button, kbd, paint_icon,
     switch, ButtonKind, Icon, UiPalette,
 };
+use crate::smooth_text::SmoothTextEdit as TextEdit;
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Margin, Pos2, RichText, ScrollArea, Sense, Stroke,
-    StrokeKind, TextEdit, Ui, Vec2,
+    StrokeKind, Ui, Vec2,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -188,18 +189,19 @@ impl NyxApp {
                 egui::Layout::top_down(Align::Min),
                 |ui| {
                     ui.set_width(avail.min(1080.0));
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.add(egui::Label::new(RichText::new(tr(lang, "Settings", "设置", "設定")).font(pal.display(33.0)).color(pal.text)));
-                            ui.add_space(4.0);
-                            widgets::paragraph(
-                                ui,
-                                tr(lang, "Preferences live in ~/.nyx/config.json. omp keeps its own settings in ~/.omp/agent, untouched until you edit them.", "客户端偏好保存在 ~/.nyx/config.json；omp 的设置独立保存在 ~/.omp/agent，只有你修改时才会改变。", "用戶端偏好儲存在 ~/.nyx/config.json；omp 的設定獨立儲存在 ~/.omp/agent，只有你修改時才會改變。"),
-                                13.2,
-                                pal.muted,
-                                780.0,
-                            );
-                        });
+                    // Constrain the header to the column so narrow windows wrap the description
+                    // instead of letting a fixed 780px measure run past the right edge.
+                    ui.vertical(|ui| {
+                        ui.set_max_width(avail.min(1080.0));
+                        ui.add(egui::Label::new(RichText::new(tr(lang, "Settings", "设置", "設定")).font(pal.display(33.0)).color(pal.text)));
+                        ui.add_space(4.0);
+                        widgets::paragraph(
+                            ui,
+                            tr(lang, "Preferences live in ~/.nyx/config.json. omp keeps its own settings in ~/.omp/agent, untouched until you edit them.", "客户端偏好保存在 ~/.nyx/config.json；omp 的设置独立保存在 ~/.omp/agent，只有你修改时才会改变。", "用戶端偏好儲存在 ~/.nyx/config.json；omp 的設定獨立儲存在 ~/.omp/agent，只有你修改時才會改變。"),
+                            13.2,
+                            pal.muted,
+                            780.0,
+                        );
                     });
                     ui.add_space(18.0);
                     ui.horizontal(|ui| {
@@ -347,7 +349,7 @@ impl NyxApp {
                                 .fill(Color32::from_rgb(10, 9, 16))
                                 .stroke(Stroke::new(1.0, pal.line))
                                 .corner_radius(CornerRadius::same(10))
-                                .inner_margin(Margin::symmetric(10, 6))
+                                .inner_margin(Margin { left: 10, right: 10, top: 8, bottom: 4 })
                                 .show(ui, |ui| {
                                     ui.set_width(field_w);
                                     ui.add(TextEdit::singleline(&mut path_input).frame(egui::Frame::NONE).desired_width((field_w - 20.0).max(100.0)).hint_text(RichText::new(tr(lang, "Auto-detect (omp on PATH)", "自动检测（PATH 中的 omp）", "自動偵測（PATH 中的 omp）")).color(pal.dim)).text_color(pal.text));
@@ -439,7 +441,7 @@ impl NyxApp {
                                     .fill(Color32::from_rgb(10, 9, 16))
                                     .stroke(Stroke::new(1.0, pal.line))
                                     .corner_radius(CornerRadius::same(10))
-                                    .inner_margin(Margin::symmetric(10, 6))
+                                    .inner_margin(Margin { left: 10, right: 10, top: 8, bottom: 4 })
                                     .show(ui, |ui| {
                                         ui.set_width(field_w);
                                         ui.add(
@@ -747,7 +749,7 @@ impl NyxApp {
                             .fill(Color32::from_rgb(11, 10, 18))
                             .stroke(Stroke::new(1.0, pal.line))
                             .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::symmetric(11, 6))
+                            .inner_margin(Margin { left: 11, right: 11, top: 8, bottom: 4 })
                             .show(ui, |ui| {
                                 ui.set_width(search_w - 24.0);
                                 ui.horizontal(|ui| {
@@ -980,7 +982,7 @@ impl NyxApp {
                             .fill(Color32::from_rgb(11, 10, 18))
                             .stroke(Stroke::new(1.0, pal.line))
                             .corner_radius(CornerRadius::same(9))
-                            .inner_margin(Margin::symmetric(10, 6))
+                            .inner_margin(Margin { left: 10, right: 10, top: 8, bottom: 4 })
                     };
                     match ty.as_str() {
                         "boolean" => {
@@ -1274,25 +1276,19 @@ impl NyxApp {
                 ui.add_space(2.0);
                 let max_h = (ui.available_height() - 12.0).max(120.0);
                 let mut content = std::mem::take(&mut self.settings.file_content);
-                let line_count = content.lines().count().max(1);
                 let line_h = 19.0;
-                // Match the TextEdit's actual floor (theme min height + vertical margin) so short
-                // files don't leave a large empty editor and long files scroll inside max_h.
-                let editor_h = (line_count as f32 * line_h + 16.0).max(52.0);
                 let syntax = crate::syntax::from_filename(&self.settings.file_name);
-                let gutter_w = 52.0;
-                // Wide glyphs (CJK comments, for instance) take roughly two mono cells.
-                let longest_px = content
-                    .lines()
-                    .map(|l| l.chars().map(|c| if c.is_ascii() { 7.8 } else { 15.6 }).sum::<f32>())
-                    .fold(0.0, f32::max);
-                let visible_text_w = (col_w - gutter_w - 34.0).max(200.0);
-                let text_w = (longest_px + 40.0).max(visible_text_w);
+                let gutter_w = 56.0;
+                let text_pad = 14.0;
                 let file_salt = self.settings.file_name.clone();
                 let file_rev = self.settings.file_rev;
-                let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap_width: f32| {
+                // Soft-wrap long lines to the available width. Wrapping is per visual row, while
+                // the gutter still numbers logical lines using the laid-out galley below.
+                let mut editor_galley: Option<(std::sync::Arc<egui::Galley>, Pos2)> = None;
+                let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
                     let mut job = crate::syntax::highlight(buf.as_str(), syntax, pal.mono(12.8), line_h, &pal);
-                    job.wrap.max_width = f32::INFINITY;
+                    job.wrap.max_width = wrap_width.max(120.0);
+                    job.wrap.break_anywhere = true;
                     ui.fonts_mut(|f| f.layout_job(job))
                 };
                 egui::Frame::new()
@@ -1302,62 +1298,60 @@ impl NyxApp {
                     .inner_margin(Margin::same(0))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        let content_w = gutter_w + ui.spacing().item_spacing.x + text_w;
-                        let out = ScrollArea::both()
+                        let out = ScrollArea::vertical()
                             .id_salt(("omp-file-editor", file_salt.as_str(), file_rev))
                             .max_height(max_h)
                             .auto_shrink([false, true])
+                            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                             .show(ui, |ui| {
-                                // TextEdit clamps desired_width to its parent's available width. A horizontal
-                                // ScrollArea still reports only the viewport width, so allocate the full
-                                // longest-line width explicitly or long lines are clipped with no x-scroll.
-                                ui.set_min_width(content_w);
+                                let view_w = ui.available_width();
+                                let text_w = (view_w - gutter_w - text_pad * 2.0).max(160.0);
+                                ui.add_space(10.0);
                                 ui.horizontal_top(|ui| {
-                                    ui.add_space(gutter_w);
+                                    ui.add_space(gutter_w + text_pad);
                                     ui.allocate_ui_with_layout(
-                                        Vec2::new(text_w, editor_h),
+                                        Vec2::new(text_w, 0.0),
                                         egui::Layout::top_down(Align::Min),
                                         |ui| {
                                             ui.set_width(text_w);
-                                            ui.set_min_height(editor_h);
                                             let edit = TextEdit::multiline(&mut content)
                                                 .id(egui::Id::unique(("nyx-file-editor-input", file_salt.as_str(), file_rev)))
                                                 .code_editor()
                                                 .frame(egui::Frame::NONE)
-                                                .margin(Margin::symmetric(12, 8))
-                                                // The custom layouter pins each row to `line_h`; keeping egui's
-                                                // default multi-row minimum would add phantom rows below short files.
+                                                .margin(Margin::symmetric(10, 4))
                                                 .desired_rows(1)
                                                 .desired_width(text_w)
                                                 .layouter(&mut layouter)
                                                 .show(ui);
-                                            let _ = edit;
+                                            editor_galley = Some((edit.galley.clone(), edit.galley_pos));
                                         },
                                     );
                                 });
+                                ui.add_space(10.0);
                             });
-                        // Sticky line-number gutter painted over the scrolled text so scrolling right
-                        // never removes the line numbers from view.
+                        // Sticky logical-line gutter painted over the scroll viewport.
                         let area = out.inner_rect;
                         if area.is_positive() {
-                            // `inner_rect` is the scroll viewport before auto-shrink; clip the gutter to
-                            // the rendered frame height so short files do not paint past the border.
-                            let visible_h = out.content_size.y.min(area.height());
-                            let gutter_rect = egui::Rect::from_min_size(area.min, Vec2::new(gutter_w.min(area.width()), visible_h));
+                            let gutter_rect = egui::Rect::from_min_size(area.min, Vec2::new(gutter_w.min(area.width()), area.height()));
                             let painter = ui.painter_at(gutter_rect);
                             painter.rect_filled(gutter_rect, CornerRadius::ZERO, Color32::from_rgb(8, 7, 13));
                             painter.line_segment(
                                 [Pos2::new(gutter_rect.right() - 0.5, gutter_rect.top()), Pos2::new(gutter_rect.right() - 0.5, gutter_rect.bottom())],
                                 Stroke::new(1.0, pal.line),
                             );
-                            let offset_y = out.state.clamped_offset().y;
-                            let first = ((offset_y / line_h).floor() as isize - 1).max(0) as usize;
-                            let rows = (area.height() / line_h).ceil() as usize + 3;
-                            for i in first..(first + rows).min(line_count) {
-                                let g = painter.layout_no_wrap((i + 1).to_string(), pal.mono(10.8), pal.dim);
-                                let y = area.top() - offset_y + 8.0 + i as f32 * line_h + (line_h - g.size().y) * 0.5;
-                                if y + g.size().y >= area.top() && y <= area.bottom() {
-                                    painter.galley(Pos2::new(gutter_rect.right() - 10.0 - g.size().x, y), g, pal.dim);
+                            if let Some((galley, galley_pos)) = &editor_galley {
+                                let mut line_no = 1usize;
+                                let mut new_logical_line = true;
+                                for row in &galley.rows {
+                                    if new_logical_line {
+                                        let g = painter.layout_no_wrap(line_no.to_string(), pal.mono(10.8), pal.dim);
+                                        let y = galley_pos.y + row.pos.y + (line_h - g.size().y) * 0.5;
+                                        if y + g.size().y >= area.top() && y <= area.bottom() {
+                                            painter.galley(Pos2::new(gutter_rect.right() - 10.0 - g.size().x, y), g, pal.dim);
+                                        }
+                                        line_no += 1;
+                                    }
+                                    new_logical_line = row.ends_with_newline;
                                 }
                             }
                         }

@@ -52,12 +52,13 @@ jobs:
         run: |
           cargo build --release --locked --target aarch64-apple-darwin
           cargo build --release --locked --target x86_64-apple-darwin
-          mkdir -p dist
+          mkdir -p build dist
           lipo -create \
             target/aarch64-apple-darwin/release/nyx \
             target/x86_64-apple-darwin/release/nyx \
-            -output dist/nyx-macos-universal
-          chmod +x dist/nyx-macos-universal
+            -output build/nyx-macos-universal
+          chmod +x build/nyx-macos-universal
+          bash scripts/package-macos.sh build/nyx-macos-universal dist/nyx-macos-universal.zip
 
       - name: Package Windows binary
         if: matrix.name == 'windows-x64'

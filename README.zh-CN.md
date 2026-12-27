@@ -15,7 +15,7 @@ Nyx 是 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生桌�
 | 平台 | 文件 |
 | --- | --- |
 | Windows x64 | `nyx-windows-x64.exe` |
-| macOS（Intel + Apple Silicon） | `nyx-macos-universal` |
+| macOS（Intel + Apple Silicon） | `nyx-macos-universal.zip`（内含 `Nyx.app`） |
 | Linux x64 | `nyx-linux-x64` |
 
 运行要求：
@@ -25,7 +25,7 @@ Nyx 是 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生桌�
 - `PATH` 中有 `curl`，用于自更新。
 - 语音输入需要麦克风。
 
-目前尚未代码签名。macOS/Linux 上如无执行权限请先运行 `chmod +x`，并按系统提示允许运行。
+目前尚未代码签名。macOS 请解压后直接打开 `Nyx.app`（保留 `.app` 包才能让 macOS 正常显示菜单栏托盘图标，也便于 Thaw 这类菜单栏管理器按 bundle ID 识别）；Linux 上如无执行权限请先运行 `chmod +x`，并按系统提示允许运行。
 
 ### 更新
 
@@ -91,6 +91,7 @@ Nyx 是 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生桌�
 - 扩展 HTML 表单支持安全子集（输入框、textarea、select、单选/复选、label、校验属性），不执行脚本；扩展 widget 只显示纯文本行。
 - `.nyxcast` 录制可导出为 `.ompcast` 用于 `omp clip`；分享片段受终端网格分辨率（120×38 字符）与约 4 fps 限制。
 - 目前尚未代码签名与公证。Nyx 更新需要 `curl` 与安装路径的写权限；omp 更新使用 `omp` 自身配置的更新通道与权限。
+- Thaw 等菜单栏管理器默认会把新出现的菜单栏项放入 Hidden。若 Nyx 托盘图标没有出现在菜单栏，请在 Thaw 的 Layout 中将 Nyx 拖到 Visible，并把 **New Items** 标记也拖到 Visible。
 
 ## 开发
 
@@ -104,6 +105,12 @@ cargo test --locked
 cargo run --release --locked
 ```
 
+macOS 可用以下命令生成发布用的 `.app` 包：
+
+```bash
+scripts/package-macos.sh target/release/nyx dist/nyx-macos-universal.zip
+```
+
 程序支持 `--help` 与 `--version`。用于无系统窗口截图的界面检查：
 
 ```bash
@@ -114,7 +121,7 @@ nyx --screenshot out.png --view settings --settings-tab updates --size 1440x900 
 
 ### CI 与发布
 
-- `.github/workflows/build.yml`：向 `release` 分支推送时构建 `nyx-windows-x64.exe`、`nyx-macos-universal`、`nyx-linux-x64` 并上传为 workflow artifact。
+- `.github/workflows/build.yml`：向 `release` 分支推送时构建 `nyx-windows-x64.exe`、`nyx-macos-universal.zip`（内含 `Nyx.app`）、`nyx-linux-x64` 并上传为 workflow artifact。
 - `.github/workflows/prerelease.yml`：推送匹配 `*-alpha*` 或 `*-beta*` 的标签时校验 `Cargo.toml` 版本，并发布包含三个平台文件的 GitHub 预发布版。
 - Nyx 的稳定通道只接收正式版；测试通道额外接收预发布版。
 

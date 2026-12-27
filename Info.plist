@@ -8,6 +8,8 @@
     <string>nyx</string>
     <key>CFBundleIdentifier</key>
     <string>com.vincethegamer.nyx</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleName</key>
     <string>Nyx</string>
     <key>CFBundlePackageType</key>
@@ -16,10 +18,14 @@
     <string>0.1.0</string>
     <key>CFBundleVersion</key>
     <string>0.1.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.developer-tools</string>
     <key>LSMinimumSystemVersion</key>
     <string>11.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Nyx uses the microphone for omp speech-to-text dictation and live voice.</string>
 </dict>

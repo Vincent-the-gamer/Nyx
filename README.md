@@ -15,7 +15,7 @@ Download the latest build from [GitHub Releases](https://github.com/Vincent-the-
 | Platform | Asset |
 | --- | --- |
 | Windows x64 | `nyx-windows-x64.exe` |
-| macOS (Intel + Apple Silicon) | `nyx-macos-universal` |
+| macOS (Intel + Apple Silicon) | `nyx-macos-universal.zip` (`Nyx.app`) |
 | Linux x64 | `nyx-linux-x64` |
 
 Requirements:
@@ -25,7 +25,7 @@ Requirements:
 - `curl` on `PATH` for self-updates.
 - A microphone for voice input.
 
-Builds are not code-signed yet. On macOS/Linux make the downloaded binary executable with `chmod +x` if needed, and allow it in your OS security prompt.
+Builds are not code-signed yet. On macOS unzip the archive and open `Nyx.app` (keeping it as an `.app` bundle lets macOS expose the menu bar tray item and lets menu bar managers such as Thaw identify it by bundle ID). On Linux make the downloaded binary executable with `chmod +x` if needed, and allow it in your OS security prompt.
 
 ### Updates
 
@@ -91,6 +91,7 @@ Preferences live in `~/.nyx/config.json`; omp settings stay in omp's own agent d
 - Extension HTML forms support a safe subset (inputs, textarea, select, radio/checkbox, labels, validation attributes); scripts are not executed. Extension widgets are plain text lines.
 - `.nyxcast` recordings can be exported to `.ompcast` for `omp clip`; shared clip resolution is limited to the terminal cell grid (120×38) at about 4 fps.
 - No code signing or notarization yet. Nyx updates require `curl` and write permission to the installed executable path; omp updates use `omp`'s own channel and permissions.
+- Menu bar managers such as Thaw hide newly appearing items in their Hidden section by default. If Nyx's tray icon is not on the bar, move Nyx to Visible and move Thaw's **New Items** badge to Visible in Thaw's Layout settings.
 
 ## Development
 
@@ -104,6 +105,12 @@ cargo test --locked
 cargo run --release --locked
 ```
 
+On macOS, build the `.app` bundle used for releases with:
+
+```bash
+scripts/package-macos.sh target/release/nyx dist/nyx-macos-universal.zip
+```
+
 The binary accepts `--help` and `--version`. For deterministic UI checks without OS window capture, run:
 
 ```bash
@@ -114,7 +121,7 @@ nyx --screenshot out.png --view settings --settings-tab updates --size 1440x900 
 
 ### CI and releases
 
-- `.github/workflows/build.yml` builds `nyx-windows-x64.exe`, `nyx-macos-universal`, and `nyx-linux-x64` on pushes to the `release` branch and uploads them as workflow artifacts.
+- `.github/workflows/build.yml` builds `nyx-windows-x64.exe`, `nyx-macos-universal.zip` (containing `Nyx.app`), and `nyx-linux-x64` on pushes to the `release` branch and uploads them as workflow artifacts.
 - `.github/workflows/prerelease.yml` runs for tags matching `*-alpha*` or `*-beta*`: it verifies the tag against `Cargo.toml` and publishes a GitHub pre-release with the three platform assets.
 - Nyx's Stable channel accepts only stable releases; Testing also accepts pre-releases.
 

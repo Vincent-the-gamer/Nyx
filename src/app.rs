@@ -623,6 +623,7 @@ pub struct NyxApp {
     pub screenshot_requested_at: Option<Instant>,
     pub screenshot_saved: Arc<std::sync::atomic::AtomicBool>,
     pub tray_init_pending: bool,
+    pub tray_init_attempts: u8,
 }
 
 impl NyxApp {
@@ -777,6 +778,7 @@ impl NyxApp {
             screenshot_requested_at: None,
             screenshot_saved: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             tray_init_pending: true,
+            tray_init_attempts: 0,
         };
         if let Some(view) = startup.view {
             app.view = view;
@@ -1319,6 +1321,7 @@ impl NyxApp {
                 self.tray = Some(handle);
                 self.tray_error = None;
                 self.tray_lang = self.lang;
+                self.tray_init_attempts = 0;
             }
             Err(e) => {
                 eprintln!("nyx: system tray unavailable: {e}");
@@ -1332,6 +1335,7 @@ impl NyxApp {
         self.cfg.tray = on;
         self.save_cfg();
         if on {
+            self.tray_init_attempts = 0;
             self.init_tray(ctx);
         } else {
             crate::tray::teardown(self.tray.take());
@@ -6335,9 +6339,15 @@ impl eframe::App for NyxApp {
         }
         // Defer tray creation to the first rendered frame: on macOS the NSStatusItem must be
         // created after the application/event loop is fully live on the main thread.
-        if self.tray_init_pending && self.frame_no >= 2 {
+        // Retry briefly if creation fails during login/startup races.
+        if self.tray_init_pending && self.frame_no >= 1 {
             self.tray_init_pending = false;
             self.init_tray(&ctx);
+            if self.cfg.tray && self.tray.is_none() && self.tray_init_attempts < 4 {
+                self.tray_init_attempts += 1;
+                self.tray_init_pending = true;
+                ctx.request_repaint_after(Duration::from_millis(300));
+            }
         }
         // Close-to-tray: hide the window instead of exiting while the tray icon is alive.
         if ctx.input(|i| i.viewport().close_requested())

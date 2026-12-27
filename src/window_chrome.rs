@@ -75,17 +75,15 @@ mod dock_reopen {
             return;
         }
         unsafe {
-            let cls = objc_getClass(b"WinitApplicationDelegate\0".as_ptr() as *const c_char);
+            let cls = objc_getClass(c"WinitApplicationDelegate".as_ptr());
             if cls.is_null() {
                 return;
             }
-            let sel = sel_registerName(
-                b"applicationShouldHandleReopen:hasVisibleWindows:\0".as_ptr() as *const c_char,
-            );
+            let sel = sel_registerName(c"applicationShouldHandleReopen:hasVisibleWindows:".as_ptr());
             if sel.is_null() {
                 return;
             }
-            let types = b"c@:@c\0".as_ptr() as *const c_char;
+            let types = c"c@:@c".as_ptr();
             let imp = on_reopen as *const () as *const c_void;
             let installed = if class_addMethod(cls, sel, imp, types) {
                 true
@@ -155,7 +153,7 @@ pub fn apply_platform_shape(cc: &eframe::CreationContext<'_>) {
         #[link(name = "objc")]
         unsafe extern "C" {
             fn objc_msgSend();
-            fn sel_registerName(name: *const i8) -> *const c_void;
+            fn sel_registerName(name: *const i8) -> *mut c_void;
             fn objc_getClass(name: *const i8) -> *mut c_void;
         }
         unsafe fn send0(obj: *mut c_void, name: &[u8]) -> *mut c_void {
@@ -184,7 +182,7 @@ pub fn apply_platform_shape(cc: &eframe::CreationContext<'_>) {
         }
         if let Ok(handle) = cc.window_handle() {
             if let RawWindowHandle::AppKit(h) = handle.as_raw() {
-                let view = h.ns_view.as_ptr() as *mut c_void;
+                let view = h.ns_view.as_ptr();
                 unsafe {
                     send_bool(view, b"setWantsLayer:\0", true);
                     let layer = send0(view, b"layer\0");
@@ -195,7 +193,7 @@ pub fn apply_platform_shape(cc: &eframe::CreationContext<'_>) {
                     let window = send0(view, b"window\0");
                     if !window.is_null() {
                         send_bool(window, b"setOpaque:\0", false);
-                        let clear = send0(objc_getClass(b"NSColor\0".as_ptr() as *const i8), b"clearColor\0");
+                        let clear = send0(objc_getClass(c"NSColor".as_ptr()), b"clearColor\0");
                         if !clear.is_null() {
                             send_ptr(window, b"setBackgroundColor:\0", clear);
                         }

@@ -25,7 +25,7 @@ Nyx 是 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生桌�
 - `PATH` 中有 `curl`，用于自更新。
 - 语音输入需要麦克风。
 
-目前尚未代码签名。macOS 请解压后直接打开 `Nyx.app`（保留 `.app` 包才能让 macOS 正常显示菜单栏托盘图标，也便于 Thaw 这类菜单栏管理器按 bundle ID 识别）；Linux 上如无执行权限请先运行 `chmod +x`，并按系统提示允许运行。
+目前尚未做 Developer ID 签名与公证，macOS 的 `.app` 采用 ad-hoc 签名。macOS 请解压后直接打开 `Nyx.app`（保留 `.app` 包才能让 macOS 正常显示菜单栏托盘图标，也便于 Thaw 这类菜单栏管理器按 bundle ID 识别；同时 macOS 才能在该构建版本内记住文件夹与麦克风授权）。如果把“下载”“桌面”或“文稿”选作工作区，请允许一次文件夹访问弹窗。Linux 上如无执行权限请先运行 `chmod +x`，并按系统提示允许运行。
 
 ### 更新
 
@@ -110,6 +110,8 @@ macOS 可用以下命令生成发布用的 `.app` 包：
 ```bash
 scripts/package-macos.sh target/release/nyx dist/nyx-macos-universal.zip
 ```
+
+打包脚本默认对 `Nyx.app` 做 ad-hoc 签名。若希望 macOS 隐私授权跨更新保留，请设置 `NYX_CODESIGN_IDENTITY="Developer ID Application: …"` 使用稳定签名身份（正式发布还需要公证以通过 Gatekeeper）。
 
 程序支持 `--help` 与 `--version`。用于无系统窗口截图的界面检查：
 

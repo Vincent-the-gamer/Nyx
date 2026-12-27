@@ -37,6 +37,47 @@ pub(crate) fn worker_name(cwd: &Path) -> String {
         .unwrap_or_else(|| cwd.to_string_lossy().to_string())
 }
 
+fn workspace_access_message(lang: Lang, err: &config::WorkspaceAccessError) -> String {
+    match err {
+        config::WorkspaceAccessError::Missing(path) => format!(
+            "{}: {}",
+            tr(lang, "Workspace folder does not exist", "工作区文件夹不存在", "工作區資料夾不存在"),
+            path.display()
+        ),
+        config::WorkspaceAccessError::NotDirectory(path) => format!(
+            "{}: {}",
+            tr(lang, "Workspace is not a folder", "工作区不是文件夹", "工作區不是資料夾"),
+            path.display()
+        ),
+        config::WorkspaceAccessError::Denied(path) => {
+            if cfg!(target_os = "macos") {
+                format!(
+                    "{}: {} — {}",
+                    tr(lang, "macOS denied folder access", "macOS 拒绝访问文件夹", "macOS 拒絕存取資料夾"),
+                    path.display(),
+                    tr(
+                        lang,
+                        "Allow Nyx under System Settings → Privacy & Security → Files and Folders, then start a new session or choose another workspace.",
+                        "请在“系统设置 → 隐私与安全性 → 文件与文件夹”中允许 Nyx 访问，然后新建会话或选择其他工作区。",
+                        "請在「系統設定 → 隱私權與安全性 → 檔案與資料夾」中允許 Nyx 存取，然後新增工作階段或選擇其他工作區。",
+                    )
+                )
+            } else {
+                format!(
+                    "{}: {}",
+                    tr(lang, "Permission denied for workspace", "无法访问工作区（权限不足）", "無法存取工作區（權限不足）"),
+                    path.display()
+                )
+            }
+        }
+        config::WorkspaceAccessError::Unreadable { path, reason } => format!(
+            "{}: {} ({reason})",
+            tr(lang, "Cannot read workspace", "无法读取工作区", "無法讀取工作區"),
+            path.display()
+        ),
+    }
+}
+
 /// Compare workspace directories tolerant of canonicalization, trailing separators and Windows case.
 pub(crate) fn same_workspace(a: &Path, b: &Path) -> bool {
     let ca = std::fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
@@ -684,13 +725,17 @@ impl NyxApp {
         if restore_saved {
             cfg.workspace_explicit = true;
         }
-        let cwd = if restore_saved && !cfg.last_cwd.is_empty() && Path::new(&cfg.last_cwd).is_dir() {
-            PathBuf::from(&cfg.last_cwd)
+        // Do not open or probe restored workspace folders here. On macOS, touching a saved
+        // workspace in Downloads/Desktop/Documents from the UI thread or from several
+        // subprocesses at once can stack TCC consent prompts. The single worker-start
+        // preflight owns the first access; existence and permissions are reported there.
+        let cwd = if restore_saved && !cfg.last_cwd.trim().is_empty() {
+            PathBuf::from(cfg.last_cwd.trim())
         } else if restore_saved {
             cfg.worker_workspaces
                 .iter()
                 .map(|s| PathBuf::from(s.trim()))
-                .find(|p| !p.as_os_str().is_empty() && p.is_dir())
+                .find(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| default_cwd.clone())
         } else {
             default_cwd
@@ -700,7 +745,7 @@ impl NyxApp {
             cfg.worker_workspaces
                 .iter()
                 .map(|s| PathBuf::from(s.trim()))
-                .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+                .filter(|p| !p.as_os_str().is_empty())
                 .collect()
         } else {
             Vec::new()
@@ -714,12 +759,11 @@ impl NyxApp {
                 continue;
             }
             let id = workers.len() as u64 + 1;
-            let branch = git_branch(&path);
             workers.push(WorkerEntry {
                 id,
                 name: worker_name(&path),
                 cwd: path,
-                runtime: WorkerRuntime { approval_mode: approval.clone(), branch, ..Default::default() },
+                runtime: WorkerRuntime { approval_mode: approval.clone(), ..Default::default() },
             });
         }
         let active_worker = workers
@@ -741,7 +785,7 @@ impl NyxApp {
             session: None,
             session_id: None,
             session_cwd: cwd.clone(),
-            branch: git_branch(&cwd),
+            branch: None,
             approval_mode: approval.clone(),
             active_resume: None,
             starting: false,
@@ -1090,13 +1134,6 @@ impl NyxApp {
         if self.starting {
             return;
         }
-        if !cwd.is_dir() {
-            self.toast(
-                format!("Workspace is not a directory: {}", cwd.display()),
-                ToastKind::Error,
-            );
-            return;
-        }
         self.starting = true;
         self.starting_since = Some(Instant::now());
         self.last_error = None;
@@ -1114,8 +1151,11 @@ impl NyxApp {
         };
         let tx = self.bg_tx.clone();
         let ctx = ctx.clone();
+        let lang = self.lang;
         std::thread::spawn(move || {
-            let result = OmpSession::spawn(&omp, opts)
+            let result = config::ensure_workspace_accessible(&cwd)
+                .map_err(|e| workspace_access_message(lang, &e))
+                .and_then(|_| OmpSession::spawn(&omp, opts))
                 .and_then(|s| s.wait_ready(Duration::from_secs(30)).map(|_| s));
             let _ = tx.send(BgEvent::SessionReady { worker_id, result, resume, approval });
             ctx.request_repaint();
@@ -1280,9 +1320,6 @@ impl NyxApp {
         let rt = std::mem::take(&mut self.workers[idx].runtime);
         let had_session = rt.session.is_some();
         self.put_active_runtime(rt);
-        if self.branch.is_none() {
-            self.branch = git_branch(&self.session_cwd);
-        }
         self.popover = None;
         self.composer_focused = false;
         self.focus_composer = true;
@@ -1750,6 +1787,7 @@ impl NyxApp {
                             }
                             Err(e) => {
                                 rt.last_error = Some(e.clone());
+                                rt.chat.closed = true;
                                 let name = self.workers[idx].name.clone();
                                 self.toast(format!("{} · {name}: {e}", tr(self.lang, "Failed to start worker", "启动工作进程失败", "啟動工作程序失敗")), ToastKind::Error);
                             }
@@ -1815,6 +1853,7 @@ impl NyxApp {
                     Err(e) => {
                         self.pending_voice_start = false;
                         self.last_error = Some(e.clone());
+                        self.chat.closed = true;
                         self.toast(
                             format!("{}: {e}", tr(self.lang, "Failed to start omp", "启动 omp 失败", "啟動 omp 失敗")),
                             ToastKind::Error,

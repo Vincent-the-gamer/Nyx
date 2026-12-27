@@ -44,6 +44,14 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 
+# Ad-hoc signing by default gives the bundle a stable code signature for the lifetime of
+# the build, which lets macOS TCC remember folder/microphone grants instead of re-prompting
+# for every child process. Release builds can opt into a Developer ID identity via
+# NYX_CODESIGN_IDENTITY.
+SIGN_IDENTITY="${NYX_CODESIGN_IDENTITY:--}"
+codesign --force --deep --identifier com.vincethegamer.nyx --sign "$SIGN_IDENTITY" "$APP"
+codesign --verify --deep --strict "$APP"
+
 mkdir -p "$(dirname "$OUT")"
 rm -f "$OUT"
 COPYFILE_DISABLE=1 ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT"

@@ -596,10 +596,20 @@ impl NyxApp {
             git_error: Option<String>,
         }
 
+        // Only inspect repositories whose workspace has passed the worker-start access
+        // preflight. Probing restored or unstarted folders here would trigger macOS TCC
+        // prompts for every worker card before the user has allowed anything.
         let git_requests: Vec<(u64, std::path::PathBuf)> = self
             .workers
             .iter()
-            .map(|w| (w.id, w.cwd.clone()))
+            .filter_map(|w| {
+                let permitted = if w.id == self.active_worker {
+                    self.session.is_some() && !self.starting
+                } else {
+                    w.runtime.session.is_some()
+                };
+                permitted.then(|| (w.id, w.cwd.clone()))
+            })
             .collect();
         for (id, cwd) in git_requests {
             self.ensure_git_info(ctx, id, &cwd);

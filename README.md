@@ -25,7 +25,7 @@ Requirements:
 - `curl` on `PATH` for self-updates.
 - A microphone for voice input.
 
-Builds are not code-signed yet. On macOS unzip the archive and open `Nyx.app` (keeping it as an `.app` bundle lets macOS expose the menu bar tray item and lets menu bar managers such as Thaw identify it by bundle ID). On Linux make the downloaded binary executable with `chmod +x` if needed, and allow it in your OS security prompt.
+Builds are not Developer ID signed or notarized yet; the macOS `.app` is ad-hoc signed. On macOS unzip the archive and open `Nyx.app` (keeping it as an `.app` bundle lets macOS expose the menu bar tray item, lets Thaw identify it by bundle ID, and lets macOS remember folder/microphone grants for that build). If you choose Downloads, Desktop, or Documents as a workspace, allow the single folder-access prompt once. On Linux make the downloaded binary executable with `chmod +x` if needed, and allow it in your OS security prompt.
 
 ### Updates
 
@@ -110,6 +110,8 @@ On macOS, build the `.app` bundle used for releases with:
 ```bash
 scripts/package-macos.sh target/release/nyx dist/nyx-macos-universal.zip
 ```
+
+The script ad-hoc signs `Nyx.app` by default. To persist macOS privacy grants across updates, sign with a stable identity by setting `NYX_CODESIGN_IDENTITY="Developer ID Application: …"` (a real Developer ID also needs notarization for Gatekeeper).
 
 The binary accepts `--help` and `--version`. For deterministic UI checks without OS window capture, run:
 

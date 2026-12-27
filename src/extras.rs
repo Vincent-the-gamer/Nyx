@@ -873,7 +873,7 @@ impl NyxApp {
         });
 
         if new_worker {
-            self.open_file_picker(crate::app::PickerMode::NewWorker, self.home.clone());
+            self.open_file_picker(ctx, crate::app::PickerMode::NewWorker, self.home.clone());
         }
         if let Some(act) = action {
             match act {
@@ -1436,8 +1436,11 @@ impl NyxApp {
         self.agents.stream.stdin.take();
         if let Ok(mut slot) = self.agents.stream.child.lock() {
             if let Some(mut child) = slot.take() {
-                let _ = child.kill();
-                let _ = child.wait();
+                // Kill/wait off the UI thread so a stuck `omp stream` can never freeze Nyx.
+                std::thread::spawn(move || {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                });
             }
         }
         self.agents.stream.running.store(false, Ordering::SeqCst);

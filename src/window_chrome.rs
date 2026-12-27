@@ -12,6 +12,108 @@ use eframe::egui::{
 pub const TITLEBAR_H: f32 = 38.0;
 pub const WINDOW_RADIUS: f32 = 10.0;
 
+#[cfg(target_os = "macos")]
+static SHOW_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os = "macos")]
+static REPAINT_CTX: std::sync::Mutex<Option<egui::Context>> = std::sync::Mutex::new(None);
+
+/// Consume a macOS Dock reopen request captured by the application delegate hook.
+pub fn take_show_request() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        SHOW_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod dock_reopen {
+    use super::{REPAINT_CTX, SHOW_REQUESTED};
+    use core::ffi::{c_char, c_void};
+    use eframe::egui;
+    use std::sync::OnceLock;
+
+    static INSTALLED: OnceLock<()> = OnceLock::new();
+
+    #[link(name = "objc")]
+    extern "C" {
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn class_addMethod(
+            cls: *mut c_void,
+            name: *mut c_void,
+            imp: *const c_void,
+            types: *const c_char,
+        ) -> bool;
+        fn class_getInstanceMethod(cls: *mut c_void, name: *mut c_void) -> *mut c_void;
+        fn method_setImplementation(method: *mut c_void, imp: *const c_void) -> *const c_void;
+    }
+
+    extern "C" fn on_reopen(
+        _this: *mut c_void,
+        _cmd: *mut c_void,
+        _sender: *mut c_void,
+        _has_visible_windows: i8,
+    ) -> i8 {
+        SHOW_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(guard) = REPAINT_CTX.lock() {
+            if let Some(ctx) = guard.as_ref() {
+                ctx.request_repaint();
+            }
+        }
+        1
+    }
+
+    pub fn install(ctx: &egui::Context) {
+        if let Ok(mut guard) = REPAINT_CTX.lock() {
+            *guard = Some(ctx.clone());
+        }
+        if INSTALLED.get().is_some() {
+            return;
+        }
+        unsafe {
+            let cls = objc_getClass(b"WinitApplicationDelegate\0".as_ptr() as *const c_char);
+            if cls.is_null() {
+                return;
+            }
+            let sel = sel_registerName(
+                b"applicationShouldHandleReopen:hasVisibleWindows:\0".as_ptr() as *const c_char,
+            );
+            if sel.is_null() {
+                return;
+            }
+            let types = b"c@:@c\0".as_ptr() as *const c_char;
+            let imp = on_reopen as *const () as *const c_void;
+            let installed = if class_addMethod(cls, sel, imp, types) {
+                true
+            } else {
+                let method = class_getInstanceMethod(cls, sel);
+                if method.is_null() {
+                    false
+                } else {
+                    method_setImplementation(method, imp);
+                    true
+                }
+            };
+            if installed {
+                let _ = INSTALLED.set(());
+            }
+        }
+    }
+}
+
+/// Hook macOS's `applicationShouldHandleReopen:hasVisibleWindows:` on winit's application
+/// delegate so clicking the Dock icon can restore a window hidden by close-to-tray.
+pub fn install_dock_reopen_hook(ctx: &egui::Context) {
+    #[cfg(target_os = "macos")]
+    dock_reopen::install(ctx);
+    #[cfg(not(target_os = "macos"))]
+    let _ = ctx;
+}
+
 /// Ask the host compositor to clip the frameless window to rounded corners.
 ///
 /// Windows 11 uses DWM's corner preference; macOS masks the content layer. Linux/X11
@@ -132,13 +234,29 @@ enum Control {
     Close,
 }
 
+pub fn is_fullscreen(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
+}
+
 fn is_maximized(ctx: &egui::Context) -> bool {
-    ctx.input(|i| i.viewport().maximized.unwrap_or(false))
+    if cfg!(target_os = "macos") {
+        is_fullscreen(ctx)
+    } else {
+        ctx.input(|i| i.viewport().maximized.unwrap_or(false))
+    }
 }
 
 fn toggle_maximize(ctx: &egui::Context) {
-    let want = !is_maximized(ctx);
-    ctx.send_viewport_cmd(ViewportCommand::Maximized(want));
+    if cfg!(target_os = "macos") {
+        // macOS's green traffic light is a real fullscreen toggle, not merely a zoom to
+        // the work area. Native fullscreen also gives the system menu bar its normal
+        // auto-hide/reveal behavior on pointer-at-top.
+        let want = !is_fullscreen(ctx);
+        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(want));
+    } else {
+        let want = !is_maximized(ctx);
+        ctx.send_viewport_cmd(ViewportCommand::Maximized(want));
+    }
 }
 
 fn send_control(ctx: &egui::Context, control: Control) {

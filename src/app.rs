@@ -1,11 +1,11 @@
 //! Nyx native application: state, session lifecycle, RPC reducer, shell, and chat surface.
 use crate::backend::{
-    self, format_clock, format_compact, format_cost, format_duration, omp_binary_info, Attachment, BootstrapDefaults, Catalog, FileDoc, FileEntry, SessionInfo, UsageReport,
+    self, format_clock, format_compact, format_cost, format_duration, omp_binary_info, Attachment, BootstrapDefaults, Catalog, FileDoc, SessionInfo, UsageReport,
 };
 use crate::config::{self, git_branch, load_nyx_config, save_nyx_config, NyxConfig};
 use crate::i18n::{approval_label, tr, thinking_label, Lang};
 use crate::markdown;
-use crate::omp::{self, OmpSession, SpawnOptions};
+use crate::omp::{OmpSession, SpawnOptions};
 use crate::protocol::{
     self, build_history, goal_objective, now_ms, parse_model, ChatState, Message, ModelRef,
     Role, ToolBlock, ToolStatus,
@@ -18,7 +18,7 @@ use crate::widgets::{
 };
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Id, Key, Layout, Margin, Pos2, Rect,
-    RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2,
+    RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, Vec2,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -146,6 +146,25 @@ pub enum RpcKind {
     BtwHistory,
 }
 
+pub fn sidebar_version() -> String {
+    format!("v{}", env!("CARGO_PKG_VERSION"))
+}
+
+/// Window title shown in the native/top title bar: product name stays `Nyx`, with the
+/// package version plus a channel suffix only for pre-release builds.
+pub fn base_window_title() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    let lower = version.to_ascii_lowercase();
+    let suffix = if lower.contains("alpha") {
+        " (Alpha)"
+    } else if lower.contains("beta") {
+        " (Beta)"
+    } else {
+        ""
+    };
+    format!("Nyx{suffix}")
+}
+
 pub struct PendingRpc {
     pub kind: RpcKind,
     pub deadline: Option<Instant>,
@@ -172,6 +191,8 @@ pub enum BgEvent {
     CliValue { tag: String, result: Result<Value, String> },
     /// Result of an omp CLI call that is plain text.
     CliText { tag: String, result: Result<String, String> },
+    /// Background startup probe of the omp binary and its default config.
+    Bootstrap { omp: String, agent_dir: PathBuf, version: Option<String>, defaults: BootstrapDefaults },
     /// Files selected from the native OS picker (empty when canceled).
     FilesPicked(Vec<PathBuf>),
     /// Latest GitHub release check result for a specific update channel.
@@ -184,6 +205,8 @@ pub enum BgEvent {
     SpeechPrepared { id: u64, result: Result<(), String> },
     /// Folder selected for the model directory (None when cancelled).
     ModelDirPicked(Option<PathBuf>),
+    /// Folder selected from the native picker for a worker/workspace (None when cancelled).
+    WorkspacePicked { mode: PickerMode, path: Option<PathBuf> },
     /// Result of inspecting a worker workspace's Git repository.
     GitInfo { worker_id: u64, result: Result<Option<crate::gitinfo::GitInfo>, String> },
 }
@@ -454,14 +477,6 @@ pub enum PickerMode {
     NewWorker,
 }
 
-pub struct FilePickerModal {
-    pub mode: PickerMode,
-    pub path: PathBuf,
-    pub input: String,
-    pub entries: Vec<FileEntry>,
-    pub error: Option<String>,
-}
-
 #[derive(Clone)]
 pub enum PaletteAction {
     NewSession,
@@ -497,7 +512,6 @@ pub enum Modal {
     Confirm(ConfirmModal),
     Prompt(PromptModal),
     Ui(Box<UiModal>),
-    Workspace(FilePickerModal),
     Palette(PaletteModal),
     Link(LinkModal),
 }
@@ -542,6 +556,10 @@ pub struct NyxApp {
     pub last_poll: Instant,
     pub since: u64,
     pub chat: ChatState,
+    pub chat_jump_latest: bool,
+    pub chat_jump_to_message: Option<usize>,
+    pub chat_at_bottom: bool,
+    pub chat_nav_open: bool,
     pub history_raw: Vec<Value>,
     pub pending: HashMap<String, PendingRpc>,
     pub cmd_seq: u64,
@@ -596,6 +614,8 @@ pub struct NyxApp {
     pub speech_setup_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// True while a native OS file dialog is open for the composer attachment button.
     pub file_dialog_open: bool,
+    /// True while a native OS folder dialog is open for choosing a worker workspace.
+    pub workspace_dialog_open: bool,
     pub host: crate::extras::HostState,
     pub integrations: crate::integrations::IntegrationsState,
     pub image_cache: HashMap<String, egui::TextureHandle>,
@@ -641,22 +661,50 @@ impl NyxApp {
         theme::apply_style(ctx, &pal, cfg.font_scale, &cfg.density);
 
         let home = config::home_dir();
-        let (omp_bin, agent_dir, version) = omp_binary_info(&cfg.omp_path, &home);
-        let defaults = backend::load_bootstrap_defaults(&omp_bin);
+        let omp_bin = config::resolve_omp(&cfg.omp_path, &home);
+        let agent_dir = home.join(".omp").join("agent");
+        let version = None;
+        let defaults = BootstrapDefaults::default();
         let (tx, rx) = mpsc::channel();
+        {
+            let tx = tx.clone();
+            let ctx = ctx.clone();
+            let omp = omp_bin.clone();
+            let home = home.clone();
+            std::thread::spawn(move || {
+                let (resolved, agent, version) = omp_binary_info(&omp, &home);
+                let defaults = backend::load_bootstrap_defaults(&resolved);
+                let _ = tx.send(BgEvent::Bootstrap { omp: resolved, agent_dir: agent, version, defaults });
+                ctx.request_repaint();
+            });
+        }
         let logo = load_logo_texture(ctx);
-        let cwd = if !cfg.last_cwd.is_empty() && Path::new(&cfg.last_cwd).is_dir() {
+        let default_cwd = config::default_workspace();
+        let restore_saved = cfg.restore_saved_workspaces();
+        if restore_saved {
+            cfg.workspace_explicit = true;
+        }
+        let cwd = if restore_saved && !cfg.last_cwd.is_empty() && Path::new(&cfg.last_cwd).is_dir() {
             PathBuf::from(&cfg.last_cwd)
+        } else if restore_saved {
+            cfg.worker_workspaces
+                .iter()
+                .map(|s| PathBuf::from(s.trim()))
+                .find(|p| !p.as_os_str().is_empty() && p.is_dir())
+                .unwrap_or_else(|| default_cwd.clone())
         } else {
-            std::env::current_dir().ok().filter(|p| p.is_dir()).unwrap_or_else(|| home.clone())
+            default_cwd
         };
         let approval = defaults.approval_mode.clone().unwrap_or_else(|| "always-ask".into());
-        let mut workspaces: Vec<PathBuf> = cfg
-            .worker_workspaces
-            .iter()
-            .map(|s| PathBuf::from(s.trim()))
-            .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
-            .collect();
+        let mut workspaces: Vec<PathBuf> = if restore_saved {
+            cfg.worker_workspaces
+                .iter()
+                .map(|s| PathBuf::from(s.trim()))
+                .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+                .collect()
+        } else {
+            Vec::new()
+        };
         if !workspaces.iter().any(|p| same_workspace(p, &cwd)) {
             workspaces.push(cwd.clone());
         }
@@ -703,6 +751,10 @@ impl NyxApp {
             last_poll: Instant::now() - Duration::from_secs(1),
             since: 0,
             chat: ChatState::default(),
+            chat_jump_latest: true,
+            chat_jump_to_message: None,
+            chat_at_bottom: true,
+            chat_nav_open: false,
             history_raw: Vec::new(),
             pending: HashMap::new(),
             cmd_seq: 0,
@@ -737,7 +789,7 @@ impl NyxApp {
             frame_no: 0,
             now: 0.0,
             theme_style_key: (String::new(), String::new(), 0, String::new()),
-            window_title: "Nyx".into(),
+            window_title: base_window_title(),
             last_error: None,
             logo,
             tree: crate::extras::TreeState::default(),
@@ -750,6 +802,7 @@ impl NyxApp {
             speech_setup_id: 0,
             speech_setup_cancel: None,
             file_dialog_open: false,
+            workspace_dialog_open: false,
             host: crate::extras::HostState::default(),
             integrations: crate::integrations::IntegrationsState::default(),
             image_cache: HashMap::new(),
@@ -1075,6 +1128,7 @@ impl NyxApp {
     }
 
     pub fn create_worker_with(&mut self, ctx: &egui::Context, cwd: PathBuf, resume: Option<String>) -> u64 {
+        self.cfg.workspace_explicit = true;
         if let Some(existing) = self
             .workers
             .iter()
@@ -1148,6 +1202,11 @@ impl NyxApp {
     /// Snapshot the multi-worker workspace list and active folder into preferences so the
     /// worker rail survives an app restart.
     fn persist_workers(&mut self) {
+        if !self.cfg.workspace_explicit {
+            self.cfg.worker_workspaces.clear();
+            self.cfg.last_cwd.clear();
+            return;
+        }
         let mut paths: Vec<PathBuf> = Vec::new();
         for w in &self.workers {
             if !paths.iter().any(|p| same_workspace(p, &w.cwd)) {
@@ -1229,6 +1288,9 @@ impl NyxApp {
         self.focus_composer = true;
         self.attachments.clear();
         self.slash_dismissed = false;
+        self.chat_jump_latest = true;
+        self.chat_jump_to_message = None;
+        self.chat_nav_open = false;
         self.view = View::Chat;
         self.persist_workers();
         self.save_cfg();
@@ -1346,6 +1408,7 @@ impl NyxApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
     }
 
     fn process_tray(&mut self, ctx: &egui::Context) {
@@ -1359,7 +1422,7 @@ impl NyxApp {
                 }
                 crate::tray::TrayAction::NewWorker => {
                     self.show_main_window(ctx);
-                    self.open_file_picker(PickerMode::NewWorker, self.home.clone());
+                    self.open_file_picker(ctx, PickerMode::NewWorker, self.home.clone());
                 }
                 crate::tray::TrayAction::CheckUpdate => {
                     self.show_main_window(ctx);
@@ -1531,6 +1594,8 @@ impl NyxApp {
 
     fn reload_active_session_view(&mut self, resume: Option<String>) {
         self.chat.reset();
+        self.chat_jump_latest = true;
+        self.chat_jump_to_message = None;
         self.history_raw.clear();
         self.pending.clear();
         self.active_resume = resume;
@@ -1550,6 +1615,7 @@ impl NyxApp {
             self.toast(format!("Not a folder: {path}"), ToastKind::Error);
             return;
         }
+        self.cfg.workspace_explicit = true;
         if same_workspace(&p, &self.session_cwd) {
             self.view = View::Chat;
             self.popover = None;
@@ -1595,6 +1661,12 @@ impl NyxApp {
 
     fn handle_bg_event(&mut self, ctx: &egui::Context, ev: BgEvent) {
         match ev {
+            BgEvent::Bootstrap { omp, agent_dir, version, defaults } => {
+                self.omp = omp;
+                self.agent_dir = agent_dir;
+                self.omp_version = version;
+                self.defaults = defaults;
+            }
             BgEvent::SpeechProgress { id, progress } => {
                 if id == self.speech_setup_id && self.dictation.model_setup_active {
                     self.dictation.model_percent = progress.percent.map(|p| p.clamp(0.0, 100.0));
@@ -1735,7 +1807,6 @@ impl NyxApp {
                             },
                             ToastKind::Success,
                         );
-                        self.agent_dir = omp::find_agent_dir(&self.omp, &self.home);
                         self.spawn_sessions(ctx);
                         if let Some(path) = pending_switch {
                             self.switch_active_session(ctx, path);
@@ -2034,6 +2105,20 @@ impl NyxApp {
                 self.file_dialog_open = false;
                 if !paths.is_empty() {
                     self.handle_picked_files(ctx, paths);
+                }
+            }
+            BgEvent::WorkspacePicked { mode, path } => {
+                self.workspace_dialog_open = false;
+                if let Some(path) = path {
+                    match mode {
+                        PickerMode::NewWorker => {
+                            self.create_worker(ctx, path);
+                            self.view = View::Chat;
+                        }
+                        PickerMode::Workspace => {
+                            self.switch_workspace(ctx, path.to_string_lossy().to_string());
+                        }
+                    }
                 }
             }
         }
@@ -2976,7 +3061,7 @@ impl NyxApp {
             "setTitle" => {
                 if let Some(t) = req.get("title").and_then(Value::as_str) {
                     if !t.trim().is_empty() {
-                        self.window_title = format!("{} — Nyx", t.trim());
+                        self.window_title = format!("{} — {}", t.trim(), base_window_title());
                         ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.window_title.clone()));
                     }
                 }
@@ -3071,20 +3156,32 @@ impl NyxApp {
         let _ = ctx;
     }
 
-    pub fn open_file_picker(&mut self, mode: PickerMode, initial: PathBuf) {
-        let path = if initial.is_dir() {
+    pub fn open_file_picker(&mut self, ctx: &egui::Context, mode: PickerMode, initial: PathBuf) {
+        if self.workspace_dialog_open {
+            return;
+        }
+        self.workspace_dialog_open = true;
+        let start = if initial.is_dir() {
             initial
+        } else if self.session_cwd.is_dir() {
+            self.session_cwd.clone()
         } else {
             self.home.clone()
         };
-        let entries = backend::list_dir(&path).unwrap_or_default();
-        self.modal = Some(Modal::Workspace(FilePickerModal {
-            mode,
-            path: path.clone(),
-            input: path.to_string_lossy().to_string(),
-            entries,
-            error: None,
-        }));
+        let title = match mode {
+            PickerMode::Workspace => tr(self.lang, "Choose workspace", "选择工作区", "選擇工作區"),
+            PickerMode::NewWorker => tr(self.lang, "New worker — choose workspace", "新建工作进程 — 选择工作区", "新增工作程序 — 選擇工作區"),
+        }.to_string();
+        let tx = self.bg_tx.clone();
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title(title)
+                .set_directory(start)
+                .pick_folder();
+            let _ = tx.send(BgEvent::WorkspacePicked { mode, path: picked });
+            repaint.request_repaint();
+        });
     }
 
     /// Open the OS file picker for composer attachments. Images become inline attachments;
@@ -3363,7 +3460,7 @@ impl NyxApp {
             PaletteAction::Language(lang) => self.set_language(lang),
             PaletteAction::ReloadSessions => self.spawn_sessions(ctx),
             PaletteAction::SessionTree => self.open_session_tree(ctx),
-            PaletteAction::NewWorker => self.open_file_picker(PickerMode::NewWorker, self.home.clone()),
+            PaletteAction::NewWorker => self.open_file_picker(ctx, PickerMode::NewWorker, self.home.clone()),
             PaletteAction::CheckUpdate => {
                 self.view = View::Settings;
                 self.settings.tab = crate::settings::SettingsTab::Updates;
@@ -4064,6 +4161,10 @@ impl NyxApp {
                 ui.add(egui::Label::new(
                     egui::RichText::new("Nyx").font(pal.display(19.0)).color(pal.text),
                 ));
+                ui.add_space(5.0);
+                ui.add(egui::Label::new(
+                    egui::RichText::new(sidebar_version()).font(pal.mono(9.8)).color(pal.dim),
+                ));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if icon_button(ui, Icon::Sidebar, false, true, tr(lang, "Collapse sidebar", "收起侧栏", "收起側邊欄")).clicked() {
                         self.sidebar_collapsed = true;
@@ -4540,6 +4641,18 @@ impl NyxApp {
     // Chat page + composer
     // ------------------------------------------------------------------
 
+    fn active_turn_elapsed(&self) -> Option<f64> {
+        if !self.chat.streaming {
+            return None;
+        }
+        if let Some(start) = self.chat.turn_started_at {
+            return Some(start.elapsed().as_secs_f64());
+        }
+        self.chat
+            .stream_started_at
+            .map(|ms| now_ms().saturating_sub(ms) as f64 / 1000.0)
+    }
+
     fn render_chat_page(&mut self, ui: &mut Ui) {
         if self.chat.messages.is_empty() && self.chat.initialized && self.cfg.show_welcome {
             self.render_welcome(ui);
@@ -4579,30 +4692,82 @@ impl NyxApp {
         if self.chat.messages.is_empty() && !self.cfg.show_welcome {
             return;
         }
+        let pal = self.pal;
+        let lang = self.lang;
+        let ctx = ui.ctx().clone();
         let mut toggle_actions: Vec<(usize, usize)> = Vec::new();
-        ScrollArea::vertical()
-            .id_salt("nyx-transcript")
-            .auto_shrink([false, false])
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                ui.add_space(10.0);
-                ui.vertical_centered(|ui| {
-                    let avail = (ui.available_width() - 32.0).max(320.0);
-                    ui.allocate_ui_with_layout(Vec2::new(avail.min(MAX_W), 0.0), Layout::top_down(Align::Min), |ui| {
-                        ui.set_width(avail.min(MAX_W));
-                        ui.spacing_mut().item_spacing.y = 4.0;
-                        let count = self.chat.messages.len();
-                        for i in 0..count {
-                            self.render_message(ui, i, &mut toggle_actions);
-                            ui.add_space(8.0);
-                        }
-                        if count > 0 && !self.chat.streaming && self.chat.initialized {
-                            // quiet end spacing
-                        }
-                        ui.add_space(4.0);
-                    });
-                });
-            });
+        let jump_msg = self.chat_jump_to_message.take();
+        let jump_latest = std::mem::take(&mut self.chat_jump_latest);
+        let roles: Vec<Role> = self.chat.messages.iter().map(|m| m.role).collect();
+        let nav_entries: Vec<(usize, String, String)> = self
+            .chat
+            .messages
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                let preview = message_nav_preview(m);
+                if preview.is_empty() {
+                    return None;
+                }
+                let who = match m.role {
+                    Role::User => tr(lang, "You", "你", "你"),
+                    Role::Assistant => "Nyx",
+                    Role::System => tr(lang, "Note", "提示", "提示"),
+                };
+                Some((i, who.to_string(), preview))
+            })
+            .collect();
+        let page_rect = ui.available_rect_before_wrap();
+        ui.allocate_rect(page_rect, Sense::hover());
+        let rail_w = 26.0;
+        let scroll_rect = Rect::from_min_max(
+            Pos2::new(page_rect.left() + rail_w, page_rect.top()),
+            page_rect.max,
+        );
+        let count = self.chat.messages.len();
+        let mut message_spans: Vec<(f32, f32)> = Vec::with_capacity(count);
+        let scroll_out = ui
+            .scope_builder(
+                UiBuilder::new()
+                    .max_rect(scroll_rect)
+                    .layout(Layout::top_down(Align::Min)),
+                |ui| {
+                    ScrollArea::vertical()
+                        .id_salt("nyx-transcript")
+                        .auto_shrink([false, false])
+                        .stick_to_bottom(true)
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                        .show(ui, |ui| {
+                            ui.add_space(10.0);
+                            ui.vertical_centered(|ui| {
+                                let avail = (ui.available_width() - 28.0).max(320.0);
+                                ui.allocate_ui_with_layout(Vec2::new(avail.min(MAX_W), 0.0), Layout::top_down(Align::Min), |ui| {
+                                    ui.set_width(avail.min(MAX_W));
+                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                    for i in 0..count {
+                                        let before = ui.cursor().min;
+                                        self.render_message(ui, i, &mut toggle_actions);
+                                        let after = ui.cursor().min;
+                                        message_spans.push((before.y, after.y.max(before.y + 1.0)));
+                                        if jump_msg == Some(i) {
+                                            let target = Rect::from_min_size(before, Vec2::new(1.0, (after.y - before.y).max(1.0)));
+                                            ui.scroll_to_rect(target, Some(Align::Center));
+                                        }
+                                        ui.add_space(8.0);
+                                    }
+                                    if count > 0 && !self.chat.streaming && self.chat.initialized {
+                                        // quiet end spacing
+                                    }
+                                    ui.add_space(4.0);
+                                });
+                            });
+                            if jump_latest {
+                                ui.scroll_to_cursor(Some(Align::BOTTOM));
+                            }
+                        })
+                },
+            )
+            .inner;
         for (mi, bi) in toggle_actions {
             if let Some(m) = self.chat.messages.get_mut(mi) {
                 if let Some(block) = m.blocks.get_mut(bi) {
@@ -4612,6 +4777,224 @@ impl NyxApp {
                         _ => {}
                     }
                 }
+            }
+        }
+        let max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+        let offset = scroll_out.state.clamped_offset().y;
+        self.chat_at_bottom = offset >= max_scroll - 28.0;
+
+        // Left message quick-jump rail.
+        let nav_btn_rect = Rect::from_center_size(
+            Pos2::new(page_rect.left() + rail_w * 0.5, page_rect.top() + 22.0),
+            Vec2::splat(22.0),
+        );
+        let nav_btn = ui
+            .interact(nav_btn_rect, Id::unique("nyx-chat-nav-btn"), Sense::click())
+            .on_hover_text(tr(lang, "Jump to message", "快速跳转消息", "快速跳轉訊息"));
+        let nav_hover = ctx.animate_bool_with_time(nav_btn.id.with("h"), nav_btn.hovered() || self.chat_nav_open, 0.12);
+        ui.painter().circle_filled(
+            nav_btn_rect.center(),
+            11.0,
+            alpha(pal.surface3, (80.0 + nav_hover * 170.0) as u8),
+        );
+        paint_icon(ui.painter(), nav_btn_rect.shrink(6.0), Icon::More, if nav_hover > 0.5 { pal.accent2 } else { pal.muted });
+        if nav_btn.clicked() {
+            self.chat_nav_open = !self.chat_nav_open;
+        }
+        if nav_btn.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+
+        let rail_rect = Rect::from_min_max(
+            Pos2::new(page_rect.left() + 6.0, page_rect.top() + 44.0),
+            Pos2::new(page_rect.left() + rail_w - 4.0, page_rect.bottom() - 12.0),
+        );
+        let pendulum = ui.animate_bool_with_time(Id::unique("nyx-rail-hover"), ui.rect_contains_pointer(rail_rect), 0.12);
+        let mut ticks: Vec<(usize, f32)> = Vec::new();
+        if message_spans.len() > 1 && rail_rect.height() > 8.0 {
+            let first = message_spans.first().map(|s| s.0).unwrap_or(0.0);
+            let last = message_spans.last().map(|s| s.1).unwrap_or(first + 1.0);
+            let span = (last - first).max(1.0);
+            for (i, (top, bottom)) in message_spans.iter().enumerate() {
+                let mid = (top + bottom) * 0.5;
+                let frac = ((mid - first) / span).clamp(0.0, 1.0);
+                let y = rail_rect.top() + frac * rail_rect.height();
+                ticks.push((i, y));
+            }
+            let pointer = ctx.pointer_hover_pos();
+            let mut hover_i: Option<usize> = None;
+            if let Some(p) = pointer {
+                if rail_rect.expand2(Vec2::new(8.0, 6.0)).contains(p) {
+                    hover_i = ticks
+                        .iter()
+                        .min_by(|a, b| (a.1 - p.y).abs().total_cmp(&(b.1 - p.y).abs()))
+                        .map(|(i, _)| *i);
+                }
+            }
+            // Centre of the viewport highlights the message currently in view.
+            let view_mid = scroll_rect.center().y;
+            let active_i = message_spans
+                .iter()
+                .position(|(top, bottom)| *top <= view_mid && *bottom >= view_mid);
+            // Draw a faint center guide plus one tick per message.
+            ui.painter().line_segment(
+                [Pos2::new(rail_rect.center().x, rail_rect.top()), Pos2::new(rail_rect.center().x, rail_rect.bottom())],
+                Stroke::new(1.0, alpha(pal.line, 110)),
+            );
+            for (i, y) in &ticks {
+                let hovered = hover_i == Some(*i);
+                let active = active_i == Some(*i);
+                let base = match roles.get(*i).copied().unwrap_or(Role::Assistant) {
+                    Role::User => pal.accent2,
+                    Role::System => pal.amber,
+                    Role::Assistant => pal.muted,
+                };
+                let width = if hovered { 12.0 } else if active { 10.0 } else if roles.get(*i) == Some(&Role::User) { 8.0 } else { 5.0 };
+                let color = if hovered {
+                    pal.accent
+                } else {
+                    alpha(base, if active { 235 } else { (90.0 + pendulum * 70.0) as u8 })
+                };
+                ui.painter().line_segment(
+                    [Pos2::new(rail_rect.center().x - width * 0.5, *y), Pos2::new(rail_rect.center().x + width * 0.5, *y)],
+                    Stroke::new(if hovered || active { 2.0 } else { 1.4 }, color),
+                );
+            }
+            if let Some(i) = hover_i {
+                if let Some((_, who, preview)) = nav_entries.iter().find(|(idx, _, _)| *idx == i) {
+                    let pos = Pos2::new(rail_rect.right() + 10.0, ticks.iter().find(|(idx, _)| *idx == i).map(|(_, y)| *y).unwrap_or(rail_rect.top()) - 12.0);
+                    egui::Area::new(Id::unique("nyx-rail-tip"))
+                        .order(egui::Order::Tooltip)
+                        .fixed_pos(pos)
+                        .interactable(false)
+                        .show(&ctx, |ui| {
+                            egui::Frame::new()
+                                .fill(Color32::from_rgb(16, 14, 25))
+                                .stroke(Stroke::new(1.0, pal.line_strong))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(9, 6))
+                                .show(ui, |ui| {
+                                    ui.set_max_width(280.0);
+                                    ui.add(egui::Label::new(egui::RichText::new(format!("{who} · #{}", i + 1)).size(10.4).color(pal.dim)));
+                                    ui.add(egui::Label::new(egui::RichText::new(preview).size(11.6).color(pal.text2)));
+                                });
+                        });
+                }
+            }
+            let rail_resp = ui.interact(rail_rect, Id::unique("nyx-chat-rail"), Sense::click());
+            if rail_resp.hovered() || rail_resp.dragged() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if rail_resp.clicked() || rail_resp.dragged() {
+                if let Some(p) = ctx.pointer_interact_pos() {
+                    if let Some((i, _)) = ticks.iter().min_by(|a, b| (a.1 - p.y).abs().total_cmp(&(b.1 - p.y).abs())) {
+                        if *i + 1 >= count {
+                            self.chat_jump_latest = true;
+                        } else {
+                            self.chat_jump_to_message = Some(*i);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Quick-jump message list popup.
+        if self.chat_nav_open {
+            let mut pick: Option<usize> = None;
+            let max_items = nav_entries.len();
+            let area = egui::Area::new(Id::unique("nyx-chat-nav-popup"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(Pos2::new(nav_btn_rect.right() + 8.0, (nav_btn_rect.top() - 4.0).max(page_rect.top() + 6.0)))
+                .show(&ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(14, 13, 22))
+                        .stroke(Stroke::new(1.0, pal.line_strong))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::symmetric(10, 9))
+                        .shadow(egui::epaint::Shadow {
+                            offset: [0, 12],
+                            blur: 28,
+                            spread: 0,
+                            color: Color32::from_black_alpha(150),
+                        })
+                        .show(ui, |ui| {
+                            ui.set_width(318.0);
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Label::new(egui::RichText::new(tr(lang, "Jump to message", "消息快转", "訊息快轉")).font(pal.display(14.0)).color(pal.text)));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.add(egui::Label::new(egui::RichText::new(format!("{max_items}")).font(pal.mono(10.5)).color(pal.dim)));
+                                });
+                            });
+                            ui.add_space(4.0);
+                            ScrollArea::vertical()
+                                .id_salt("nyx-chat-nav-list")
+                                .max_height(380.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    for (idx, who, preview) in &nav_entries {
+                                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(310.0, 29.0), Sense::click());
+                                        let hover = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.1);
+                                        if hover > 0.0 {
+                                            ui.painter().rect_filled(rect, CornerRadius::same(7), alpha(pal.surface3, (hover * 190.0) as u8));
+                                        }
+                                        if *idx + 1 == count {
+                                            ui.painter().rect_stroke(rect, CornerRadius::same(7), Stroke::new(1.0, alpha(pal.accent, 90)), egui::StrokeKind::Inside);
+                                        }
+                                        let num = format!("{:>3}", *idx + 1);
+                                        let ng = ui.painter().layout_no_wrap(num, pal.mono(10.4), pal.dim);
+                                        ui.painter().galley(Pos2::new(rect.right() - ng.size().x - 6.0, rect.center().y - ng.size().y / 2.0), ng, pal.dim);
+                                        let who_text = format!("{} · ", who);
+                                        let wg = ui.painter().layout_no_wrap(who_text.clone(), pal.body(11.2), if *who == tr(lang, "You", "你", "你") { pal.accent2 } else { pal.muted });
+                                        let wg_size = wg.size();
+                                        ui.painter().galley(Pos2::new(rect.left() + 7.0, rect.center().y - wg_size.y / 2.0), wg, pal.muted);
+                                        let preview_w = (rect.width() - 64.0 - wg_size.x).max(60.0);
+                                        let clip = ellipsize_width(ui.painter(), preview, pal.body(11.6), pal.text2, preview_w);
+                                        let pg = ui.painter().layout_no_wrap(clip, pal.body(11.6), pal.text2);
+                                        ui.painter().galley(Pos2::new(rect.left() + 7.0 + wg_size.x, rect.center().y - pg.size().y / 2.0), pg, pal.text2);
+                                        if resp.hovered() {
+                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        if resp.clicked() {
+                                            pick = Some(*idx);
+                                        }
+                                    }
+                                });
+                        });
+                });
+            if let Some(idx) = pick {
+                if idx + 1 >= count {
+                    self.chat_jump_latest = true;
+                } else {
+                    self.chat_jump_to_message = Some(idx);
+                }
+                self.chat_nav_open = false;
+            } else if ctx.input(|i| i.pointer.any_click()) {
+                if let Some(p) = ctx.pointer_interact_pos() {
+                    if !area.response.rect.contains(p) && !nav_btn_rect.contains(p) {
+                        self.chat_nav_open = false;
+                    }
+                }
+            }
+        }
+
+        // Floating jump-to-latest control while the transcript is scrolled up.
+        if !self.chat_at_bottom {
+            let btn_rect = Rect::from_center_size(
+                Pos2::new(scroll_rect.right() - 34.0, scroll_rect.bottom() - 36.0),
+                Vec2::splat(38.0),
+            );
+            let resp = ui
+                .interact(btn_rect, Id::unique("nyx-chat-jump-latest"), Sense::click())
+                .on_hover_text(tr(lang, "Jump to latest", "跳到最新消息", "跳到最新訊息"));
+            let hover = ctx.animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+            ui.painter().circle_filled(btn_rect.center(), 19.0, blend(Color32::from_rgb(23, 21, 35), Color32::from_rgb(39, 34, 58), hover));
+            ui.painter().circle_stroke(btn_rect.center(), 19.0, Stroke::new(1.0, alpha(pal.accent, 110)));
+            paint_icon(ui.painter(), btn_rect.shrink(11.0), Icon::ChevronDown, pal.text);
+            if resp.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                self.chat_jump_latest = true;
             }
         }
     }
@@ -4652,20 +5035,49 @@ impl NyxApp {
                     let w = (col_w - 52.0).max(200.0);
                     let is_err = system_kind == "error";
                     let is_cmd = system_kind == "command";
-                    let color = if is_err { pal.red } else if is_cmd { pal.text2 } else { pal.muted };
-                    egui::Frame::new()
-                        .fill(if is_err { alpha(pal.red, 16) } else { alpha(pal.surface, 160) })
-                        .stroke(Stroke::new(1.0, if is_err { alpha(pal.red, 80) } else { pal.line }))
-                        .corner_radius(CornerRadius::same(11))
-                        .inner_margin(Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
-                            ui.set_max_width(w - 26.0);
-                            if is_cmd {
-                                ui.add(egui::Label::new(egui::RichText::new(text).font(pal.mono(12.0)).color(color)).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
-                            } else {
-                                ui.add(egui::Label::new(egui::RichText::new(text).size(12.2).color(color)).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
-                            }
-                        });
+                    let is_approval = system_kind == "approval";
+                    let is_interaction = system_kind == "interaction";
+                    let color = if is_err {
+                        pal.red
+                    } else if is_approval || is_interaction || is_cmd {
+                        pal.text2
+                    } else {
+                        pal.muted
+                    };
+                    let fill = if is_err {
+                        alpha(pal.red, 16)
+                    } else if is_approval {
+                        alpha(pal.amber, 14)
+                    } else if is_interaction {
+                        alpha(pal.accent, 14)
+                    } else {
+                        alpha(pal.surface, 160)
+                    };
+                    let stroke = if is_err {
+                        alpha(pal.red, 80)
+                    } else if is_approval {
+                        alpha(pal.amber, 70)
+                    } else if is_interaction {
+                        alpha(pal.accent, 65)
+                    } else {
+                        pal.line
+                    };
+                    ui.vertical(|ui| {
+                        ui.set_width(w);
+                        egui::Frame::new()
+                            .fill(fill)
+                            .stroke(Stroke::new(1.0, stroke))
+                            .corner_radius(CornerRadius::same(11))
+                            .inner_margin(Margin::symmetric(12, 9))
+                            .show(ui, |ui| {
+                                ui.set_width((w - 24.0).max(120.0));
+                                if is_cmd || is_approval || is_interaction {
+                                    ui.add(egui::Label::new(egui::RichText::new(text).font(pal.mono(11.8)).color(color)).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
+                                } else {
+                                    ui.add(egui::Label::new(egui::RichText::new(text).size(12.2).color(color)).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
+                                }
+                            });
+                    });
                 });
             }
             Role::User => {
@@ -4761,7 +5173,7 @@ impl NyxApp {
                                 badge(ui, &model_tag, pal.muted);
                             }
                             if streaming {
-                                widgets::spinner(ui, 13.0);
+                                widgets::thinking_dots(ui, 13.0);
                             }
                         });
                         ui.add_space(3.0);
@@ -4868,7 +5280,11 @@ impl NyxApp {
                             ui.set_width(inner_w);
                             let resp = ui
                                 .horizontal(|ui| {
-                                    widgets::icon(ui, Icon::Brain, 14.0, pal.accent2);
+                                    if streaming {
+                                        widgets::thinking_dots(ui, 13.0);
+                                    } else {
+                                        widgets::icon(ui, Icon::Brain, 14.0, pal.accent2);
+                                    }
                                     ui.add_space(3.0);
                                     ui.add(egui::Label::new(egui::RichText::new(header).size(12.0).color(pal.text2)));
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -4915,10 +5331,14 @@ impl NyxApp {
         self.image_cache = img_cache;
         if streaming {
             let pal = self.pal;
+            let elapsed = self.active_turn_elapsed();
             ui.horizontal(|ui| {
-                widgets::spinner(ui, 13.0);
-                ui.add_space(2.0);
-                ui.add(egui::Label::new(egui::RichText::new(tr(lang, "omp is working…", "omp 正在处理…", "omp 正在處理…")).size(11.2).color(pal.muted)));
+                widgets::thinking_dots(ui, 14.0);
+                ui.add_space(3.0);
+                ui.add(egui::Label::new(egui::RichText::new(tr(lang, "omp is thinking…", "omp 正在思考…", "omp 正在思考…")).size(11.2).color(pal.muted)));
+                if let Some(secs) = elapsed {
+                    ui.add(egui::Label::new(egui::RichText::new(format_duration(secs)).font(pal.mono(10.7)).color(pal.dim)));
+                }
             });
         }
     }
@@ -4943,70 +5363,87 @@ impl NyxApp {
         };
         let summary = tool_summary(&t.name, &t.args_text);
         let mut clicked = false;
-        ui.horizontal(|ui| {
-            let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 44.0), Sense::click());
-            let hover = ui.ctx().animate_bool_with_time(response.id.with("h"), response.hovered(), 0.12);
-            ui.painter().rect_filled(rect, CornerRadius::same(12), if hover > 0.0 { Color32::from_rgb(20, 18, 32) } else { alpha(pal.surface, 205) });
-            ui.painter().rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0, if t.open { alpha(pal.accent, 95) } else { pal.line }), egui::StrokeKind::Inside);
-            let icon_bg = Rect::from_min_size(Pos2::new(rect.left() + 11.0, rect.center().y - 12.5), Vec2::splat(25.0));
-            ui.painter().rect_filled(icon_bg, CornerRadius::same(7), alpha(pal.surface3, 220));
-            paint_icon(ui.painter(), icon_bg.shrink(6.5), icon, pal.accent2);
-            let ng = ui.painter().layout_no_wrap(t.name.clone(), pal.mono(12.4), pal.text);
-            ui.painter().galley(Pos2::new(icon_bg.right() + 10.0, rect.center().y - ng.size().y / 2.0), ng, pal.text);
-            let name_w = ui.fonts_mut(|f| f.layout_no_wrap(t.name.clone(), pal.mono(12.4), pal.text).size().x);
-            let sx = rect.left() + 58.0 + name_w + 10.0;
-            let max_sx = rect.right() - 128.0;
-            if sx + 24.0 < max_sx {
-                let summary_clip = ellipsize_width(ui.painter(), &summary, FontId::new(12.0, egui::FontFamily::Proportional), pal.muted, max_sx - sx);
-                let sg = ui.painter().layout_no_wrap(summary_clip, FontId::new(12.0, egui::FontFamily::Proportional), pal.muted);
-                ui.painter().galley(Pos2::new(sx, rect.center().y - sg.size().y / 2.0), sg, pal.muted);
-            }
-            // status pill
-            let label = match t.status {
-                ToolStatus::Running => tr(lang, "Running", "运行中", "執行中"),
-                ToolStatus::Done => tr(lang, "Done", "完成", "完成"),
-                ToolStatus::Error => tr(lang, "Error", "失败", "失敗"),
-                ToolStatus::Pending => tr(lang, "Queued", "排队中", "排隊中"),
-            };
-            let fg = ui.painter().layout_no_wrap(label.into(), FontId::new(10.4, egui::FontFamily::Proportional), status_color);
-            let pw = fg.size().x + 16.0;
-            let pr = Rect::from_min_size(Pos2::new(rect.right() - pw - 34.0, rect.center().y - 10.0), Vec2::new(pw, 20.0));
-            ui.painter().rect_filled(pr, CornerRadius::same(7), alpha(status_color, 22));
-            ui.painter().rect_stroke(pr, CornerRadius::same(7), Stroke::new(1.0, alpha(status_color, 65)), egui::StrokeKind::Inside);
-            ui.painter().galley(Pos2::new(pr.center().x - fg.size().x / 2.0, pr.center().y - fg.size().y / 2.0), fg, status_color);
-            paint_icon(ui.painter(), Rect::from_min_size(Pos2::new(rect.right() - 24.0, rect.center().y - 6.0), Vec2::splat(12.0)), if t.open { Icon::ChevronDown } else { Icon::ChevronRight }, pal.muted);
-            if response.clicked() {
-                t.open = !t.open;
-                clicked = true;
-            }
-            if response.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-        });
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 44.0), Sense::click());
+        let hover = ui.ctx().animate_bool_with_time(response.id.with("h"), response.hovered(), 0.12);
+        ui.painter().rect_filled(rect, CornerRadius::same(12), if hover > 0.0 { Color32::from_rgb(20, 18, 32) } else { alpha(pal.surface, 205) });
+        ui.painter().rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0, if t.open { alpha(pal.accent, 95) } else { pal.line }), egui::StrokeKind::Inside);
+        let icon_bg = Rect::from_min_size(Pos2::new(rect.left() + 11.0, rect.center().y - 12.5), Vec2::splat(25.0));
+        ui.painter().rect_filled(icon_bg, CornerRadius::same(7), alpha(pal.surface3, 220));
+        paint_icon(ui.painter(), icon_bg.shrink(6.5), icon, pal.accent2);
+        let name_galley = ui.painter().layout_no_wrap(t.name.clone(), pal.mono(12.4), pal.text);
+        let name_w = name_galley.size().x;
+        ui.painter().galley(Pos2::new(icon_bg.right() + 10.0, rect.center().y - name_galley.size().y / 2.0), name_galley, pal.text);
+        let sx = rect.left() + 58.0 + name_w + 10.0;
+        let max_sx = rect.right() - 128.0;
+        if sx + 24.0 < max_sx {
+            let summary_clip = ellipsize_width(ui.painter(), &summary, FontId::new(12.0, egui::FontFamily::Proportional), pal.muted, max_sx - sx);
+            let sg = ui.painter().layout_no_wrap(summary_clip, FontId::new(12.0, egui::FontFamily::Proportional), pal.muted);
+            ui.painter().galley(Pos2::new(sx, rect.center().y - sg.size().y / 2.0), sg, pal.muted);
+        }
+        // status pill
+        let label = match t.status {
+            ToolStatus::Running => tr(lang, "Running", "运行中", "執行中"),
+            ToolStatus::Done => tr(lang, "Done", "完成", "完成"),
+            ToolStatus::Error => tr(lang, "Error", "失败", "失敗"),
+            ToolStatus::Pending => tr(lang, "Queued", "排队中", "排隊中"),
+        };
+        let fg = ui.painter().layout_no_wrap(label.into(), FontId::new(10.4, egui::FontFamily::Proportional), status_color);
+        let pw = fg.size().x + 16.0;
+        let pr = Rect::from_min_size(Pos2::new(rect.right() - pw - 34.0, rect.center().y - 10.0), Vec2::new(pw, 20.0));
+        ui.painter().rect_filled(pr, CornerRadius::same(7), alpha(status_color, 22));
+        ui.painter().rect_stroke(pr, CornerRadius::same(7), Stroke::new(1.0, alpha(status_color, 65)), egui::StrokeKind::Inside);
+        ui.painter().galley(Pos2::new(pr.center().x - fg.size().x / 2.0, pr.center().y - fg.size().y / 2.0), fg, status_color);
+        paint_icon(ui.painter(), Rect::from_min_size(Pos2::new(rect.right() - 24.0, rect.center().y - 6.0), Vec2::splat(12.0)), if t.open { Icon::ChevronDown } else { Icon::ChevronRight }, pal.muted);
+        if response.clicked() {
+            t.open = !t.open;
+            clicked = true;
+        }
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
         if t.open {
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                let avail = ui.available_width().min(MAX_W);
-                let body_w = (avail - 32.0).max(160.0);
-                ui.add_space(8.0);
+            let body_w = ui.available_width().min(MAX_W);
+            ui.vertical(|ui| {
+                ui.set_width(body_w);
                 egui::Frame::new()
                     .fill(Color32::from_rgb(11, 10, 19))
                     .stroke(Stroke::new(1.0, pal.line))
-                    .corner_radius(CornerRadius::same(11))
-                    .inner_margin(Margin::symmetric(12, 10))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::symmetric(14, 12))
                     .show(ui, |ui| {
-                        ui.set_width(body_w);
-                        if !t.args_text.trim().is_empty() {
-                            widgets::eyebrow(ui, tr(lang, "INPUT", "输入", "輸入"), pal.dim);
-                            ui.add_space(4.0);
-                            ui.add(egui::Label::new(egui::RichText::new(t.args_text.clone()).font(pal.mono(11.9)).color(pal.text2)).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
-                        }
+                        let content_w = (body_w - 30.0).max(120.0);
+                        ui.set_width(content_w);
                         let output = t.output();
-                        if !output.trim().is_empty() {
-                            if !t.args_text.trim().is_empty() {
-                                ui.add_space(10.0);
-                            }
+                        let has_input = !t.args_text.trim().is_empty();
+                        let has_output = !output.trim().is_empty();
+                        if has_input {
+                            widgets::eyebrow(ui, tr(lang, "INPUT", "输入", "輸入"), pal.dim);
+                            ui.add_space(6.0);
+                            egui::Frame::new()
+                                .fill(Color32::from_rgb(8, 7, 14))
+                                .stroke(Stroke::new(1.0, pal.line))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(11, 9))
+                                .show(ui, |ui| {
+                                    let inner_w = (content_w - 24.0).max(100.0);
+                                    ui.set_width(inner_w);
+                                    ScrollArea::vertical()
+                                        .id_salt(("tool-input", &t.id))
+                                        .max_height(180.0)
+                                        .auto_shrink([false, true])
+                                        .show(ui, |ui| {
+                                            ui.set_width(inner_w);
+                                            ui.add(egui::Label::new(egui::RichText::new(t.args_text.clone()).font(pal.mono(11.6)).color(pal.text2)).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
+                                        });
+                                });
+                        }
+                        if has_input && (has_output || t.status == ToolStatus::Running) {
+                            ui.add_space(9.0);
+                            ui.separator();
+                            ui.add_space(9.0);
+                        }
+                        if has_output {
                             widgets::eyebrow(
                                 ui,
                                 if t.is_error {
@@ -5016,16 +5453,34 @@ impl NyxApp {
                                 },
                                 if t.is_error { pal.red } else { pal.dim },
                             );
-                            ui.add_space(4.0);
-                            if output.lines().count() <= 24 {
-                                markdown::render(ui, &output);
-                            } else {
-                                ui.add(egui::Label::new(egui::RichText::new(output.clone()).font(pal.mono(11.8)).color(if t.is_error { pal.red } else { pal.text2 })).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
-                            }
+                            ui.add_space(6.0);
+                            let long = output.lines().count() > 24;
+                            egui::Frame::new()
+                                .fill(Color32::from_rgb(8, 7, 14))
+                                .stroke(Stroke::new(1.0, if t.is_error { alpha(pal.red, 70) } else { pal.line }))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(11, 9))
+                                .show(ui, |ui| {
+                                    let inner_w = (content_w - 24.0).max(100.0);
+                                    ui.set_width(inner_w);
+                                    if long {
+                                        ScrollArea::vertical()
+                                            .id_salt(("tool-output", &t.id))
+                                            .max_height(320.0)
+                                            .auto_shrink([false, true])
+                                            .show(ui, |ui| {
+                                                ui.set_width(inner_w);
+                                                ui.add(egui::Label::new(egui::RichText::new(output.clone()).font(pal.mono(11.6)).color(if t.is_error { pal.red } else { pal.text2 })).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
+                                            });
+                                    } else {
+                                        markdown::render(ui, &output);
+                                    }
+                                });
                         } else if t.status == ToolStatus::Running {
                             ui.add_space(5.0);
                             ui.horizontal(|ui| {
                                 widgets::spinner(ui, 12.0);
+                                ui.add_space(2.0);
                                 ui.add(egui::Label::new(egui::RichText::new(tr(lang, "Waiting for output…", "等待输出…", "等待輸出…")).size(11.0).color(pal.muted)));
                             });
                         }
@@ -6104,6 +6559,33 @@ pub fn key_group(key: &str) -> Option<String> {
     key.find('.').map(|i| key[..i].to_string())
 }
 
+fn message_nav_preview(msg: &protocol::Message) -> String {
+    let raw = {
+        let text = msg.text();
+        if !text.trim().is_empty() {
+            text
+        } else if let Some(block) = msg.blocks.first() {
+            match block {
+                protocol::Block::Tool(t) => {
+                    let summary = tool_summary(&t.name, &t.args_text);
+                    if summary.is_empty() {
+                        t.name.clone()
+                    } else {
+                        format!("{} · {summary}", t.name)
+                    }
+                }
+                protocol::Block::Thinking { text, .. } => text.clone(),
+                protocol::Block::Image { .. } => "[image]".to_string(),
+                protocol::Block::Text(t) => t.clone(),
+            }
+        } else {
+            String::new()
+        }
+    };
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_chars(&collapsed, 96)
+}
+
 pub fn tool_summary(_name: &str, args_text: &str) -> String {
     if let Ok(v) = serde_json::from_str::<Value>(args_text) {
         if let Some(o) = v.as_object() {
@@ -6330,9 +6812,21 @@ impl Drop for NyxApp {
 // eframe App
 // ----------------------------------------------------------------------
 impl eframe::App for NyxApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // eframe runs `logic` (not `ui`) while the window is hidden. Tray clicks, menu
+        // actions, second-instance signals and macOS Dock reopens must be handled here or
+        // the hidden window can never ask eframe to show itself again.
+        self.last_ctx = Some(ctx.clone());
+        if crate::window_chrome::take_show_request() || crate::single_instance::take_show_request() {
+            self.show_main_window(ctx);
+        }
+        self.process_tray(ctx);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.last_ctx = Some(ctx.clone());
+        crate::window_chrome::install_dock_reopen_hook(&ctx);
         self.frame_no += 1;
         if crate::single_instance::take_show_request() {
             self.show_main_window(&ctx);
@@ -6418,14 +6912,20 @@ impl eframe::App for NyxApp {
         let sidebar_w = 66.0 + (252.0 - 66.0) * sidebar_open;
 
         // Frameless window chrome: custom title bar + platform-native window controls.
-        egui::Panel::top("nyx-titlebar")
-            .exact_size(crate::window_chrome::TITLEBAR_H)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| {
-                crate::window_chrome::titlebar(ui, &ctx, &pal, self.logo.as_ref(), "Nyx");
-            });
+        // In macOS native fullscreen the bar floats in from the top on hover so the
+        // auto-hidden OS menu bar stays unobstructed.
+        let mac_fullscreen = cfg!(target_os = "macos") && crate::window_chrome::is_fullscreen(&ctx);
+        if !mac_fullscreen {
+            egui::Panel::top("nyx-titlebar")
+                .exact_size(crate::window_chrome::TITLEBAR_H)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    let title = base_window_title();
+                    crate::window_chrome::titlebar(ui, &ctx, &pal, self.logo.as_ref(), &title);
+                });
+        }
 
         // Root-level background needs to be painted before adding panels; translucent panel fills.
         egui::Panel::left("nyx-sidebar")
@@ -6466,6 +6966,25 @@ impl eframe::App for NyxApp {
             View::Integrations => self.render_integrations_page(ui, &ctx),
             View::Settings => self.render_settings_page(ui, &ctx),
         });
+        if mac_fullscreen {
+            let pointer_near_top = ctx
+                .input(|i| i.pointer.hover_pos())
+                .map(|p| p.y <= 74.0)
+                .unwrap_or(false);
+            let reveal = ctx.animate_bool_with_time(Id::unique("nyx-mac-fs-titlebar"), pointer_near_top, 0.14);
+            if reveal > 0.01 {
+                let title = base_window_title();
+                let screen_w = ctx.content_rect().width();
+                egui::Area::new(Id::unique("nyx-mac-fs-titlebar-area"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(Pos2::new(0.0, 24.0))
+                    .show(&ctx, |ui| {
+                        ui.set_width(screen_w);
+                        ui.set_opacity(reveal);
+                        crate::window_chrome::titlebar(ui, &ctx, &pal, self.logo.as_ref(), &title);
+                    });
+            }
+        }
         if self.tree.open {
             self.render_tree_modal(&ctx);
         }
@@ -6503,5 +7022,25 @@ impl eframe::App for NyxApp {
 impl UiPalette for NyxApp {
     fn palette(&self) -> Palette {
         self.pal
+    }
+}
+
+#[cfg(test)]
+mod window_title_tests {
+    use super::*;
+
+    #[test]
+    fn title_uses_channel_suffix_without_version() {
+        let title = base_window_title();
+        let version = env!("CARGO_PKG_VERSION");
+        let lower = version.to_ascii_lowercase();
+        if lower.contains("alpha") {
+            assert_eq!(title, "Nyx (Alpha)");
+        } else if lower.contains("beta") {
+            assert_eq!(title, "Nyx (Beta)");
+        } else {
+            assert_eq!(title, "Nyx");
+        }
+        assert!(!title.contains(version));
     }
 }

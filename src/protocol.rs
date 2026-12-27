@@ -978,6 +978,22 @@ impl ChatState {
         self.initialized = self.state_loaded && self.commands_loaded && self.history_loaded;
     }
 
+    fn begin_stream(&mut self) {
+        self.streaming = true;
+        if self.turn_started_at.is_none() {
+            self.turn_started_at = Some(std::time::Instant::now());
+        }
+        if self.stream_started_at.is_none() {
+            self.stream_started_at = Some(now_ms());
+        }
+    }
+
+    fn end_stream(&mut self) {
+        self.streaming = false;
+        self.turn_started_at = None;
+        self.stream_started_at = None;
+    }
+
     pub fn system(&mut self, text: &str, kind: &str) {
         let clean = text.trim();
         if clean.is_empty() {
@@ -1102,10 +1118,7 @@ impl ChatState {
                 if let Some(p) = provider {
                     msg.provider = Some(p);
                 }
-                self.streaming = true;
-                if self.stream_started_at.is_none() {
-                    self.stream_started_at = Some(now_ms());
-                }
+                self.begin_stream();
             }
             "toolResult" => attach_tool_result_list(&mut self.messages, &message),
             _ => {}
@@ -1161,10 +1174,7 @@ impl ChatState {
             }
         }
         self.messages[idx].streaming = true;
-        self.streaming = true;
-        if self.stream_started_at.is_none() {
-            self.stream_started_at = Some(now_ms());
-        }
+        self.begin_stream();
 
         match kind {
             "text_start" => {
@@ -1387,9 +1397,16 @@ impl ChatState {
                 self.stream_started_at = Some(now_ms());
             }
             "agent_end" => {
-                if frame.get("yielded").and_then(Value::as_bool) == Some(true) {
-                    self.streaming = false;
-                } else { self.streaming = frame.get("isTerminal").and_then(Value::as_bool) == Some(false); }
+                let still_running = if frame.get("yielded").and_then(Value::as_bool) == Some(true) {
+                    false
+                } else {
+                    frame.get("isTerminal").and_then(Value::as_bool) == Some(false)
+                };
+                if still_running {
+                    self.streaming = true;
+                } else {
+                    self.end_stream();
+                }
                 if let Some(arr) = frame.get("messages").and_then(Value::as_array) {
                     for m in arr {
                         if m.get("role").and_then(Value::as_str) == Some("toolResult") {
@@ -1406,8 +1423,7 @@ impl ChatState {
             }
             "turn_start" => {
                 if !self.streaming {
-                    self.streaming = true;
-                    self.stream_started_at = Some(now_ms());
+                    self.begin_stream();
                 }
             }
             "turn_end" => {}
@@ -1426,12 +1442,12 @@ impl ChatState {
                     self.system(err, "error");
                 }
                 if frame.get("sessionSettled").and_then(Value::as_bool) != Some(false) {
-                    self.streaming = false;
+                    self.end_stream();
                 }
                 self.refresh_state = true;
             }
             "session_settled" => {
-                self.streaming = false;
+                self.end_stream();
                 self.refresh_state = true;
                 for msg in &mut self.messages {
                     msg.streaming = false;
@@ -1456,7 +1472,7 @@ impl ChatState {
                     }
                 }
                 if !self.streaming {
-                    self.streaming = true;
+                    self.begin_stream();
                 }
             }
             "tool_execution_update" => {
@@ -1655,7 +1671,7 @@ impl ChatState {
                 let was_closed = self.closed;
                 self.closed = true;
                 self.ready = false;
-                self.streaming = false;
+                self.end_stream();
                 let detail = frame.get("stderr").and_then(Value::as_str).unwrap_or("").trim();
                 if !detail.is_empty() {
                     self.system(&format!("Connection to omp was lost.\n\n{detail}"), "error");

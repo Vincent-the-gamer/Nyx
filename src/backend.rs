@@ -602,38 +602,6 @@ pub fn delete_session(agent_dir: &Path, path: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Clone, Debug)]
-pub struct FileEntry {
-    pub name: String,
-    pub path: PathBuf,
-    pub is_dir: bool,
-}
-
-pub fn list_dir(path: &Path) -> Result<Vec<FileEntry>, String> {
-    if !path.is_dir() {
-        return Err(format!("not a directory: {}", path.display()));
-    }
-    let mut entries: Vec<FileEntry> = Vec::new();
-    if let Ok(rd) = fs::read_dir(path) {
-        let mut raw: Vec<_> = rd.flatten().collect();
-        raw.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase());
-        for entry in raw {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') && name != ".omp" && name != ".git" {
-                continue;
-            }
-            let p = entry.path();
-            let is_dir = p.is_dir();
-            if is_dir {
-                entries.push(FileEntry { name, path: p, is_dir });
-            } else if path == std::env::temp_dir() || true {
-                // Files are kept so the same browser can pick images or see the folder contents.
-                entries.push(FileEntry { name, path: p, is_dir });
-            }
-        }
-    }
-    Ok(entries)
-}
 
 #[derive(Clone, Debug)]
 pub struct Attachment {

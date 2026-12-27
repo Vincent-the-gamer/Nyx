@@ -1,10 +1,11 @@
 //! Interview-style overlays: popovers (model / thinking / approval / goal / workspace),
 //! modals, extension UI requests, and toasts.
 use crate::app::{
-    AskDraft, AskOption, ConfirmAction, FilePickerModal, FormField, FormKind, Modal, NyxApp, PaletteAction, PaletteModal, PickerMode, PopoverKind, PromptAction, Toast, ToastKind, UiModal,
+    AskDraft, AskOption, ConfirmAction, FormField, FormKind, Modal, NyxApp, PaletteAction, PaletteModal, PickerMode, PopoverKind, PromptAction, Toast, ToastKind, UiModal,
 };
 use crate::backend::{self};
 use crate::i18n::{approval_desc, approval_label, thinking_label, tr, Lang};
+use crate::syntax::SyntaxLang;
 use crate::theme::{self, alpha, Palette};
 use crate::widgets; use crate::widgets::{
     badge, button, button_icon, paint_icon, switch, ButtonKind,
@@ -17,7 +18,7 @@ use eframe::egui::{
 };
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+
 use std::time::{Duration, Instant};
 
 type ModelPick = (String, String, String, Option<String>, Option<String>);
@@ -997,9 +998,9 @@ impl NyxApp {
         if let Some(ws) = pick_ws {
             close = true;
             if ws == "__new_worker__" {
-                self.open_file_picker(PickerMode::NewWorker, self.home.clone());
+                self.open_file_picker(ctx, PickerMode::NewWorker, self.home.clone());
             } else if ws == "__browse__" {
-                self.open_file_picker(PickerMode::Workspace, self.session_cwd.clone());
+                self.open_file_picker(ctx, PickerMode::Workspace, self.session_cwd.clone());
             } else {
                 self.switch_workspace(ctx, ws);
             }
@@ -1054,7 +1055,6 @@ impl NyxApp {
         let mut ui_submit_payload: Option<Value> = None;
         let mut ui_close: Option<String> = None;
         let mut run_palette: Option<PaletteAction> = None;
-        let mut open_ws: Option<(PickerMode, String)> = None;
         let mut open_url: Option<String> = None;
 
         // Width and title by variant.
@@ -1063,7 +1063,6 @@ impl NyxApp {
             Modal::Prompt(_) => (510.0, 20.0),
             Modal::Ui(u) if u.method == "ask" || u.method == "form" => (680.0, 20.0),
             Modal::Ui(_) => (540.0, 20.0),
-            Modal::Workspace(_) => (640.0, 18.0),
             Modal::Palette(_) => (620.0, 12.0),
             Modal::Link(_) => (540.0, 20.0),
         };
@@ -1165,74 +1164,6 @@ impl NyxApp {
                     Modal::Ui(m) => {
                         render_ui_modal(ui, &pal, lang, m, modal_w, &mut ui_submit_payload, &mut ui_close, &mut keep);
                     }
-                    Modal::Workspace(m) => {
-                        let title = match m.mode {
-                            PickerMode::Workspace => tr(lang, "Choose workspace", "选择工作区", "選擇工作區"),
-                            PickerMode::NewWorker => tr(lang, "New worker — choose workspace", "新建工作进程 — 选择工作区", "新增工作程序 — 選擇工作區"),
-                        };
-                        modal_header(ui, &pal, Icon::Folder, title, "");
-                        ui.add_space(8.0);
-                        // Path row
-                        ui.horizontal(|ui| {
-                            if button_icon(ui, Some(Icon::ArrowUp), tr(lang, "Up", "上一级", "上一層"), ButtonKind::Secondary, m.path.parent().is_some()).clicked() {
-                                if let Some(parent) = m.path.parent() {
-                                    navigate_dir(m, parent.to_path_buf());
-                                }
-                            }
-                            egui::Frame::new()
-                                .fill(Color32::from_rgb(10, 9, 16))
-                                .stroke(Stroke::new(1.0, pal.line))
-                                .corner_radius(CornerRadius::same(9))
-                                .inner_margin(Margin { left: 9, right: 9, top: 7, bottom: 3 })
-                                .show(ui, |ui| {
-                                    ui.set_width(modal_w - 190.0);
-                                    ui.add(TextEdit::singleline(&mut m.input).frame(egui::Frame::NONE).desired_width(f32::INFINITY).font(pal.mono(11.2)).text_color(pal.text2));
-                                });
-                            if button(ui, tr(lang, "Go", "前往", "前往"), ButtonKind::Secondary, true).clicked() {
-                                let p = expand_home(&m.input, &self.home);
-                                navigate_dir(m, p);
-                            }
-                        });
-                        ui.add_space(6.0);
-                        if let Some(err) = &m.error {
-                            ui.add(egui::Label::new(RichText::new(err).size(11.5).color(pal.red)));
-                            ui.add_space(4.0);
-                        }
-                        let entries = m.entries.clone();
-                        egui::Frame::new()
-                            .fill(Color32::from_rgb(10, 9, 16))
-                            .stroke(Stroke::new(1.0, pal.line))
-                            .corner_radius(CornerRadius::same(11))
-                            .inner_margin(Margin::symmetric(6, 6))
-                            .show(ui, |ui| {
-                                ui.set_width(modal_w - 32.0);
-                                ScrollArea::vertical().id_salt("ws-list").max_height(320.0).auto_shrink([false, false]).show(ui, |ui| {
-                                    let mut shown = 0usize;
-                                    // Directories first.
-                                    for e in entries.iter().filter(|e| e.is_dir) {
-                                        if file_row(ui, &pal, lang, e, true, modal_w - 44.0).clicked() {
-                                            navigate_dir(m, e.path.clone());
-                                        }
-                                        shown += 1;
-                                        if shown > 400 {
-                                            break;
-                                        }
-                                    }
-                                });
-                            });
-                        ui.add_space(12.0);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if button_icon(ui, Some(Icon::Folder), tr(lang, "Use this folder", "使用此文件夹", "使用此資料夾"), ButtonKind::Primary, true).clicked() {
-                                    open_ws = Some((m.mode, m.path.to_string_lossy().to_string()));
-                                    keep = false;
-                                }
-                                if button(ui, tr(lang, "Cancel", "取消", "取消"), ButtonKind::Ghost, true).clicked() {
-                                    keep = false;
-                                }
-                            });
-                        });
-                    }
                     Modal::Palette(m) => {
                         self.render_palette_modal(ui, ctx, &pal, lang, m, modal_w, &mut run_palette, &mut keep);
                     }
@@ -1273,6 +1204,15 @@ impl NyxApp {
 
         // Keep modal open while drawing; Esc is handled at frame start and clicks outside Modal are blocked.
         let _ = modal_resp;
+        let ui_record = match &modal {
+            Modal::Ui(m) if !keep && (ui_submit_payload.is_some() || ui_close.is_some()) => {
+                let payload = ui_submit_payload
+                    .clone()
+                    .unwrap_or_else(|| json!({"cancelled": true}));
+                build_ui_record(m, &payload, lang)
+            }
+            _ => None,
+        };
         if keep {
             self.modal = Some(modal);
         } else if matches!(modal, Modal::Ui(_)) {
@@ -1306,26 +1246,24 @@ impl NyxApp {
             }
         }
         if let Some(payload) = ui_submit_payload {
+            if let Some((text, kind)) = ui_record {
+                self.chat.system(&text, &kind);
+            }
             if let Some(id) = ui_close.take() {
                 self.send_ui_response(&id, payload);
             }
             self.ui_active_id = None;
             self.ui_deadline = None;
         } else if let Some(id) = ui_close {
+            if let Some((text, kind)) = ui_record {
+                self.chat.system(&text, &kind);
+            }
             self.send_ui_response(&id, json!({"cancelled": true}));
             self.ui_active_id = None;
             self.ui_deadline = None;
         }
         if let Some(action) = run_palette {
             self.run_palette_action(ctx, action);
-        }
-        if let Some((mode, ws)) = open_ws {
-            if mode == PickerMode::NewWorker {
-                self.create_worker(ctx, PathBuf::from(ws));
-                self.view = crate::app::View::Chat;
-            } else {
-                self.switch_workspace(ctx, ws);
-            }
         }
         if let Some(url) = open_url {
             let _ = webbrowser::open(&url);
@@ -1711,54 +1649,6 @@ fn workspace_row(ui: &mut Ui, pal: &Palette, name: &str, path: &str, current: bo
     resp
 }
 
-fn navigate_dir(m: &mut FilePickerModal, path: PathBuf) {
-    let path = std::fs::canonicalize(&path).unwrap_or(path);
-    if !path.is_dir() {
-        m.error = Some(format!("Not a folder: {}", path.display()));
-        return;
-    }
-    match backend::list_dir(&path) {
-        Ok(entries) => {
-            m.entries = entries;
-            m.input = path.to_string_lossy().to_string();
-            m.path = path;
-            m.error = None;
-        }
-        Err(e) => m.error = Some(e),
-    }
-}
-
-fn expand_home(input: &str, home: &std::path::Path) -> PathBuf {
-    let raw = input.trim();
-    if raw.is_empty() || raw == "~" {
-        home.to_path_buf()
-    } else if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
-        home.join(rest)
-    } else {
-        PathBuf::from(raw)
-    }
-}
-
-fn file_row(ui: &mut Ui, pal: &Palette, lang: Lang, e: &backend::FileEntry, dir: bool, width: f32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
-    let hover = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.1);
-    if hover > 0.0 {
-        ui.painter().rect_filled(rect, CornerRadius::same(8), alpha(pal.surface3, (hover * 180.0) as u8));
-    }
-    let ir = Rect::from_min_size(Pos2::new(rect.left() + 8.0, rect.center().y - 7.0), Vec2::splat(14.0));
-    paint_icon(ui.painter(), ir, if dir { Icon::Folder } else { Icon::File }, if dir { pal.accent2 } else { pal.muted });
-    let g = ui.painter().layout_no_wrap(e.name.clone(), FontId::new(12.2, egui::FontFamily::Proportional), if dir { pal.text } else { pal.text2 });
-    ui.painter().galley(Pos2::new(rect.left() + 30.0, rect.center().y - g.size().y / 2.0), g, pal.text2);
-    if dir {
-        paint_icon(ui.painter(), Rect::from_min_size(Pos2::new(rect.right() - 20.0, rect.center().y - 6.0), Vec2::splat(12.0)), Icon::ChevronRight, pal.dim);
-    } else {
-        let _ = lang;
-    }
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    resp
-}
 
 // ----------------------------------------------------------------------
 // Extension UI modal rendering
@@ -1861,7 +1751,64 @@ fn render_ui_modal(
     if badge_row {
         ui.add_space(6.0);
     }
-    if !m.message.trim().is_empty() && m.method != "form" && m.method != "ask" {
+    let approval_parts = if m.method == "select" && m.approval {
+        Some(split_approval_message(&m.message))
+    } else {
+        None
+    };
+    if let Some((reason, command, other)) = approval_parts.filter(|(reason, command, other)| {
+        reason.is_some() || command.is_some() || !other.trim().is_empty()
+    }) {
+        ui.add_space(2.0);
+        if let Some(reason) = reason {
+            widgets::eyebrow(ui, tr(lang, "REASON", "原因", "原因"), pal.dim);
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(RichText::new(reason).size(12.5).color(pal.text2))
+                    .wrap_mode(egui::TextWrapMode::Wrap)
+                    .selectable(true),
+            );
+            ui.add_space(9.0);
+        }
+        if let Some(command) = command {
+            widgets::eyebrow(ui, tr(lang, "COMMAND", "命令", "命令"), pal.amber);
+            ui.add_space(5.0);
+            egui::Frame::new()
+                .fill(Color32::from_rgb(8, 7, 14))
+                .stroke(Stroke::new(1.0, pal.line))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(Margin::symmetric(11, 9))
+                .show(ui, |ui| {
+                    ui.set_width((modal_w - 64.0).max(160.0));
+                    ScrollArea::vertical()
+                        .id_salt("nyx-approval-command")
+                        .max_height(260.0)
+                        .auto_shrink([false, true])
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                        .show(ui, |ui| {
+                            let wrap_w = ui.available_width().max(140.0);
+                            let mut job = crate::syntax::highlight(
+                                &command,
+                                SyntaxLang::Shell,
+                                pal.mono(11.8),
+                                18.0,
+                                pal,
+                            );
+                            job.wrap.max_width = wrap_w;
+                            ui.add(egui::Label::new(job).selectable(true));
+                        });
+                });
+            ui.add_space(8.0);
+        }
+        if !other.trim().is_empty() {
+            ui.add(
+                egui::Label::new(RichText::new(other.trim()).size(12.5).color(pal.text2))
+                    .wrap_mode(egui::TextWrapMode::Wrap)
+                    .selectable(true),
+            );
+            ui.add_space(8.0);
+        }
+    } else if !m.message.trim().is_empty() && m.method != "form" && m.method != "ask" {
         ui.add_space(2.0);
         let looks_code = m.message.contains("Code:") || m.message.contains("Language:") || m.message.contains('\n');
         if looks_code {
@@ -1872,14 +1819,14 @@ fn render_ui_modal(
                 .inner_margin(Margin::symmetric(11, 8))
                 .show(ui, |ui| {
                     ui.set_width(modal_w - 56.0);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(m.message.trim())
-                                .font(pal.mono(11.8))
-                                .color(pal.text2),
-                        )
-                        .selectable(true),
+                    let job = crate::syntax::highlight(
+                        m.message.trim(),
+                        SyntaxLang::Shell,
+                        pal.mono(11.8),
+                        17.5,
+                        pal,
                     );
+                    ui.add(egui::Label::new(job).selectable(true));
                 });
         } else {
             ui.add(egui::Label::new(RichText::new(&m.message).size(13.2).color(pal.text2)));
@@ -2373,6 +2320,268 @@ fn str_field(req: &Value, keys: &[&str]) -> String {
         .find_map(|k| req.get(*k).and_then(Value::as_str))
         .unwrap_or("")
         .to_string()
+}
+
+/// Split omp's approval message (`Reason: …` + `Command: …`) into independently styled
+/// sections. Any text that doesn't match those labels is kept in `other`.
+fn split_approval_message(raw: &str) -> (Option<String>, Option<String>, String) {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Section {
+        Other,
+        Reason,
+        Command,
+    }
+    let mut reason: Vec<String> = Vec::new();
+    let mut command: Vec<String> = Vec::new();
+    let mut other: Vec<String> = Vec::new();
+    let mut section = Section::Other;
+    for raw_line in raw.lines() {
+        let line = raw_line.trim_end();
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("Reason:") {
+            if let Some((r, c)) = rest.split_once(" Command:") {
+                if !r.trim().is_empty() {
+                    reason.push(r.trim().to_string());
+                }
+                if !c.trim().is_empty() {
+                    command.push(c.trim().to_string());
+                }
+                section = Section::Command;
+                continue;
+            }
+            section = Section::Reason;
+            if !rest.trim().is_empty() {
+                reason.push(rest.trim().to_string());
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Command:") {
+            section = Section::Command;
+            if !rest.trim().is_empty() {
+                command.push(rest.trim().to_string());
+            }
+            continue;
+        }
+        match section {
+            Section::Other => other.push(line.to_string()),
+            Section::Reason => {
+                if !trimmed.is_empty() {
+                    reason.push(trimmed.to_string());
+                }
+            }
+            Section::Command => command.push(line.to_string()),
+        }
+    }
+    let join = |parts: Vec<String>| {
+        let joined = parts.join("\n");
+        let trimmed = joined.trim().to_string();
+        if trimmed.is_empty() { None } else { Some(trimmed) }
+    };
+    (join(reason), join(command), other.join("\n").trim().to_string())
+}
+
+/// Build a compact transcript entry for a completed omp UI interaction (approval, choice or
+/// question) so the conversation keeps a readable audit trail of what the user answered.
+fn build_ui_record(m: &UiModal, payload: &Value, lang: Lang) -> Option<(String, String)> {
+    let cancelled = payload.get("cancelled").and_then(Value::as_bool).unwrap_or(false);
+    let kind = if m.approval { "approval" } else { "interaction" };
+    let title = if m.title.trim().is_empty() {
+        match m.method.as_str() {
+            "confirm" => tr(lang, "Confirm", "确认", "確認"),
+            "select" if m.approval => tr(lang, "Permission request", "权限请求", "權限請求"),
+            "select" => tr(lang, "Choose an option", "请选择", "請選擇"),
+            "input" => tr(lang, "Input", "输入", "輸入"),
+            "editor" => tr(lang, "Editor", "编辑器", "編輯器"),
+            "ask" => tr(lang, "Questions", "问题", "問題"),
+            "form" => tr(lang, "Form", "表单", "表單"),
+            _ => tr(lang, "Interaction", "交互", "互動"),
+        }
+    } else {
+        m.title.trim()
+    };
+    let mut out = String::new();
+    match m.method.as_str() {
+        "select" if m.approval => {
+            out.push_str(&format!(
+                "{} · {title}\n",
+                if cancelled {
+                    tr(lang, "Permission cancelled", "已取消权限请求", "已取消權限請求")
+                } else {
+                    tr(lang, "Permission approved", "已批准权限请求", "已核准權限請求")
+                }
+            ));
+            let (reason, command, other) = split_approval_message(&m.message);
+            if let Some(reason) = reason {
+                out.push_str(&format!("{}: {reason}\n", tr(lang, "Reason", "原因", "原因")));
+            }
+            if let Some(command) = command {
+                out.push_str(&format!("{}:\n{command}\n", tr(lang, "Command", "命令", "命令")));
+            } else if !other.trim().is_empty() {
+                out.push_str(&format!("{}\n", other.trim()));
+            } else if !m.message.trim().is_empty() {
+                out.push_str(&format!("{}\n", m.message.trim()));
+            }
+            if !m.options.is_empty() {
+                let marks: Vec<String> = m
+                    .options
+                    .iter()
+                    .enumerate()
+                    .map(|(i, opt)| {
+                        format!(
+                            "{}{opt}",
+                            if m.selected.contains(&i) { "● " } else { "○ " }
+                        )
+                    })
+                    .collect();
+                out.push_str(&format!("{}: {}\n", tr(lang, "Options", "选项", "選項"), marks.join("   ")));
+            }
+            let result = if cancelled {
+                tr(lang, "Cancelled", "已取消", "已取消").to_string()
+            } else {
+                let chosen: Vec<String> = m
+                    .selected
+                    .iter()
+                    .filter_map(|i| m.options.get(*i).cloned())
+                    .collect();
+                if chosen.is_empty() {
+                    tr(lang, "Approved", "已批准", "已核准").to_string()
+                } else {
+                    chosen.join(", ")
+                }
+            };
+            out.push_str(&format!("{}: {result}", tr(lang, "Result", "结果", "結果")));
+        }
+        "select" => {
+            out.push_str(&format!(
+                "{} · {title}\n",
+                if cancelled {
+                    tr(lang, "Choice cancelled", "已取消选择", "已取消選擇")
+                } else {
+                    tr(lang, "Choice submitted", "已提交选择", "已提交選擇")
+                }
+            ));
+            if !m.message.trim().is_empty() {
+                out.push_str(&format!("{}\n", m.message.trim()));
+            }
+            if !m.options.is_empty() {
+                let marks: Vec<String> = m
+                    .options
+                    .iter()
+                    .enumerate()
+                    .map(|(i, opt)| {
+                        format!(
+                            "{}{opt}",
+                            if m.selected.contains(&i) { "● " } else { "○ " }
+                        )
+                    })
+                    .collect();
+                out.push_str(&format!("{}: {}\n", tr(lang, "Options", "选项", "選項"), marks.join("   ")));
+            }
+            let chosen: Vec<String> = m
+                .selected
+                .iter()
+                .filter_map(|i| m.options.get(*i).cloned())
+                .collect();
+            let result = if cancelled {
+                tr(lang, "Cancelled", "已取消", "已取消").to_string()
+            } else if chosen.is_empty() {
+                tr(lang, "No selection", "未选择", "未選擇").to_string()
+            } else {
+                chosen.join(", ")
+            };
+            out.push_str(&format!("{}: {result}", tr(lang, "Result", "结果", "結果")));
+        }
+        "ask" => {
+            out.push_str(&format!(
+                "{} · {title}\n",
+                if cancelled {
+                    tr(lang, "Answers cancelled", "已取消回答", "已取消回答")
+                } else {
+                    tr(lang, "Answers submitted", "已提交回答", "已提交回答")
+                }
+            ));
+            for (qi, q) in m.questions.iter().enumerate() {
+                let question = if q.question.trim().is_empty() {
+                    format!("#{}", qi + 1)
+                } else {
+                    q.question.trim().to_string()
+                };
+                out.push_str(&format!("{}: {question}\n", tr(lang, "Question", "问题", "問題")));
+                if !q.options.is_empty() {
+                    let marks: Vec<String> = q
+                        .options
+                        .iter()
+                        .enumerate()
+                        .map(|(i, opt)| {
+                            format!(
+                                "{}{}",
+                                if q.selected.contains(&i) { "● " } else { "○ " },
+                                opt.label
+                            )
+                        })
+                        .collect();
+                    out.push_str(&format!("  {}: {}\n", tr(lang, "Options", "选项", "選項"), marks.join("   ")));
+                }
+                let mut answers: Vec<String> = q
+                    .selected
+                    .iter()
+                    .filter_map(|i| q.options.get(*i).map(|o| o.label.clone()))
+                    .collect();
+                if !q.custom.trim().is_empty() {
+                    answers.push(q.custom.trim().to_string());
+                }
+                out.push_str(&format!(
+                    "  {}: {}\n",
+                    tr(lang, "Answer", "回答", "回答"),
+                    if answers.is_empty() {
+                        tr(lang, "Skipped", "已跳过", "已略過").to_string()
+                    } else {
+                        answers.join(", ")
+                    }
+                ));
+            }
+            while out.ends_with('\n') {
+                out.pop();
+            }
+        }
+        "confirm" => {
+            let result = if cancelled {
+                tr(lang, "Cancelled", "已取消", "已取消").to_string()
+            } else if payload.get("confirmed").and_then(Value::as_bool).unwrap_or(false) {
+                tr(lang, "Confirmed", "已确认", "已確認").to_string()
+            } else {
+                tr(lang, "Declined", "已拒绝", "已拒絕").to_string()
+            };
+            out.push_str(&format!(
+                "{} · {title}\n{}\n{}: {result}",
+                tr(lang, "Confirmation", "确认", "確認"),
+                m.message.trim(),
+                tr(lang, "Result", "结果", "結果")
+            ));
+        }
+        "input" | "editor" => {
+            let value = payload.get("value").and_then(Value::as_str).unwrap_or("").trim();
+            out.push_str(&format!(
+                "{} · {title}\n{}\n{}: {}\n{}: {value}",
+                tr(lang, "Input submitted", "已提交输入", "已提交輸入"),
+                m.message.trim(),
+                tr(lang, "Prompt", "提示", "提示"),
+                m.placeholder.trim(),
+                tr(lang, "Value", "内容", "內容")
+            ));
+        }
+        "form" => {
+            let data = payload.get("data").cloned().unwrap_or(Value::Null);
+            out.push_str(&format!(
+                "{} · {title}\n{}\n{}",
+                tr(lang, "Form submitted", "已提交表单", "已提交表單"),
+                m.message.trim(),
+                serde_json::to_string_pretty(&data).unwrap_or_else(|_| "{}".into())
+            ));
+        }
+        _ => return None,
+    }
+    Some((out.trim().to_string(), kind.to_string()))
 }
 
 fn parse_ui_modal(req: Value) -> UiModal {
@@ -3015,5 +3224,46 @@ mod tests {
         assert_eq!(parse_hex_color("#abc"), Some([170, 187, 204]));
         assert_eq!(parse_hex_color("FF00AA"), Some([255, 0, 170]));
         assert_eq!(parse_hex_color("nope"), None);
+    }
+
+    #[test]
+    fn splits_approval_reason_and_command() {
+        let raw = "Reason: Prompt required by bash pattern: *;*\nCommand: echo 'hi;there'; curl -sS https://example.com";
+        let (reason, command, other) = split_approval_message(raw);
+        assert_eq!(reason.as_deref(), Some("Prompt required by bash pattern: *;*"));
+        assert_eq!(command.as_deref(), Some("echo 'hi;there'; curl -sS https://example.com"));
+        assert!(other.is_empty());
+    }
+
+    #[test]
+    fn approval_record_lists_options_and_result() {
+        let modal = UiModal {
+            req: Value::Null,
+            id: "ui-1".into(),
+            method: "select".into(),
+            title: "Allow tool: bash".into(),
+            message: "Reason: Prompt required by bash pattern: *;*\nCommand: echo hi".into(),
+            secret: false,
+            placeholder: String::new(),
+            value: String::new(),
+            options: vec!["Allow once".into(), "Always allow".into(), "Deny".into()],
+            option_descs: Vec::new(),
+            multi: false,
+            markable: 3,
+            selected: vec![0],
+            approval: true,
+            plan_file: None,
+            questions: Vec::new(),
+            fields: Vec::new(),
+            error: None,
+        };
+        let (text, kind) = build_ui_record(&modal, &json!({"value": "Allow once"}), Lang::En).expect("record");
+        assert_eq!(kind, "approval");
+        assert!(text.contains("Permission approved"));
+        assert!(text.contains("Command:"));
+        assert!(text.contains("echo hi"));
+        assert!(text.contains("Allow once"));
+        assert!(text.contains("Deny"));
+        assert!(text.contains("Result: Allow once"));
     }
 }

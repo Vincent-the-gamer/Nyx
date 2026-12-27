@@ -177,6 +177,9 @@ fn platform_asset_score(name: &str) -> i32 {
         if n.contains("universal") {
             score += 2;
         }
+        if n.ends_with(".zip") || n.contains(".app") {
+            score += 2;
+        }
     } else {
         if n.contains("linux") {
             score += 4;
@@ -396,6 +399,34 @@ pub fn launch_install(staged: &Path) -> Result<(), String> {
         cmd.spawn().map_err(|e| format!("start update helper: {e}"))?;
         Ok(())
     }
+    #[cfg(target_os = "macos")]
+    {
+        let is_zip = staged
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("zip"))
+            .unwrap_or(false);
+        if is_zip {
+            let target = macos_app_target(&exe);
+            let extract = updates_dir().join(format!("extract-{pid}"));
+            let script = format!(
+                "{{ while kill -0 {pid} 2>/dev/null; do sleep 0.2; done; rm -rf {extract}; mkdir -p {extract}; ditto -x -k {staged} {extract} && NEW=$(find {extract} -maxdepth 2 -name 'Nyx.app' -print -quit) && [ -n \"$NEW\" ] && mkdir -p $(dirname {target}) && rm -rf {target} && ditto \"$NEW\" {target} && rm -rf {extract} && open {target}; }} >>{log} 2>&1 &",
+                staged = sh_quote(&staged.to_string_lossy()),
+                extract = sh_quote(&extract.to_string_lossy()),
+                target = sh_quote(&target.to_string_lossy()),
+                log = sh_quote(&log.to_string_lossy()),
+            );
+            Command::new("sh")
+                .arg("-c")
+                .arg(script)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("start update helper: {e}"))?;
+            return Ok(());
+        }
+    }
     #[cfg(not(windows))]
     {
         let script = format!(
@@ -416,6 +447,14 @@ pub fn launch_install(staged: &Path) -> Result<(), String> {
             .map_err(|e| format!("start update helper: {e}"))?;
         Ok(())
     }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_app_target(exe: &Path) -> PathBuf {
+    exe.ancestors()
+        .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| config::home_dir().join("Applications").join("Nyx.app"))
 }
 
 /// Human-readable byte size.
@@ -462,7 +501,7 @@ mod tests {
             "published_at": "2026-12-01T00:00:00Z",
             "assets": [
                 {"name": "nyx-windows-x64.exe", "browser_download_url": "https://example.com/win", "size": 12},
-                {"name": "nyx-macos-universal", "browser_download_url": "https://example.com/mac", "size": 13},
+                {"name": "nyx-macos-universal.zip", "browser_download_url": "https://example.com/mac", "size": 13},
                 {"name": "nyx-linux-x64", "browser_download_url": "https://example.com/linux", "size": 14}
             ]
         }"#;

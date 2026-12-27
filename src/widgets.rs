@@ -5,8 +5,11 @@ use eframe::egui::{
     self, Color32, CornerRadius, FontId, Margin, Pos2, Rect, Response, RichText, Sense,
     Shape, Stroke, StrokeKind, Ui, Vec2,
 };
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {
     Chat,
     Sessions,
@@ -54,6 +57,7 @@ pub enum Icon {
     ProviderAnthropic,
     ProviderOpenAi,
     ProviderGoogle,
+    ProviderGemini,
     ProviderDeepSeek,
     ProviderOhMyPi,
     ProviderXAi,
@@ -62,10 +66,102 @@ pub enum Icon {
     ProviderMistral,
     ProviderQwen,
     ProviderMoonshot,
+    ProviderKimi,
     ProviderZai,
+    ProviderZhipu,
     ProviderMeta,
     ProviderCerebras,
     ProviderOllama,
+    ProviderGroq,
+    ProviderMiniMax,
+    ProviderStepFun,
+    ProviderByteDance,
+    ProviderDoubao,
+    ProviderFireworks,
+    ProviderTogether,
+    ProviderDeepInfra,
+    ProviderNebius,
+    ProviderPerplexity,
+    ProviderCohere,
+    ProviderGitHubCopilot,
+    ProviderAzure,
+    ProviderBedrock,
+    ProviderVertexAi,
+    ProviderCursor,
+    ProviderCline,
+    ProviderVercel,
+    ProviderKiloCode,
+    ProviderKiro,
+    ProviderCommandCode,
+    ProviderWafer,
+}
+
+fn provider_asset(icon: Icon) -> Option<&'static [u8]> {
+    Some(match icon {
+        Icon::ProviderAnthropic => include_bytes!("../assets/providers/anthropic.png"),
+        Icon::ProviderOpenAi => include_bytes!("../assets/providers/openai.png"),
+        Icon::ProviderGoogle => include_bytes!("../assets/providers/google.png"),
+        Icon::ProviderGemini => include_bytes!("../assets/providers/gemini.png"),
+        Icon::ProviderDeepSeek => include_bytes!("../assets/providers/deepseek.png"),
+        Icon::ProviderXAi => include_bytes!("../assets/providers/xai.png"),
+        Icon::ProviderOpenCode => include_bytes!("../assets/providers/opencode.png"),
+        Icon::ProviderOpenRouter => include_bytes!("../assets/providers/openrouter.png"),
+        Icon::ProviderMistral => include_bytes!("../assets/providers/mistral.png"),
+        Icon::ProviderQwen => include_bytes!("../assets/providers/qwen.png"),
+        Icon::ProviderMoonshot => include_bytes!("../assets/providers/moonshot.png"),
+        Icon::ProviderKimi => include_bytes!("../assets/providers/kimi.png"),
+        Icon::ProviderZai => include_bytes!("../assets/providers/zai.png"),
+        Icon::ProviderZhipu => include_bytes!("../assets/providers/zhipu.png"),
+        Icon::ProviderMeta => include_bytes!("../assets/providers/meta.png"),
+        Icon::ProviderCerebras => include_bytes!("../assets/providers/cerebras.png"),
+        Icon::ProviderOllama => include_bytes!("../assets/providers/ollama.png"),
+        Icon::ProviderGroq => include_bytes!("../assets/providers/groq.png"),
+        Icon::ProviderMiniMax => include_bytes!("../assets/providers/minimax.png"),
+        Icon::ProviderStepFun => include_bytes!("../assets/providers/stepfun.png"),
+        Icon::ProviderByteDance => include_bytes!("../assets/providers/bytedance.png"),
+        Icon::ProviderDoubao => include_bytes!("../assets/providers/doubao.png"),
+        Icon::ProviderFireworks => include_bytes!("../assets/providers/fireworks.png"),
+        Icon::ProviderTogether => include_bytes!("../assets/providers/together.png"),
+        Icon::ProviderDeepInfra => include_bytes!("../assets/providers/deepinfra.png"),
+        Icon::ProviderNebius => include_bytes!("../assets/providers/nebius.png"),
+        Icon::ProviderPerplexity => include_bytes!("../assets/providers/perplexity.png"),
+        Icon::ProviderCohere => include_bytes!("../assets/providers/cohere.png"),
+        Icon::ProviderGitHubCopilot => include_bytes!("../assets/providers/githubcopilot.png"),
+        Icon::ProviderAzure => include_bytes!("../assets/providers/azure.png"),
+        Icon::ProviderBedrock => include_bytes!("../assets/providers/bedrock.png"),
+        Icon::ProviderVertexAi => include_bytes!("../assets/providers/vertexai.png"),
+        Icon::ProviderCursor => include_bytes!("../assets/providers/cursor.png"),
+        Icon::ProviderCline => include_bytes!("../assets/providers/cline.png"),
+        Icon::ProviderVercel => include_bytes!("../assets/providers/vercel.png"),
+        Icon::ProviderKiloCode => include_bytes!("../assets/providers/kilocode.png"),
+        Icon::ProviderKiro => include_bytes!("../assets/providers/kiro.png"),
+        Icon::ProviderCommandCode => include_bytes!("../assets/providers/commandcode.png"),
+        Icon::ProviderWafer => include_bytes!("../assets/providers/wafer.png"),
+        _ => return None,
+    })
+}
+
+fn paint_provider_asset(painter: &egui::Painter, rect: Rect, icon: Icon) -> bool {
+    let Some(bytes) = provider_asset(icon) else { return false };
+    static CACHE: OnceLock<Mutex<HashMap<Icon, egui::TextureHandle>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let texture = match cache.entry(icon) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => {
+            let Ok(img) = image::load_from_memory(bytes) else { return false };
+            let img = img.to_rgba8();
+            let (w, h) = img.dimensions();
+            let pixels = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());
+            let texture = painter.ctx().load_texture(format!("provider-{icon:?}"), pixels, egui::TextureOptions::LINEAR);
+            entry.insert(texture)
+        }
+    };
+    let side = rect.width().min(rect.height());
+    let target = Rect::from_center_size(rect.center(), Vec2::splat(side));
+    let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
+    painter.image(texture.id(), target, uv, Color32::WHITE);
+    true
 }
 
 fn p(center: Pos2, u: f32, x: f32, y: f32) -> Pos2 {
@@ -73,6 +169,9 @@ fn p(center: Pos2, u: f32, x: f32, y: f32) -> Pos2 {
 }
 
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
+    if paint_provider_asset(painter, rect, icon) {
+        return;
+    }
     let c = rect.center();
     // Icon geometry is authored on an -8..=8 grid, so one grid unit is 1/16 of the icon box.
     let u = rect.width().min(rect.height()) / 16.0;
@@ -348,36 +447,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             poly(painter, &[(-4.0, -1.2), (0.0, 2.8), (4.0, -1.2)]);
             poly(painter, &[(-6.6, 4.4), (-6.6, 7.2), (6.6, 7.2), (6.6, 4.4)]);
         }
-        Icon::ProviderAnthropic => {
-            for i in 0..6 {
-                let a = i as f32 * std::f32::consts::PI / 3.0 + 0.22;
-                let (sa, ca) = a.sin_cos();
-                painter.line_segment([p(c, u, ca * 2.1, sa * 2.1), p(c, u, ca * 7.6, sa * 7.6)], s);
-            }
-            dot(painter, 0.0, 0.0, 1.25);
-        }
-        Icon::ProviderOpenAi => {
-            let hex: Vec<(f32, f32)> = (0..7)
-                .map(|i| {
-                    let a = i as f32 * std::f32::consts::TAU / 6.0 - std::f32::consts::FRAC_PI_2;
-                    (a.cos() * 7.2, a.sin() * 7.2)
-                })
-                .collect();
-            poly(painter, &hex);
-            circle(painter, 0.0, 0.0, 2.3);
-        }
-        Icon::ProviderGoogle => {
-            poly(
-                painter,
-                &[(0.0, -8.0), (2.0, -2.0), (8.0, 0.0), (2.0, 2.0), (0.0, 8.0), (-2.0, 2.0), (-8.0, 0.0), (-2.0, -2.0), (0.0, -8.0)],
-            );
-            dot(painter, 5.6, -5.6, 1.0);
-        }
-        Icon::ProviderDeepSeek => {
-            poly(painter, &[(-8.0, 2.2), (-5.4, -1.6), (-2.4, 0.8), (0.6, 2.8), (3.8, 0.2), (8.0, -1.4)]);
-            poly(painter, &[(-6.4, 6.0), (-3.4, 3.2), (-0.4, 5.6), (2.8, 3.8), (6.2, 5.8)]);
-            dot(painter, -4.4, -5.0, 1.25);
-        }
         Icon::ProviderOhMyPi => {
             // Oh My Pi mark: the π glyph with its plug connector dot.
             let bar = |x0: f32, y0: f32, x1: f32, y1: f32| {
@@ -389,53 +458,48 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             bar(2.0, -4.8, 4.1, 2.8);
             dot(painter, 5.2, 4.4, 1.55);
         }
-        Icon::ProviderXAi => {
-            poly(painter, &[(-6.6, -6.6), (6.6, 6.6)]);
-            poly(painter, &[(6.6, -6.6), (-6.6, 6.6)]);
-        }
-        Icon::ProviderOpenCode => {
-            // Official OpenCode mark: 4:5 frame with a quarter-width stroke and a shaded lower pane.
-            let outer = Rect::from_min_max(p(c, u, -6.4, -8.0), p(c, u, 6.4, 8.0));
-            painter.rect_stroke(outer, CornerRadius::ZERO, Stroke::new(3.2 * u, color), StrokeKind::Inside);
-            let shade = Rect::from_min_max(p(c, u, -3.2, -1.6), p(c, u, 3.2, 4.8));
-            painter.rect_filled(shade, CornerRadius::ZERO, alpha(color, 88));
-        }
-        Icon::ProviderOpenRouter => {
-            painter.line_segment([p(c, u, -7.2, 0.0), p(c, u, -2.0, 0.0)], s);
-            poly(painter, &[(-2.0, 0.0), (4.6, -5.0)]);
-            poly(painter, &[(-2.0, 0.0), (4.6, 5.0)]);
-            dot(painter, 5.6, -5.4, 1.3);
-            dot(painter, 5.6, 5.4, 1.3);
-        }
-        Icon::ProviderMistral => {
-            poly(painter, &[(-7.0, 6.2), (-7.0, -6.2), (-2.4, -1.0), (0.0, 1.2), (2.4, -1.0), (7.0, -6.2), (7.0, 6.2)]);
-        }
-        Icon::ProviderQwen => {
-            circle(painter, 0.0, 0.0, 6.5);
-            poly(painter, &[(3.2, -5.2), (6.2, 0.0), (3.2, 5.2)]);
-            dot(painter, 0.0, 0.0, 1.35);
-        }
-        Icon::ProviderMoonshot => {
-            poly(painter, &[(2.4, -7.4), (6.0, -4.2), (7.4, 0.0), (6.0, 4.2), (2.4, 7.4), (4.0, 4.0), (5.0, 0.0), (4.0, -4.0), (2.4, -7.4)]);
-            dot(painter, -4.6, -3.2, 1.0);
-        }
-        Icon::ProviderZai => {
-            poly(painter, &[(-6.2, -6.0), (6.2, -6.0), (-6.2, 6.0), (6.2, 6.0)]);
-        }
-        Icon::ProviderMeta => {
-            circle(painter, -3.6, 0.0, 3.6);
-            circle(painter, 3.6, 0.0, 3.6);
-        }
-        Icon::ProviderCerebras => {
-            for (x, y) in [(-4.4, -4.4), (4.4, -4.4), (-4.4, 4.4), (4.4, 4.4)] {
-                let r = Rect::from_center_size(p(c, u, x, y), Vec2::splat(3.4 * u));
-                painter.rect_filled(r, CornerRadius::same(1), color);
-            }
-        }
-        Icon::ProviderOllama => {
-            circle(painter, 0.0, 1.6, 5.8);
-            poly(painter, &[(-4.6, -3.2), (-4.0, -7.2), (-1.6, -4.6)]);
-            poly(painter, &[(4.6, -3.2), (4.0, -7.2), (1.6, -4.6)]);
+        Icon::ProviderAnthropic
+        | Icon::ProviderOpenAi
+        | Icon::ProviderGoogle
+        | Icon::ProviderGemini
+        | Icon::ProviderDeepSeek
+        | Icon::ProviderXAi
+        | Icon::ProviderOpenCode
+        | Icon::ProviderOpenRouter
+        | Icon::ProviderMistral
+        | Icon::ProviderQwen
+        | Icon::ProviderMoonshot
+        | Icon::ProviderKimi
+        | Icon::ProviderZai
+        | Icon::ProviderZhipu
+        | Icon::ProviderMeta
+        | Icon::ProviderCerebras
+        | Icon::ProviderOllama
+        | Icon::ProviderGroq
+        | Icon::ProviderMiniMax
+        | Icon::ProviderStepFun
+        | Icon::ProviderByteDance
+        | Icon::ProviderDoubao
+        | Icon::ProviderFireworks
+        | Icon::ProviderTogether
+        | Icon::ProviderDeepInfra
+        | Icon::ProviderNebius
+        | Icon::ProviderPerplexity
+        | Icon::ProviderCohere
+        | Icon::ProviderGitHubCopilot
+        | Icon::ProviderAzure
+        | Icon::ProviderBedrock
+        | Icon::ProviderVertexAi
+        | Icon::ProviderCursor
+        | Icon::ProviderCline
+        | Icon::ProviderVercel
+        | Icon::ProviderKiloCode
+        | Icon::ProviderKiro
+        | Icon::ProviderCommandCode
+        | Icon::ProviderWafer => {
+            // Fallback only if the embedded provider mark cannot be decoded.
+            circle(painter, 0.0, 0.0, 7.0);
+            dot(painter, 0.0, 0.0, 2.0);
         }
         Icon::Broadcast => {
             dot(painter, 0.0, 0.0, 1.9);
@@ -642,15 +706,26 @@ pub fn chip_compact_meter(
 /// Provider glyphs so the model chip reads at a glance across omp providers.
 pub fn provider_icon(provider: &str) -> Icon {
     let p = provider.trim().to_ascii_lowercase();
-    // The chip reflects the provider that serves the model, never the model brand:
-    // opencode-go and opencode-zen use the OpenCode mark, direct DeepSeek uses DeepSeek.
-    if p == "omp" || p == "oh-my-pi" || p == "ohmy" || p == "oh_my_pi" {
+    // The chip reflects the provider that serves the model, never the model brand.
+    if p.is_empty() {
+        Icon::Models
+    } else if p == "omp" || p == "oh-my-pi" || p == "ohmy" || p == "oh_my_pi" {
         Icon::ProviderOhMyPi
     } else if p.contains("anthropic") || p.contains("claude") {
         Icon::ProviderAnthropic
-    } else if p.contains("openai") || p.contains("codex") || p.contains("azure") {
+    } else if p.contains("azure") {
+        Icon::ProviderAzure
+    } else if p.contains("github") || p.contains("copilot") {
+        Icon::ProviderGitHubCopilot
+    } else if p.contains("openai") || p.contains("codex") {
         Icon::ProviderOpenAi
-    } else if p.contains("google") || p.contains("gemini") || p.contains("vertex") {
+    } else if p.contains("bedrock") || p.contains("aws") {
+        Icon::ProviderBedrock
+    } else if p.contains("vertex") {
+        Icon::ProviderVertexAi
+    } else if p.contains("gemini") {
+        Icon::ProviderGemini
+    } else if p.contains("google") {
         Icon::ProviderGoogle
     } else if p.contains("deepseek") {
         Icon::ProviderDeepSeek
@@ -664,18 +739,56 @@ pub fn provider_icon(provider: &str) -> Icon {
         Icon::ProviderMistral
     } else if p.contains("qwen") || p.contains("dashscope") || p.contains("alibaba") {
         Icon::ProviderQwen
-    } else if p.contains("moonshot") || p.contains("kimi") {
+    } else if p.contains("kimi") {
+        Icon::ProviderKimi
+    } else if p.contains("moonshot") {
         Icon::ProviderMoonshot
-    } else if p.contains("zai") || p.contains("zhipu") || p.contains("glm") {
+    } else if p.contains("zhipu") {
+        Icon::ProviderZhipu
+    } else if p.contains("zai") || p.contains("glm") {
         Icon::ProviderZai
+    } else if p.contains("ollama") {
+        Icon::ProviderOllama
     } else if p.contains("meta") || p.contains("llama") {
         Icon::ProviderMeta
     } else if p.contains("cerebras") {
         Icon::ProviderCerebras
-    } else if p.contains("ollama") {
-        Icon::ProviderOllama
     } else if p.contains("groq") {
-        Icon::Bolt
+        Icon::ProviderGroq
+    } else if p.contains("minimax") {
+        Icon::ProviderMiniMax
+    } else if p.contains("stepfun") {
+        Icon::ProviderStepFun
+    } else if p.contains("doubao") {
+        Icon::ProviderDoubao
+    } else if p.contains("bytedance") {
+        Icon::ProviderByteDance
+    } else if p.contains("fireworks") {
+        Icon::ProviderFireworks
+    } else if p.contains("together") {
+        Icon::ProviderTogether
+    } else if p.contains("deepinfra") {
+        Icon::ProviderDeepInfra
+    } else if p.contains("nebius") {
+        Icon::ProviderNebius
+    } else if p.contains("perplexity") {
+        Icon::ProviderPerplexity
+    } else if p.contains("cohere") {
+        Icon::ProviderCohere
+    } else if p.contains("vercel") || p.contains("ai-gateway") {
+        Icon::ProviderVercel
+    } else if p.contains("kilocode") || p == "kilo" || p.contains("kilo-code") {
+        Icon::ProviderKiloCode
+    } else if p.contains("kiro") {
+        Icon::ProviderKiro
+    } else if p.contains("commandcode") || p.contains("command-code") {
+        Icon::ProviderCommandCode
+    } else if p.contains("wafer") {
+        Icon::ProviderWafer
+    } else if p.contains("cursor") {
+        Icon::ProviderCursor
+    } else if p.contains("cline") {
+        Icon::ProviderCline
     } else {
         Icon::Models
     }
@@ -983,10 +1096,50 @@ mod tests {
         for p in ["opencode", "opencode-go", "opencode-zen"] {
             assert_eq!(provider_icon(p), Icon::ProviderOpenCode, "{p}");
         }
-        assert_eq!(provider_icon("deepseek"), Icon::ProviderDeepSeek);
-        assert_eq!(provider_icon("deepseek-direct"), Icon::ProviderDeepSeek);
-        assert_eq!(provider_icon("openai"), Icon::ProviderOpenAi);
-        assert_eq!(provider_icon("anthropic"), Icon::ProviderAnthropic);
-        assert_eq!(provider_icon("openrouter"), Icon::ProviderOpenRouter);
+        let cases = [
+            ("deepseek", Icon::ProviderDeepSeek),
+            ("deepseek-direct", Icon::ProviderDeepSeek),
+            ("openai", Icon::ProviderOpenAi),
+            ("openai-codex", Icon::ProviderOpenAi),
+            ("anthropic", Icon::ProviderAnthropic),
+            ("azure-openai", Icon::ProviderAzure),
+            ("google", Icon::ProviderGoogle),
+            ("gemini", Icon::ProviderGemini),
+            ("google-vertex", Icon::ProviderVertexAi),
+            ("openrouter", Icon::ProviderOpenRouter),
+            ("xai", Icon::ProviderXAi),
+            ("mistral", Icon::ProviderMistral),
+            ("qwen", Icon::ProviderQwen),
+            ("kimi", Icon::ProviderKimi),
+            ("moonshot", Icon::ProviderMoonshot),
+            ("zhipu", Icon::ProviderZhipu),
+            ("zai", Icon::ProviderZai),
+            ("meta", Icon::ProviderMeta),
+            ("cerebras", Icon::ProviderCerebras),
+            ("ollama", Icon::ProviderOllama),
+            ("groq", Icon::ProviderGroq),
+            ("minimax", Icon::ProviderMiniMax),
+            ("stepfun", Icon::ProviderStepFun),
+            ("bytedance", Icon::ProviderByteDance),
+            ("doubao", Icon::ProviderDoubao),
+            ("fireworks", Icon::ProviderFireworks),
+            ("together", Icon::ProviderTogether),
+            ("deepinfra", Icon::ProviderDeepInfra),
+            ("nebius", Icon::ProviderNebius),
+            ("perplexity", Icon::ProviderPerplexity),
+            ("cohere", Icon::ProviderCohere),
+            ("github-copilot", Icon::ProviderGitHubCopilot),
+            ("bedrock", Icon::ProviderBedrock),
+            ("cursor", Icon::ProviderCursor),
+            ("cline", Icon::ProviderCline),
+            ("vercel", Icon::ProviderVercel),
+            ("kilocode", Icon::ProviderKiloCode),
+            ("kiro", Icon::ProviderKiro),
+            ("command-code", Icon::ProviderCommandCode),
+            ("wafer", Icon::ProviderWafer),
+        ];
+        for (p, expected) in cases {
+            assert_eq!(provider_icon(p), expected, "{p}");
+        }
     }
 }

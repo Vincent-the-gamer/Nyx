@@ -185,12 +185,9 @@ pub fn init(ctx: &egui::Context, lang: Lang) -> Result<TrayHandle, String> {
         .with_menu_on_right_click(true);
     #[cfg(target_os = "macos")]
     {
-        // Template image + text title guarantees a visible, identifiable menu-bar item.
-        // The autosave name keeps its position stable across launches despite the title.
-        builder = builder
-            .with_icon_templated(icon)
-            .with_title("Nyx")
-            .with_autosave_name("nyx");
+        // Monochrome template mark only; no text title beside the status item.
+        // The autosave name keeps its position stable across launches.
+        builder = builder.with_icon_templated(icon).with_autosave_name("nyx");
     }
     #[cfg(not(target_os = "macos"))]
     {

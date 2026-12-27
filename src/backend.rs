@@ -509,6 +509,7 @@ fn session_info(path: &Path) -> Option<SessionInfo> {
     let mut cwd = String::new();
     let mut model = String::new();
     let mut preview = String::new();
+    let mut has_message = false;
     for line in raw.lines().take(140) {
         if line.len() > 24 * 1024 {
             continue;
@@ -533,6 +534,7 @@ fn session_info(path: &Path) -> Option<SessionInfo> {
             }
             "message"
                 if preview.is_empty() => {
+                    has_message = true;
                     let msg = v.get("message").unwrap_or(&v);
                     if msg.get("role").and_then(Value::as_str) == Some("user") {
                         if let Some(arr) = msg.get("content").and_then(Value::as_array) {
@@ -556,6 +558,11 @@ fn session_info(path: &Path) -> Option<SessionInfo> {
     }
     if id.is_empty() {
         id = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+    }
+    if !has_message && title.trim().is_empty() && preview.trim().is_empty() {
+        // omp RPC `new_session` persists an empty session file immediately. Its own
+        // session picker hides untouched empties; mirror that instead of listing clutter.
+        return None;
     }
     if title.is_empty() {
         let cleaned = preview.trim();
@@ -774,6 +781,40 @@ pub fn omp_binary_info(omp_path: &str, home: &Path) -> (String, PathBuf, Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hides_empty_rpc_sessions_but_keeps_untitled_with_messages() {
+        let root = std::env::temp_dir().join(format!("nyx-empty-session-{}", std::process::id()));
+        let sessions = root.join("sessions").join("-workspace");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&sessions).unwrap();
+        let empty = sessions.join("empty.jsonl");
+        fs::write(
+            &empty,
+            [
+                r#"{"type":"title","v":1,"title":""}"#,
+                r#"{"type":"session","id":"empty-session","cwd":"/tmp/workspace"}"#,
+                r#"{"type":"custom","customType":"session_activation"}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        let with_message = sessions.join("message.jsonl");
+        fs::write(
+            &with_message,
+            [
+                r#"{"type":"title","v":1,"title":""}"#,
+                r#"{"type":"session","id":"chat-session","cwd":"/tmp/workspace"}"#,
+                r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"hello from omp"}]}}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        let rows = scan_sessions(&root);
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "hello from omp");
+    }
 
     #[test]
     fn recovers_session_messages_from_latest_leaf() {

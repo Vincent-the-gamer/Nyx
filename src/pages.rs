@@ -1,5 +1,5 @@
 //! Sessions, Models and Usage pages.
-use crate::app::{NyxApp, RpcKind, ToastKind};
+use crate::app::{Modal, NyxApp, RpcKind, ToastKind};
 use crate::backend::{
     self, format_compact, format_cost, format_int, format_size, Catalog, ModelInfo, SessionInfo,
 };
@@ -258,6 +258,7 @@ impl NyxApp {
         let mut provider_login: Option<(String, String)> = None;
         let mut account_logout: Option<(String, Value)> = None;
         let mut refresh_catalog = false;
+        let mut custom_provider_open = false;
         let query = self.models.query.clone();
         let mut new_query = query.clone();
         let provider_filter = self.models.provider_filter.clone();
@@ -472,6 +473,18 @@ impl NyxApp {
                                         ui.add_space(4.0);
                                         widgets::paragraph(ui, tr(lang, "Sign in to gateways and accounts omp can use. Browser, OAuth and key prompts appear as dialogs.", "登录 omp 可用的网关与账号。浏览器、OAuth 与密钥输入会以对话框呈现。", "登入 omp 可用的閘道與帳號。瀏覽器、OAuth 與金鑰輸入會以對話框呈現。"), 12.1, pal.muted, (inner_w - 4.0).max(160.0));
                                         ui.add_space(8.0);
+                                        if button_icon(
+                                            ui,
+                                            Some(Icon::Plus),
+                                            tr(lang, "Custom provider", "自定义提供商", "自訂供應商"),
+                                            ButtonKind::Secondary,
+                                            true,
+                                        )
+                                        .clicked()
+                                        {
+                                            custom_provider_open = true;
+                                        }
+                                        ui.add_space(7.0);
                                         ui.scope(|ui| {
                                             ui.spacing_mut().interact_size.y = 24.0;
                                             egui::Frame::new()
@@ -602,6 +615,9 @@ impl NyxApp {
         }
         if refresh_catalog {
             self.spawn_models_refresh(ctx);
+        }
+        if custom_provider_open {
+            self.modal = Some(Modal::CustomProvider(Box::default()));
         }
         if let Some((provider, id, name)) = model_pick {
             self.send_rpc(

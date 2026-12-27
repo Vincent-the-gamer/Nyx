@@ -1,12 +1,15 @@
-# Nyx
+<p align="center">
+  <img src="assets/icon.png" width="112" alt="Nyx logo">
+</p>
 
-### A nocturne for omp.
-
-**English** | [简体中文](README.zh-CN.md)
+<h1 align="center">Nyx</h1>
+<p align="center"><strong>A nocturne for omp.</strong></p>
+<p align="center"><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a></p>
 
 Nyx is a native desktop GUI for [oh-my-pi](https://github.com/can1357/oh-my-pi) (`omp`). One window manages real `omp --mode rpc-ui` workers — one workspace-bound process per worker, many sessions per worker — with no local server, WebView, or browser.
 
-![Nyx — Night Iris](assets/logo-preview.png)
+> [!WARNING]
+> Nyx is currently in **alpha** testing. Features and configuration may change, and you may encounter bugs; back up important work and use the **Testing** update channel to try pre-releases.
 
 ## Download and install
 
@@ -40,9 +43,9 @@ The same page also checks and installs `omp` updates through the configured `omp
 
 ## Using Nyx
 
-1. Pick a workspace and start a session. Choose a model or sign in to a provider from **Models**.
+1. Pick a workspace and start a session. Choose a model or sign in to a provider from **Models**. Use **Custom provider** there to add an OpenAI-compatible or Anthropic-compatible endpoint; Nyx writes it into `~/.omp/agent/models.yml` without touching other providers or comments.
 2. Add more workspaces as workers from **Workers**. Each worker keeps its own session list, branch, and omp process; Nyx runs as a single instance.
-3. Chat, queue messages, abort turns, run shell commands with `!`, and use `/` slash commands. The paperclip button (and typing `@`) opens the OS file picker: images become attachments, while other files are inserted as `@path` mentions. Use **Agents** for subagents and background jobs.
+3. Chat, queue messages, abort turns, run shell commands with `!`, and use `/` slash commands. The paperclip button (and typing `@`) opens the OS file picker: images become attachments, while other files are inserted as `@path` mentions. You can also paste copied images or files into the composer, or drag and drop them from the OS file manager. Use **Agents** for subagents and background jobs.
 4. Manage all omp settings and raw config files under **Settings**, and MCP servers, plugins, marketplace, skills, and credentials under **Integrations**.
 5. Tool approvals and option dialogs open directly in Nyx: click a single-choice option to submit. Multi-select dialogs keep an explicit Submit button.
 

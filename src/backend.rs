@@ -255,6 +255,194 @@ pub fn write_omp_file(agent_dir: &Path, name: &str, content: &str) -> Result<(),
     fs::write(&path, content).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomProviderModel {
+    pub id: String,
+    pub context_window: u64,
+    pub max_tokens: u64,
+    pub reasoning: bool,
+    pub vision: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct CustomProviderConfig {
+    pub id: String,
+    pub api: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub auth_none: bool,
+    pub models: Vec<CustomProviderModel>,
+}
+
+fn validate_custom_provider(cfg: &CustomProviderConfig) -> Result<(), String> {
+    let id = cfg.id.trim();
+    if id.is_empty() {
+        return Err("Provider ID is required".into());
+    }
+    if !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
+        return Err("Provider ID may only contain letters, numbers, '.', '_' and '-'".into());
+    }
+    if cfg.api != "openai-completions" && cfg.api != "anthropic-messages" {
+        return Err("Unsupported compatibility mode".into());
+    }
+    let base = cfg.base_url.trim();
+    if !(base.starts_with("https://") || base.starts_with("http://")) {
+        return Err("Base URL must start with http:// or https://".into());
+    }
+    if !cfg.auth_none && cfg.api_key.trim().is_empty() {
+        return Err("API key is required unless no authentication is selected".into());
+    }
+    if cfg.models.is_empty() {
+        return Err("At least one model ID is required".into());
+    }
+    if cfg.models.iter().any(|m| m.id.trim().is_empty()) {
+        return Err("Model IDs cannot be empty".into());
+    }
+    if cfg.models.iter().any(|m| m.context_window == 0 || m.max_tokens == 0) {
+        return Err("Context window and max output tokens must be positive".into());
+    }
+    Ok(())
+}
+
+fn custom_provider_yaml(cfg: &CustomProviderConfig) -> Vec<String> {
+    let id = cfg.id.trim();
+    let quote = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| format!("\"{}\"", s.replace('"', "\\\"")));
+    let mut out = vec![format!("  {id}:")];
+    out.push(format!("    baseUrl: {}", quote(cfg.base_url.trim())));
+    out.push(format!("    api: {}", cfg.api));
+    if cfg.auth_none {
+        out.push("    auth: none".into());
+    } else {
+        out.push(format!("    apiKey: {}", quote(cfg.api_key.trim())));
+    }
+    out.push("    models:".into());
+    for m in &cfg.models {
+        out.push(format!("      - id: {}", quote(m.id.trim())));
+        out.push(format!("        name: {}", quote(m.id.trim())));
+        out.push(format!("        reasoning: {}", m.reasoning));
+        out.push(format!("        input: [{}]", if m.vision { "text, image" } else { "text" }));
+        out.push("        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }".into());
+        out.push(format!("        contextWindow: {}", m.context_window));
+        out.push(format!("        maxTokens: {}", m.max_tokens));
+    }
+    out
+}
+
+fn provider_key_from_line(line: &str) -> Option<String> {
+    let trimmed = line.trim_end_matches('\r');
+    if !trimmed.starts_with("  ") || trimmed.starts_with("   ") {
+        return None;
+    }
+    let rest = &trimmed[2..];
+    let content = rest.trim_start();
+    if content.is_empty() || content.starts_with('#') || content.starts_with('-') {
+        return None;
+    }
+    let (key, _) = content.split_once(':')?;
+    let key = key.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
+    if key.is_empty() {
+        None
+    } else {
+        Some(key)
+    }
+}
+
+/// Insert a custom provider block under the top-level `providers:` key while keeping the
+/// rest of models.yml (including comments and other providers) intact.
+fn insert_custom_provider_yaml(existing: &str, cfg: &CustomProviderConfig) -> Result<String, String> {
+    validate_custom_provider(cfg)?;
+    let nl = if existing.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = existing.split('\n').map(|l| l.trim_end_matches('\r').to_string()).collect();
+    if lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    let block = custom_provider_yaml(cfg);
+    let mut providers_idx: Option<usize> = None;
+    for (i, line) in lines.iter().enumerate() {
+        if !line.starts_with("providers:") {
+            continue;
+        }
+        let rest = line["providers:".len()..].trim();
+        if rest.is_empty() || rest.starts_with('#') {
+            providers_idx = Some(i);
+            break;
+        }
+        if rest == "{}" {
+            lines[i] = "providers:".into();
+            providers_idx = Some(i);
+            break;
+        }
+        return Err("models.yml uses an inline providers mapping; edit it in Settings → Files".into());
+    }
+
+    let mut new_lines = Vec::with_capacity(lines.len() + block.len() + 2);
+    if let Some(idx) = providers_idx {
+        let mut scan_end = lines.len();
+        for (i, line) in lines.iter().enumerate().skip(idx + 1) {
+            let t = line.trim_end_matches('\r');
+            if !t.is_empty() && !t.starts_with(' ') && !t.starts_with('\t') && !t.trim_start().starts_with('#') {
+                scan_end = i;
+                break;
+            }
+        }
+        for line in &lines[idx + 1..scan_end] {
+            if let Some(key) = provider_key_from_line(line) {
+                if key.eq_ignore_ascii_case(cfg.id.trim()) {
+                    return Err(format!("Provider '{}' already exists in models.yml", cfg.id.trim()));
+                }
+            }
+        }
+        // Keep blank lines and column-0 comments attached to the following top-level key.
+        let mut end = scan_end;
+        while end > idx + 1 {
+            let t = lines[end - 1].trim();
+            if t.is_empty() || t.starts_with('#') {
+                end -= 1;
+            } else {
+                break;
+            }
+        }
+        new_lines.extend(lines[..end].iter().cloned());
+        new_lines.extend(block);
+        new_lines.extend(lines[end..].iter().cloned());
+    } else {
+        new_lines.extend(lines.iter().cloned());
+        if !new_lines.is_empty() && !new_lines.last().is_some_and(|l| l.trim().is_empty()) {
+            new_lines.push(String::new());
+        }
+        new_lines.push("providers:".into());
+        new_lines.extend(block);
+    }
+    Ok(format!("{}{}", new_lines.join(nl), nl))
+}
+
+pub fn save_custom_provider(agent_dir: &Path, cfg: &CustomProviderConfig) -> Result<PathBuf, String> {
+    validate_custom_provider(cfg)?;
+    fs::create_dir_all(agent_dir).map_err(|e| format!("create {}: {e}", agent_dir.display()))?;
+    let mut path = agent_dir.join("models.yml");
+    if !path.exists() && agent_dir.join("models.yaml").exists() {
+        path = agent_dir.join("models.yaml");
+    }
+    let existed = path.exists();
+    let existing = if existed {
+        fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?
+    } else {
+        String::new()
+    };
+    let updated = insert_custom_provider_yaml(&existing, cfg)?;
+    if existed {
+        if let Ok(prev) = fs::read(&path) {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("models.yml");
+            let _ = fs::write(agent_dir.join(format!("{name}.nyx.bak")), prev);
+        }
+    }
+    fs::write(&path, updated).map_err(|e| format!("write {}: {e}", path.display()))?;
+    Ok(path)
+}
+
 #[derive(Clone, Debug)]
 pub struct ModelInfo {
     pub provider: String,
@@ -655,6 +843,81 @@ pub fn read_attachment(path: &Path) -> Result<Attachment, String> {
     })
 }
 
+/// Encode straight-alpha RGBA pixels (e.g. an OS clipboard image) as a PNG attachment.
+pub fn attachment_from_rgba(width: usize, height: usize, rgba: &[u8], name: String) -> Result<Attachment, String> {
+    if width == 0 || height == 0 {
+        return Err("clipboard image is empty".into());
+    }
+    if rgba.len() != width * height * 4 {
+        return Err("clipboard image has invalid dimensions".into());
+    }
+    let img = image::RgbaImage::from_raw(width as u32, height as u32, rgba.to_vec())
+        .ok_or_else(|| "clipboard image has invalid dimensions".to_string())?;
+    let mut bytes = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .map_err(|e| format!("encode clipboard image: {e}"))?;
+    if bytes.len() > 12 * 1024 * 1024 {
+        return Err("image is larger than 12 MB".into());
+    }
+    Ok(Attachment {
+        name,
+        mime: "image/png".into(),
+        data: encode_base64(&bytes),
+    })
+}
+
+fn percent_decode_path(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Paths on the OS file clipboard are text lines (or `file://` URLs). Treat paste as a file
+/// operation only when every non-empty line resolves to an existing path.
+pub fn parse_pasted_paths(text: &str) -> Option<Vec<PathBuf>> {
+    let text = text.trim();
+    if text.is_empty() || text.starts_with("data:") {
+        return None;
+    }
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let mut s = raw.trim_matches(|c| c == '"' || c == '\'').to_string();
+        if let Some(rest) = s.strip_prefix("file://") {
+            let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+            s = percent_decode_path(rest);
+            #[cfg(windows)]
+            if s.starts_with('/') && s.as_bytes().get(2) == Some(&b':') {
+                s.remove(0);
+            }
+        }
+        let path = PathBuf::from(s);
+        if !path.is_file() {
+            return None;
+        }
+        out.push(path);
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
 pub fn format_compact(n: u64) -> String {
     if n >= 1_000_000_000 {
         format!("{:.1}B", n as f64 / 1e9)
@@ -855,5 +1118,68 @@ mod tests {
         assert_eq!(map.get("inlineToolDescriptors").unwrap(), &vec!["auto", "on", "off"]);
         assert!(!map.contains_key("colorBlindMode"));
         assert!(!map.contains_key("theme.dark"));
+    }
+
+    #[test]
+    fn parses_pasted_file_paths_and_encodes_clipboard_png() {
+        let path = std::env::temp_dir().join(format!("nyx-pasted-file-{}.png", std::process::id()));
+        fs::write(&path, [137u8, 80, 78, 71]).unwrap();
+        let quoted = format!("\"{}\"", path.display());
+        assert_eq!(parse_pasted_paths(&quoted), Some(vec![path.clone()]));
+        assert_eq!(parse_pasted_paths("just some prompt text"), None);
+        let _ = fs::remove_file(&path);
+        let rgba = vec![255u8; 2 * 2 * 4];
+        let att = attachment_from_rgba(2, 2, &rgba, "pasted.png".into()).unwrap();
+        assert_eq!(att.mime, "image/png");
+        assert_eq!(att.name, "pasted.png");
+        assert!(att.data.starts_with("iVBOR"));
+    }
+
+    #[test]
+    fn inserts_custom_provider_without_touching_existing_config() {
+        let existing = "# keep me\nproviders:\n  existing:\n    baseUrl: \"http://localhost:1234/v1\"\n    api: openai-completions\n    auth: none\n\n# trailing comment\nother:\n  value: 1\n";
+        let cfg = CustomProviderConfig {
+            id: "my-gateway".into(),
+            api: "openai-completions".into(),
+            base_url: "https://gateway.example/v1".into(),
+            api_key: "secret\"key".into(),
+            auth_none: false,
+            models: vec![CustomProviderModel {
+                id: "demo-model".into(),
+                context_window: 128000,
+                max_tokens: 8192,
+                reasoning: true,
+                vision: true,
+            }],
+        };
+        let updated = insert_custom_provider_yaml(existing, &cfg).unwrap();
+        assert!(updated.starts_with("# keep me\nproviders:\n  existing:\n"));
+        assert!(updated.contains("  my-gateway:\n    baseUrl: \"https://gateway.example/v1\"\n    api: openai-completions\n    apiKey: \"secret\\\"key\"\n"));
+        assert!(updated.contains("      - id: \"demo-model\"\n        name: \"demo-model\"\n        reasoning: true\n        input: [text, image]\n"));
+        assert!(updated.contains("        contextWindow: 128000\n        maxTokens: 8192\n\n# trailing comment\nother:\n"));
+        assert!(insert_custom_provider_yaml(&updated, &cfg).unwrap_err().contains("already exists"));
+    }
+
+    #[test]
+    fn creates_providers_section_and_anthropic_no_auth_entry() {
+        let cfg = CustomProviderConfig {
+            id: "claude-proxy".into(),
+            api: "anthropic-messages".into(),
+            base_url: "http://127.0.0.1:8080".into(),
+            api_key: String::new(),
+            auth_none: true,
+            models: vec![CustomProviderModel {
+                id: "claude-demo".into(),
+                context_window: 200000,
+                max_tokens: 16384,
+                reasoning: false,
+                vision: false,
+            }],
+        };
+        let updated = insert_custom_provider_yaml("models:\n  x: 1\n", &cfg).unwrap();
+        assert!(updated.contains("models:\n  x: 1\n\nproviders:\n  claude-proxy:\n"));
+        assert!(updated.contains("    baseUrl: \"http://127.0.0.1:8080\"\n    api: anthropic-messages\n    auth: none\n"));
+        assert!(updated.contains("        input: [text]\n"));
+        assert!(!updated.contains("apiKey:"));
     }
 }

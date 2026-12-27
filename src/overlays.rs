@@ -1,7 +1,8 @@
 //! Interview-style overlays: popovers (model / thinking / approval / goal / workspace),
 //! modals, extension UI requests, and toasts.
 use crate::app::{
-    AskDraft, AskOption, ConfirmAction, FormField, FormKind, Modal, NyxApp, PaletteAction, PaletteModal, PickerMode, PopoverKind, PromptAction, Toast, ToastKind, UiModal,
+    AskDraft, AskOption, ConfirmAction, CustomProviderApi, FormField, FormKind, Modal, NyxApp,
+    PaletteAction, PaletteModal, PickerMode, PopoverKind, PromptAction, Toast, ToastKind, UiModal,
 };
 use crate::backend::{self};
 use crate::i18n::{approval_desc, approval_label, thinking_label, tr, Lang};
@@ -1065,6 +1066,7 @@ impl NyxApp {
             Modal::Ui(_) => (540.0, 20.0),
             Modal::Palette(_) => (620.0, 12.0),
             Modal::Link(_) => (540.0, 20.0),
+            Modal::CustomProvider(_) => (620.0, 20.0),
         };
         let frame = egui::Frame::new()
             .fill(Color32::from_rgb(14, 13, 22))
@@ -1195,6 +1197,250 @@ impl NyxApp {
                                 }
                                 if button(ui, tr(lang, "Close", "关闭", "關閉"), ButtonKind::Ghost, true).clicked() {
                                     keep = false;
+                                }
+                            });
+                        });
+                    }
+                    Modal::CustomProvider(m) => {
+                        modal_header(
+                            ui,
+                            &pal,
+                            Icon::Plus,
+                            tr(lang, "Custom provider", "自定义提供商", "自訂供應商"),
+                            "",
+                        );
+                        ui.add_space(6.0);
+                        widgets::paragraph(
+                            ui,
+                            tr(
+                                lang,
+                                "Writes a provider block into ~/.omp/agent/models.yml. Existing providers and comments are preserved.",
+                                "将提供商配置写入 ~/.omp/agent/models.yml，并保留已有提供商与注释。",
+                                "將供應商設定寫入 ~/.omp/agent/models.yml，並保留既有供應商與註解。",
+                            ),
+                            11.8,
+                            pal.muted,
+                            modal_w - 46.0,
+                        );
+                        ui.add_space(10.0);
+                        let form_w = modal_w - 46.0;
+                        ScrollArea::vertical()
+                            .id_salt("custom-provider-form")
+                            .max_height((ctx.content_rect().height() - 250.0).clamp(260.0, 560.0))
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.set_width(form_w);
+                                custom_provider_field(
+                                    ui,
+                                    &pal,
+                                    tr(lang, "Provider ID", "提供商 ID", "供應商 ID"),
+                                    &mut m.id,
+                                    "my-gateway",
+                                    false,
+                                    false,
+                                    form_w,
+                                );
+                                ui.add_space(8.0);
+                                ui.add(egui::Label::new(RichText::new(tr(lang, "Compatibility", "兼容协议", "相容協定")).size(11.5).color(pal.muted)));
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    if button(
+                                        ui,
+                                        tr(lang, "OpenAI Compatible", "OpenAI 兼容", "OpenAI 相容"),
+                                        if m.api == CustomProviderApi::OpenAiCompatible { ButtonKind::Primary } else { ButtonKind::Secondary },
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        m.api = CustomProviderApi::OpenAiCompatible;
+                                    }
+                                    if button(
+                                        ui,
+                                        tr(lang, "Anthropic Compatible", "Anthropic 兼容", "Anthropic 相容"),
+                                        if m.api == CustomProviderApi::AnthropicCompatible { ButtonKind::Primary } else { ButtonKind::Secondary },
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        m.api = CustomProviderApi::AnthropicCompatible;
+                                    }
+                                    ui.add(egui::Label::new(
+                                        RichText::new(m.api.api_value())
+                                            .font(pal.mono(10.2))
+                                            .color(pal.dim),
+                                    ));
+                                });
+                                ui.add_space(8.0);
+                                custom_provider_field(
+                                    ui,
+                                    &pal,
+                                    tr(lang, "Base URL", "Base URL", "Base URL"),
+                                    &mut m.base_url,
+                                    "https://api.example.com/v1",
+                                    false,
+                                    false,
+                                    form_w,
+                                );
+                                ui.add_space(8.0);
+                                custom_provider_field(
+                                    ui,
+                                    &pal,
+                                    tr(lang, "API key", "API Key", "API Key"),
+                                    &mut m.api_key,
+                                    tr(lang, "Leave empty for local endpoints", "本地端点可留空", "本機端點可留空"),
+                                    true,
+                                    false,
+                                    form_w,
+                                );
+                                ui.add_space(5.0);
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::Label::new(
+                                        RichText::new(tr(lang, "No authentication (local endpoint)", "无需认证（本地端点）", "無需認證（本機端點）"))
+                                            .size(11.5)
+                                            .color(pal.muted),
+                                    ));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let _ = switch(ui, &mut m.no_auth, true);
+                                    });
+                                });
+                                ui.add_space(8.0);
+                                custom_provider_field(
+                                    ui,
+                                    &pal,
+                                    tr(lang, "Model IDs", "模型 ID", "模型 ID"),
+                                    &mut m.model_ids,
+                                    tr(lang, "One per line or comma separated", "每行一个或用逗号分隔", "每行一個或以逗號分隔"),
+                                    false,
+                                    true,
+                                    form_w,
+                                );
+                                ui.add_space(8.0);
+                                let half = ((form_w - 8.0) / 2.0).max(120.0);
+                                ui.horizontal(|ui| {
+                                    ui.allocate_ui_with_layout(Vec2::new(half, 0.0), Layout::top_down(Align::Min), |ui| {
+                                        ui.set_width(half);
+                                        custom_provider_field(
+                                            ui,
+                                            &pal,
+                                            tr(lang, "Context window", "上下文窗口", "上下文視窗"),
+                                            &mut m.context_window,
+                                            "128000",
+                                            false,
+                                            false,
+                                            half,
+                                        );
+                                    });
+                                    ui.add_space(8.0);
+                                    ui.allocate_ui_with_layout(Vec2::new(half, 0.0), Layout::top_down(Align::Min), |ui| {
+                                        ui.set_width(half);
+                                        custom_provider_field(
+                                            ui,
+                                            &pal,
+                                            tr(lang, "Max output tokens", "最大输出 Token", "最大輸出 Token"),
+                                            &mut m.max_tokens,
+                                            "8192",
+                                            false,
+                                            false,
+                                            half,
+                                        );
+                                    });
+                                });
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::Label::new(RichText::new(tr(lang, "Reasoning model", "推理模型", "推理模型")).size(11.5).color(pal.muted)));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let _ = switch(ui, &mut m.reasoning, true);
+                                    });
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::Label::new(RichText::new(tr(lang, "Image input", "支持图片输入", "支援圖片輸入")).size(11.5).color(pal.muted)));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let _ = switch(ui, &mut m.vision, true);
+                                    });
+                                });
+                            });
+                        if let Some(e) = &m.error {
+                            ui.add_space(6.0);
+                            ui.add(egui::Label::new(RichText::new(e).size(11.5).color(pal.red)));
+                        }
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let save_now = button(
+                                    ui,
+                                    tr(lang, "Save provider", "保存提供商", "儲存供應商"),
+                                    ButtonKind::Primary,
+                                    true,
+                                )
+                                .clicked();
+                                if button(ui, tr(lang, "Cancel", "取消", "取消"), ButtonKind::Ghost, true).clicked() {
+                                    keep = false;
+                                }
+                                if save_now {
+                                    let id = m.id.trim().to_string();
+                                    let base_url = m.base_url.trim().to_string();
+                                    let api_key = m.api_key.trim().to_string();
+                                    let models: Vec<crate::backend::CustomProviderModel> = m
+                                        .model_ids
+                                        .split([',', '\n'])
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(|id| crate::backend::CustomProviderModel {
+                                            id: id.to_string(),
+                                            context_window: m.context_window.trim().parse().unwrap_or(0),
+                                            max_tokens: m.max_tokens.trim().parse().unwrap_or(0),
+                                            reasoning: m.reasoning,
+                                            vision: m.vision,
+                                        })
+                                        .collect();
+                                    let err = if id.is_empty() {
+                                        Some(tr(lang, "Provider ID is required.", "提供商 ID 不能为空。", "供應商 ID 不能為空。").to_string())
+                                    } else if !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
+                                        Some(tr(lang, "Provider ID may only contain letters, numbers, '.', '_' and '-'.", "提供商 ID 只能包含字母、数字、'.'、'_' 和 '-'。", "供應商 ID 只能包含字母、數字、'.'、'_' 和 '-'。").to_string())
+                                    } else if !(base_url.starts_with("https://") || base_url.starts_with("http://")) {
+                                        Some(tr(lang, "Base URL must start with http:// or https://.", "Base URL 必须以 http:// 或 https:// 开头。", "Base URL 必須以 http:// 或 https:// 開頭。").to_string())
+                                    } else if !m.no_auth && api_key.is_empty() {
+                                        Some(tr(lang, "API key is required unless no authentication is selected.", "API Key 不能为空，除非勾选了无需认证。", "API Key 不能為空，除非勾選了無需認證。").to_string())
+                                    } else if models.is_empty() || models.iter().any(|x| x.id.is_empty()) {
+                                        Some(tr(lang, "At least one model ID is required.", "至少需要填写一个模型 ID。", "至少需要填寫一個模型 ID。").to_string())
+                                    } else if models.iter().any(|x| x.context_window == 0 || x.max_tokens == 0) {
+                                        Some(tr(lang, "Context window and max output tokens must be positive numbers.", "上下文窗口和最大输出 Token 必须是正整数。", "上下文視窗和最大輸出 Token 必須是正整數。").to_string())
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(e) = err {
+                                        m.error = Some(e);
+                                    } else {
+                                        let cfg = backend::CustomProviderConfig {
+                                            id,
+                                            api: m.api.api_value().to_string(),
+                                            base_url,
+                                            api_key,
+                                            auth_none: m.no_auth,
+                                            models,
+                                        };
+                                        match backend::save_custom_provider(&self.agent_dir, &cfg) {
+                                            Ok(path) => {
+                                                m.error = None;
+                                                keep = false;
+                                                self.models.catalog = None;
+                                                self.models.error = None;
+                                                self.spawn_models_refresh(ctx);
+                                                if self.settings.file_name == "models.yml" || self.settings.file_name == "models.yaml" {
+                                                    self.settings.file_doc = None;
+                                                    self.settings.file_content.clear();
+                                                    self.settings.file_original.clear();
+                                                    self.settings.file_loading = false;
+                                                    self.spawn_file_read(ctx, self.settings.file_name.clone());
+                                                }
+                                                self.toast(
+                                                    format!("{}: {}", tr(lang, "Custom provider saved", "自定义提供商已保存", "自訂供應商已儲存"), path.display()),
+                                                    ToastKind::Success,
+                                                );
+                                            }
+                                            Err(e) => m.error = Some(e),
+                                        }
+                                    }
                                 }
                             });
                         });
@@ -1503,6 +1749,57 @@ fn pop_group_label(ui: &mut Ui, pal: &Palette, text: &str) {
     ui.add_space(6.0);
     widgets::eyebrow(ui, text, pal.dim);
     ui.add_space(2.0);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn custom_provider_field(
+    ui: &mut Ui,
+    pal: &Palette,
+    label: &str,
+    value: &mut String,
+    hint: &str,
+    password: bool,
+    multiline: bool,
+    width: f32,
+) {
+    ui.add(egui::Label::new(RichText::new(label).size(11.5).color(pal.muted)));
+    ui.add_space(4.0);
+    egui::Frame::new()
+        .fill(Color32::from_rgb(10, 9, 16))
+        .stroke(Stroke::new(1.0, pal.line))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(if multiline {
+            Margin::symmetric(10, 8)
+        } else {
+            Margin { left: 10, right: 10, top: 8, bottom: 4 }
+        })
+        .show(ui, |ui| {
+            let edit_w = (width - 22.0).max(80.0);
+            ui.set_width(edit_w);
+            if multiline {
+                ui.add(
+                    TextEdit::multiline(value)
+                        .id(Id::unique(("nyx-custom-provider-field", label)))
+                        .frame(egui::Frame::NONE)
+                        .desired_rows(3)
+                        .desired_width(edit_w)
+                        .font(pal.body(13.0))
+                        .hint_text(RichText::new(hint).size(12.4).color(pal.dim))
+                        .text_color(pal.text),
+                );
+            } else {
+                ui.add(
+                    TextEdit::singleline(value)
+                        .id(Id::unique(("nyx-custom-provider-field", label)))
+                        .frame(egui::Frame::NONE)
+                        .desired_width(edit_w)
+                        .font(pal.body(13.0))
+                        .password(password)
+                        .hint_text(RichText::new(hint).size(12.4).color(pal.dim))
+                        .text_color(pal.text),
+                );
+            }
+        });
 }
 
 fn modal_header(ui: &mut Ui, pal: &Palette, icon: Icon, title: &str, sub: &str) {

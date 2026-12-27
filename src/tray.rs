@@ -96,7 +96,7 @@ fn tray_icon_image() -> Result<tray_icon::Icon, String> {
             .map_err(|e| format!("decode tray icon: {e}"))?
             .to_rgba8();
         let (w, h) = img.dimensions();
-        return tray_icon::Icon::from_rgba(img.into_raw(), w, h).map_err(|e| format!("build tray icon: {e}"));
+        tray_icon::Icon::from_rgba(img.into_raw(), w, h).map_err(|e| format!("build tray icon: {e}"))
     }
     #[cfg(not(target_os = "macos"))]
     {

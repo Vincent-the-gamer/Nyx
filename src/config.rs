@@ -138,9 +138,18 @@ pub fn nyx_dir() -> PathBuf {
     home_dir().join(".nyx")
 }
 
-/// Neutral default workspace for a fresh launch: the OS temp directory, matching omp's
-/// terminal default instead of inheriting the directory Nyx happened to be launched from.
+/// Neutral default workspace for a fresh launch, matching omp's terminal default instead of
+/// inheriting the directory Nyx happened to be launched from. omp uses `/tmp` on Unix
+/// (macOS exposes it as `/private/tmp`), not macOS's per-user sandboxed `TMPDIR`; Windows
+/// uses its system temp directory.
 pub fn default_workspace() -> PathBuf {
+    #[cfg(unix)]
+    {
+        let tmp = PathBuf::from("/tmp");
+        if tmp.is_dir() {
+            return tmp;
+        }
+    }
     let temp = std::env::temp_dir();
     if temp.is_dir() {
         temp
@@ -202,6 +211,28 @@ pub fn resolve_omp(override_path: &str, home: &Path) -> String {
     } else {
         custom.into()
     }
+}
+
+/// True when omp is managed by Homebrew. Such installs must be updated through
+/// `brew update && brew upgrade omp`; running `omp update` would bypass Homebrew.
+pub fn is_homebrew_omp(omp_path: &str) -> bool {
+    let path = Path::new(omp_path.trim());
+    if path.as_os_str().is_empty() {
+        return false;
+    }
+    if homebrew_path_hint(path) {
+        return true;
+    }
+    fs::canonicalize(path)
+        .map(|real| homebrew_path_hint(&real))
+        .unwrap_or(false)
+}
+
+fn homebrew_path_hint(path: &Path) -> bool {
+    let text = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    text.starts_with("/opt/homebrew/")
+        || text.starts_with("/home/linuxbrew/")
+        || text.contains("/cellar/")
 }
 
 /// Find a git branch by walking up from `cwd` and reading `.git/HEAD` (also handles worktrees).
@@ -266,8 +297,24 @@ mod tests {
     }
 
     #[test]
-    fn default_workspace_is_temp_dir() {
+    fn default_workspace_matches_omp_platform_default() {
+        #[cfg(unix)]
+        assert_eq!(default_workspace(), PathBuf::from("/tmp"));
+        #[cfg(windows)]
         assert_eq!(default_workspace(), std::env::temp_dir());
+    }
+
+    #[test]
+    fn detects_homebrew_managed_omp_paths() {
+        assert!(homebrew_path_hint(Path::new("/opt/homebrew/bin/omp")));
+        assert!(homebrew_path_hint(Path::new(
+            "/usr/local/Cellar/omp/19.8.14/bin/omp"
+        )));
+        assert!(homebrew_path_hint(Path::new(
+            "/home/linuxbrew/.linuxbrew/Cellar/omp/19.8.14/bin/omp"
+        )));
+        assert!(!homebrew_path_hint(Path::new("/usr/local/bin/omp")));
+        assert!(!homebrew_path_hint(Path::new("/tmp/omp")));
     }
 
     #[test]

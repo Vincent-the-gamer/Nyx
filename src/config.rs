@@ -138,6 +138,60 @@ pub fn nyx_dir() -> PathBuf {
     home_dir().join(".nyx")
 }
 
+/// Why a workspace folder could not be opened before starting an omp worker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkspaceAccessError {
+    Missing(PathBuf),
+    NotDirectory(PathBuf),
+    Denied(PathBuf),
+    Unreadable { path: PathBuf, reason: String },
+}
+
+/// Verify that a workspace can actually be read before spawning `omp`.
+///
+/// On macOS, opening a folder inside Downloads/Desktop/Documents is what raises the TCC
+/// consent dialog, and the `read_dir` call blocks until the user answers. Running this once,
+/// in the worker-start thread and before any other workspace access, keeps macOS from
+/// stacking one prompt per child process (`omp`, `git`) or per background probe. If the user
+/// denies access we return an error and never start the worker, so nothing retries the
+/// protected folder automatically.
+pub fn ensure_workspace_accessible(cwd: &Path) -> Result<(), WorkspaceAccessError> {
+    let meta = match fs::metadata(cwd) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(WorkspaceAccessError::Missing(cwd.to_path_buf()));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Err(WorkspaceAccessError::Denied(cwd.to_path_buf()));
+        }
+        Err(e) => {
+            return Err(WorkspaceAccessError::Unreadable {
+                path: cwd.to_path_buf(),
+                reason: e.to_string(),
+            });
+        }
+    };
+    if !meta.is_dir() {
+        return Err(WorkspaceAccessError::NotDirectory(cwd.to_path_buf()));
+    }
+    #[cfg(target_os = "macos")]
+    match fs::read_dir(cwd) {
+        Ok(mut entries) => {
+            let _ = entries.next();
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Err(WorkspaceAccessError::Denied(cwd.to_path_buf()));
+        }
+        Err(e) => {
+            return Err(WorkspaceAccessError::Unreadable {
+                path: cwd.to_path_buf(),
+                reason: e.to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Neutral default workspace for a fresh launch, matching omp's terminal default instead of
 /// inheriting the directory Nyx happened to be launched from. omp uses `/tmp` on Unix
 /// (macOS exposes it as `/private/tmp`), not macOS's per-user sandboxed `TMPDIR`; Windows
@@ -315,6 +369,25 @@ mod tests {
         )));
         assert!(!homebrew_path_hint(Path::new("/usr/local/bin/omp")));
         assert!(!homebrew_path_hint(Path::new("/tmp/omp")));
+    }
+
+    #[test]
+    fn workspace_preflight_reports_missing_paths() {
+        let missing = std::env::temp_dir().join(format!("nyx-missing-workspace-{}", std::process::id()));
+        assert!(matches!(
+            ensure_workspace_accessible(&missing),
+            Err(WorkspaceAccessError::Missing(_))
+        ));
+        assert!(ensure_workspace_accessible(&std::env::temp_dir()).is_ok());
+    }
+
+    #[test]
+    fn rejects_regular_files_as_workspaces() {
+        let file = std::env::temp_dir().join(format!("nyx-workspace-file-{}.tmp", std::process::id()));
+        fs::write(&file, b"not a folder").unwrap();
+        let result = ensure_workspace_accessible(&file);
+        let _ = fs::remove_file(&file);
+        assert!(matches!(result, Err(WorkspaceAccessError::NotDirectory(_))));
     }
 
     #[test]

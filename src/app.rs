@@ -423,6 +423,53 @@ pub struct LinkModal {
     pub body: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CustomProviderApi {
+    OpenAiCompatible,
+    AnthropicCompatible,
+}
+
+impl CustomProviderApi {
+    pub fn api_value(self) -> &'static str {
+        match self {
+            Self::OpenAiCompatible => "openai-completions",
+            Self::AnthropicCompatible => "anthropic-messages",
+        }
+    }
+}
+
+pub struct CustomProviderModal {
+    pub id: String,
+    pub api: CustomProviderApi,
+    pub base_url: String,
+    pub api_key: String,
+    pub no_auth: bool,
+    pub model_ids: String,
+    pub context_window: String,
+    pub max_tokens: String,
+    pub reasoning: bool,
+    pub vision: bool,
+    pub error: Option<String>,
+}
+
+impl Default for CustomProviderModal {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            api: CustomProviderApi::OpenAiCompatible,
+            base_url: String::new(),
+            api_key: String::new(),
+            no_auth: false,
+            model_ids: String::new(),
+            context_window: "128000".into(),
+            max_tokens: "8192".into(),
+            reasoning: false,
+            vision: false,
+            error: None,
+        }
+    }
+}
+
 pub struct UiModal {
     pub req: Value,
     pub id: String,
@@ -555,6 +602,7 @@ pub enum Modal {
     Ui(Box<UiModal>),
     Palette(PaletteModal),
     Link(LinkModal),
+    CustomProvider(Box<CustomProviderModal>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -616,6 +664,7 @@ pub struct NyxApp {
     pub attachments: Vec<Attachment>,
     pub slash_dismissed: bool,
     pub slash_index: usize,
+    pub slash_scroll_to_selected: bool,
     pub picker: PickerState,
     pub prediction: PredictionState,
     pub extension_widgets: Vec<ExtensionWidget>,
@@ -814,6 +863,7 @@ impl NyxApp {
             attachments: Vec::new(),
             slash_dismissed: false,
             slash_index: 0,
+            slash_scroll_to_selected: false,
             picker: PickerState::default(),
             prediction: PredictionState::default(),
             extension_widgets: Vec::new(),
@@ -5766,6 +5816,7 @@ impl NyxApp {
                     let items = self.slash_items();
                     if !items.is_empty() {
                         let idx = self.slash_index.min(items.len().saturating_sub(1));
+                        let scroll_to_selected = self.slash_scroll_to_selected;
                         let mut pick: Option<String> = None;
                         egui::Frame::new()
                             .fill(Color32::from_rgb(13, 12, 21))
@@ -5781,14 +5832,16 @@ impl NyxApp {
                                     });
                                 });
                                 ui.add_space(3.0);
+                                let palette_h = (ctx.content_rect().height() * 0.38).clamp(240.0, 360.0);
                                 ScrollArea::vertical()
                                     .id_salt("nyx-slash-palette")
-                                    .max_height(306.0)
-                                    .auto_shrink([false, false])
+                                    .max_height(palette_h)
+                                    .min_scrolled_height(palette_h)
+                                    .auto_shrink([false, true])
                                     .show(ui, |ui| {
                                         for (i, (name, desc, source)) in items.iter().enumerate() {
                                             let resp = slash_row(ui, &pal, name, desc, source, i == idx, content_w - 12.0);
-                                            if i == idx {
+                                            if i == idx && scroll_to_selected {
                                                 ui.scroll_to_rect(resp.rect, Some(Align::Center));
                                             }
                                             if resp.clicked() {
@@ -5797,6 +5850,7 @@ impl NyxApp {
                                         }
                                     });
                             });
+                        self.slash_scroll_to_selected = false;
                         if let Some(name) = pick {
                             self.composer = format!("/{name} ");
                             self.slash_index = 0;
@@ -5831,7 +5885,16 @@ impl NyxApp {
 
                 // Main composer frame
                 let focus_t = ctx.animate_bool_with_time(Id::unique("nyx-composer-focus"), self.composer_focused, 0.14);
-                let border = blend(pal.line_strong, alpha(pal.accent, 190), focus_t);
+                let drop_t = ctx.animate_bool_with_time(
+                    Id::unique("nyx-composer-drop"),
+                    ctx.input(|i| !i.raw.hovered_files.is_empty()),
+                    0.12,
+                );
+                let border = blend(
+                    blend(pal.line_strong, alpha(pal.accent, 190), focus_t),
+                    alpha(pal.accent2, 225),
+                    drop_t,
+                );
                 let frame_resp = egui::Frame::new()
                     .fill(Color32::from_rgb(17, 16, 27))
                     .stroke(Stroke::new(1.0, border))
@@ -6111,10 +6174,12 @@ impl NyxApp {
                     Act::SlashUp => {
                         let len = self.slash_items().len().max(1);
                         self.slash_index = (self.slash_index + len - 1) % len;
+                        self.slash_scroll_to_selected = true;
                     }
                     Act::SlashDown => {
                         let len = self.slash_items().len().max(1);
                         self.slash_index = (self.slash_index + 1) % len;
+                        self.slash_scroll_to_selected = true;
                     }
                     Act::SlashPick => {
                         let items = self.slash_items();
@@ -6182,6 +6247,90 @@ impl NyxApp {
                 TextEdit::store_state(ctx, id, state);
             }
             self.composer_cursor = pos;
+        }
+
+        // Files and images pasted from the OS clipboard are intercepted before TextEdit so
+        // base64 data or path text never ends up in the prompt.
+        let mut pasted_paths: Vec<PathBuf> = Vec::new();
+        let mut pasted_images: Vec<std::sync::Arc<egui::ColorImage>> = Vec::new();
+        let mut pasted_data_urls: Vec<String> = Vec::new();
+        ctx.input_mut(|i| {
+            i.events.retain(|ev| match ev {
+                egui::Event::PasteImage(img) => {
+                    pasted_images.push(img.clone());
+                    false
+                }
+                egui::Event::Paste(text) => {
+                    if text.starts_with("data:image/") {
+                        pasted_data_urls.push(text.clone());
+                        false
+                    } else if let Some(paths) = backend::parse_pasted_paths(text) {
+                        pasted_paths.extend(paths);
+                        false
+                    } else {
+                        true
+                    }
+                }
+                _ => true,
+            });
+        });
+        if !pasted_paths.is_empty() {
+            self.handle_picked_files(ctx, pasted_paths);
+        }
+        let mut paste_over_limit = false;
+        for url in pasted_data_urls {
+            if let Some((head, b64)) = url.split_once(',') {
+                let mime = head.trim_start_matches("data:").split(';').next().unwrap_or("image/png");
+                if self.attachments.len() < 4 {
+                    self.attachments.push(Attachment {
+                        name: format!("pasted-{}.png", self.attachments.len() + 1),
+                        mime: mime.to_string(),
+                        data: b64.to_string(),
+                    });
+                } else {
+                    paste_over_limit = true;
+                }
+            }
+        }
+        for img in pasted_images {
+            if self.attachments.len() >= 4 {
+                paste_over_limit = true;
+                continue;
+            }
+            let [w, h] = img.resolution();
+            let mut rgba = Vec::with_capacity(w * h * 4);
+            for px in img.pixels() {
+                rgba.extend_from_slice(&px.to_srgba_unmultiplied());
+            }
+            match backend::attachment_from_rgba(
+                w,
+                h,
+                &rgba,
+                format!("pasted-{}.png", self.attachments.len() + 1),
+            ) {
+                Ok(att) => self.attachments.push(att),
+                Err(e) => self.toast(e, ToastKind::Error),
+            }
+        }
+        if paste_over_limit {
+            self.toast(
+                tr(lang, "At most 4 images per message", "每条消息最多 4 张图片", "每則訊息最多 4 張圖片"),
+                ToastKind::Warning,
+            );
+        }
+        // Native OS drag & drop: images become attachments, other files become @mentions.
+        if self.modal.is_none() && self.session.is_some() && !self.chat.closed {
+            let dropped: Vec<PathBuf> = ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|f| f.path().to_path_buf())
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .collect()
+            });
+            if !dropped.is_empty() {
+                self.handle_picked_files(ctx, dropped);
+            }
         }
 
         let line_count = self.composer.matches('\n').count() + 1;
@@ -6282,6 +6431,7 @@ impl NyxApp {
             self.prediction.changed_at = Some(Instant::now());
             self.slash_dismissed = false;
             self.slash_index = 0;
+            self.slash_scroll_to_selected = true;
         }
         if let Some(range) = output.cursor_range {
             self.composer_cursor = usize::from(range.primary.index).min(composer_chars_now);
@@ -6304,36 +6454,7 @@ impl NyxApp {
                 self.open_attachment_picker(ctx);
             }
         }
-        // Clipboard image paste.
-        let pasted_images = ctx.input(|i| {
-            i.events.iter().any(|e| match e {
-                egui::Event::Paste(text) => text.starts_with("data:image/"),
-                _ => false,
-            })
-        });
-        if pasted_images {
-            // Data URLs from clipboard are not written to disk; keep a temp file so read_attachment
-            // can normalize them without growing a second decoder.
-            if let Some(url) = ctx.input(|i| {
-                i.events.iter().find_map(|e| match e {
-                    egui::Event::Paste(text) if text.starts_with("data:image/") => Some(text.clone()),
-                    _ => None,
-                })
-            }) {
-                if let Some((head, b64)) = url.split_once(',') {
-                    let mime = head.trim_start_matches("data:").split(';').next().unwrap_or("image/png");
-                    if self.attachments.len() < 4 {
-                        self.attachments.push(Attachment {
-                            name: format!("pasted-{}", self.attachments.len() + 1),
-                            mime: mime.to_string(),
-                            data: b64.to_string(),
-                        });
-                    } else {
-                        self.toast(tr(lang, "At most 4 images per message", "每条消息最多 4 张图片", "每則訊息最多 4 張圖片"), ToastKind::Warning);
-                    }
-                }
-            }
-        }
+        // File/image clipboard paste and native drop are handled before TextEdit above.
 
         // Smooth caret overlay (native cursor is disabled in theme).
         if focused {
@@ -6851,6 +6972,67 @@ impl Drop for NyxApp {
 // eframe App
 // ----------------------------------------------------------------------
 impl eframe::App for NyxApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let composer_focused = ctx.memory(|m| m.has_focus(Id::unique("nyx-composer-input")));
+        let composer_can_attach = self.view == View::Chat
+            && self.modal.is_none()
+            && self.session.is_some()
+            && !self.chat.closed;
+        let mut kept = Vec::with_capacity(raw_input.events.len());
+        let mut pasted_files: Vec<PathBuf> = Vec::new();
+        for ev in raw_input.events.drain(..) {
+            if let egui::Event::Key { key, pressed: true, modifiers, .. } = &ev {
+                if modifiers.command_only() {
+                    match key {
+                        Key::X => {
+                            kept.push(egui::Event::Cut);
+                            continue;
+                        }
+                        Key::C => {
+                            kept.push(egui::Event::Copy);
+                            continue;
+                        }
+                        Key::V => {
+                            if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                                let files = clipboard.get().file_list().ok().filter(|v| !v.is_empty());
+                                if let Some(files) = files {
+                                    if composer_focused && composer_can_attach {
+                                        pasted_files.extend(files);
+                                    } else if !composer_focused {
+                                        let text = files
+                                            .iter()
+                                            .map(|p| p.to_string_lossy().to_string())
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        kept.push(egui::Event::Paste(text));
+                                    }
+                                } else if let Ok(text) = clipboard.get().text() {
+                                    let text = text.replace("\r\n", "\n");
+                                    if !text.is_empty() {
+                                        kept.push(egui::Event::Paste(text));
+                                    }
+                                } else if let Ok(img) = clipboard.get().image() {
+                                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                                        [img.width, img.height],
+                                        &img.bytes,
+                                    );
+                                    kept.push(egui::Event::PasteImage(std::sync::Arc::new(image)));
+                                }
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            kept.push(ev);
+        }
+        raw_input.events = kept;
+        if !pasted_files.is_empty() {
+            self.handle_picked_files(ctx, pasted_files);
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // eframe runs `logic` (not `ui`) while the window is hidden. Tray clicks, menu
         // actions, second-instance signals and macOS Dock reopens must be handled here or

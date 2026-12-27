@@ -8,7 +8,7 @@ use eframe::egui;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, Once, OnceLock};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tray_icon::{TrayIcon, TrayIconBuilder};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayAction {
@@ -119,16 +119,6 @@ fn ensure_handlers() {
                 request_repaint();
             }
         })));
-
-        let click_tx = channel().0.clone();
-        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-            if let TrayIconEvent::Click { button, button_state, .. } = event {
-                if button == MouseButton::Left && button_state == MouseButtonState::Up {
-                    let _ = click_tx.send(TrayAction::Show);
-                    request_repaint();
-                }
-            }
-        }));
     });
 }
 
@@ -176,12 +166,12 @@ pub fn init(ctx: &egui::Context, lang: Lang) -> Result<TrayHandle, String> {
     .map_err(|e| format!("build tray menu: {e}"))?;
 
     let icon = tray_icon_image()?;
-    // All platforms share the same menu and click behaviour: left click restores the window,
-    // right click opens the tray menu.
+    // Both left and right click open the tray menu; restoring the window is an explicit
+    // "Show Nyx" menu action so a left click never changes window visibility unexpectedly.
     let mut builder = TrayIconBuilder::new()
         .with_tooltip("Nyx")
         .with_menu(Box::new(menu.clone()))
-        .with_menu_on_left_click(false)
+        .with_menu_on_left_click(true)
         .with_menu_on_right_click(true);
     #[cfg(target_os = "macos")]
     {

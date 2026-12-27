@@ -1978,6 +1978,7 @@ dependencies = [
 name = "nyx"
 version = "0.1.0-alpha.3"
 dependencies = [
+ "arboard",
  "chrono",
  "eframe",
  "image",

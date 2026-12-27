@@ -81,6 +81,9 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport,
         centered: true,
+        // Nyx translates clipboard shortcuts itself so copied files (not just text/images)
+        // can be pasted into the composer as attachments or @mentions.
+        clipboard_shortcuts: false,
         ..Default::default()
     };
 

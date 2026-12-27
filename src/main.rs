@@ -71,7 +71,7 @@ fn main() -> eframe::Result {
     };
 
     let viewport = egui::ViewportBuilder::default()
-        .with_title("Nyx")
+        .with_title(app::base_window_title())
         .with_app_id("Nyx")
         .with_decorations(false)
         .with_inner_size([size.0, size.1])

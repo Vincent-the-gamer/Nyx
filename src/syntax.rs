@@ -1,7 +1,7 @@
 //! Lightweight, dependency-free syntax highlighting for the built-in editors.
 //!
-//! Produces an egui [`LayoutJob`] for YAML, Markdown and JSON. Colors come from the active
-//! [`Palette`] so highlighting follows every accent / background choice.
+//! Produces an egui [`LayoutJob`] for YAML, Markdown, JSON and shell commands. Colors come
+//! from the active [`Palette`] so highlighting follows every accent / background choice.
 use crate::theme::{Palette, FONT_DISPLAY};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{Color32, FontFamily, FontId};
@@ -11,6 +11,7 @@ pub enum SyntaxLang {
     Yaml,
     Markdown,
     Json,
+    Shell,
     Plain,
 }
 
@@ -22,6 +23,8 @@ pub fn from_filename(name: &str) -> SyntaxLang {
         SyntaxLang::Markdown
     } else if lower.ends_with(".json") {
         SyntaxLang::Json
+    } else if lower.ends_with(".sh") || lower.ends_with(".bash") || lower.ends_with(".zsh") {
+        SyntaxLang::Shell
     } else {
         SyntaxLang::Plain
     }
@@ -56,11 +59,158 @@ pub fn highlight(
         SyntaxLang::Yaml => yaml(text, &mut job, &font, line_height, pal),
         SyntaxLang::Markdown => markdown(text, &mut job, &font, line_height, pal),
         SyntaxLang::Json => json(text, &mut job, &font, line_height, pal),
+        SyntaxLang::Shell => shell(text, &mut job, &font, line_height, pal),
         SyntaxLang::Plain => {
             push(&mut job, text, fmt(font, pal.text2, line_height));
         }
     }
     job
+}
+
+// ---------------------------------------------------------------------------
+// Shell
+// ---------------------------------------------------------------------------
+
+fn shell(text: &str, job: &mut LayoutJob, font: &FontId, lh: f32, pal: &Palette) {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let base = fmt(font.clone(), pal.text2, lh);
+    let cmd = fmt(font.clone(), pal.accent2, lh);
+    let string = fmt(font.clone(), pal.green, lh);
+    let var = fmt(font.clone(), pal.accent3, lh);
+    let op = fmt(font.clone(), pal.amber, lh);
+    let flag = fmt(font.clone(), pal.blue, lh);
+    let comment = fmt(font.clone(), pal.dim, lh);
+
+    let is_op = |b: u8| matches!(b, b';' | b'|' | b'&' | b'>' | b'<' | b'(' | b')');
+    let mut i = 0usize;
+    let mut prev_delim = b'\n';
+    let mut token_start = true;
+    let mut expect_command = true;
+    while i < len {
+        let b = bytes[i];
+        if b == b'\n' {
+            push(job, "\n", base.clone());
+            i += 1;
+            prev_delim = b'\n';
+            token_start = true;
+            expect_command = true;
+            continue;
+        }
+        if b.is_ascii_whitespace() {
+            let start = i;
+            while i < len && bytes[i].is_ascii_whitespace() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            push(job, &text[start..i], base.clone());
+            prev_delim = b' ';
+            token_start = true;
+            continue;
+        }
+        if b == b'#' && matches!(prev_delim, b'\n' | b' ' | b'\t' | b';' | b'&' | b'|' | b'(') {
+            let start = i;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            push(job, &text[start..i], comment.clone());
+            prev_delim = b'\n';
+            token_start = true;
+            expect_command = true;
+            continue;
+        }
+        if b == b'\'' || b == b'"' {
+            let quote = b;
+            let start = i;
+            i += 1;
+            while i < len {
+                if quote == b'"' && bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            push(job, &text[start..i], string.clone());
+            prev_delim = quote;
+            token_start = false;
+            expect_command = false;
+            continue;
+        }
+        if b == b'$' {
+            let start = i;
+            i += 1;
+            if i < len && bytes[i] == b'{' {
+                while i < len && bytes[i] != b'}' {
+                    i += 1;
+                }
+                if i < len {
+                    i += 1;
+                }
+            } else {
+                while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+            }
+            push(job, &text[start..i], var.clone());
+            prev_delim = b'$';
+            token_start = false;
+            expect_command = false;
+            continue;
+        }
+        if is_op(b) {
+            let start = i;
+            while i < len && (is_op(bytes[i]) || (bytes[i] == b'\\' && i + 1 < len)) {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                } else if matches!(bytes[i], b'|' | b'&' | b'>' | b'<') {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            if i == start {
+                i += 1;
+            }
+            let last = bytes[i - 1];
+            push(job, &text[start..i], op.clone());
+            prev_delim = last;
+            token_start = true;
+            expect_command = matches!(last, b';' | b'|' | b'&' | b'(');
+            continue;
+        }
+        if b == b'-' && token_start {
+            let start = i;
+            while i < len && !bytes[i].is_ascii_whitespace() && !is_op(bytes[i]) && bytes[i] != b'\'' && bytes[i] != b'"' {
+                i += 1;
+            }
+            push(job, &text[start..i], flag.clone());
+            prev_delim = b'x';
+            token_start = false;
+            expect_command = false;
+            continue;
+        }
+        let start = i;
+        while i < len && !bytes[i].is_ascii_whitespace() && !is_op(bytes[i]) && bytes[i] != b'\'' && bytes[i] != b'"' && bytes[i] != b'$' {
+            i += 1;
+        }
+        if i == start {
+            i += 1;
+        }
+        let word = &text[start..i];
+        let is_keyword = matches!(
+            word,
+            "for" | "in" | "do" | "done" | "if" | "then" | "else" | "elif" | "fi" | "while"
+                | "case" | "esac" | "function" | "export" | "local"
+        );
+        let f = if is_keyword || expect_command { cmd.clone() } else { base.clone() };
+        push(job, word, f);
+        prev_delim = b'x';
+        token_start = false;
+        expect_command = false;
+    }
 }
 
 // ---------------------------------------------------------------------------

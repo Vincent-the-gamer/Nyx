@@ -25,6 +25,9 @@ pub struct NyxConfig {
     pub last_session: String,
     /// Workspace folders of the multi-worker setup, restored on the next launch.
     pub worker_workspaces: Vec<String>,
+    /// Whether workspace selection was explicit. Configs written before this flag existed
+    /// only contain the old current-directory bootstrap and migrate back to the temp workspace.
+    pub workspace_explicit: bool,
     pub sidebar_collapsed: bool,
     pub sound: bool,
     pub onboarding_done: bool,
@@ -53,6 +56,7 @@ impl Default for NyxConfig {
             last_cwd: String::new(),
             last_session: String::new(),
             worker_workspaces: Vec::new(),
+            workspace_explicit: false,
             sidebar_collapsed: false,
             sound: false,
             onboarding_done: false,
@@ -64,6 +68,12 @@ impl Default for NyxConfig {
 }
 
 impl NyxConfig {
+    /// Restore saved workers only when they were intentionally configured, or when a legacy
+    /// config already holds more than one worker (the old auto-bootstrap only ever added one).
+    pub fn restore_saved_workspaces(&self) -> bool {
+        self.workspace_explicit || self.worker_workspaces.len() > 1
+    }
+
     pub fn sanitize(&mut self) {
         if !matches!(self.lang.as_str(), "en" | "zh-CN" | "zh-TW") {
             self.lang = "en".into();
@@ -126,6 +136,17 @@ pub fn home_dir() -> PathBuf {
 
 pub fn nyx_dir() -> PathBuf {
     home_dir().join(".nyx")
+}
+
+/// Neutral default workspace for a fresh launch: the OS temp directory, matching omp's
+/// terminal default instead of inheriting the directory Nyx happened to be launched from.
+pub fn default_workspace() -> PathBuf {
+    let temp = std::env::temp_dir();
+    if temp.is_dir() {
+        temp
+    } else {
+        home_dir()
+    }
 }
 
 pub fn nyx_config_path() -> PathBuf {
@@ -242,5 +263,28 @@ mod tests {
         };
         cfg.sanitize();
         assert_eq!(cfg.worker_workspaces, vec!["/work/a", "/work/b"]);
+    }
+
+    #[test]
+    fn default_workspace_is_temp_dir() {
+        assert_eq!(default_workspace(), std::env::temp_dir());
+    }
+
+    #[test]
+    fn restore_saved_workspaces_ignores_legacy_auto_bootstrap() {
+        let mut legacy = NyxConfig {
+            worker_workspaces: vec!["/dev/project".into()],
+            ..Default::default()
+        };
+        assert!(!legacy.restore_saved_workspaces());
+        legacy.workspace_explicit = true;
+        assert!(legacy.restore_saved_workspaces());
+
+        let multi = NyxConfig {
+            worker_workspaces: vec!["/work/a".into(), "/work/b".into()],
+            ..Default::default()
+        };
+        assert!(multi.restore_saved_workspaces());
+        assert!(!NyxConfig::default().restore_saved_workspaces());
     }
 }

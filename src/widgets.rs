@@ -1022,6 +1022,22 @@ pub fn empty_state(ui: &mut Ui, which: Icon, title: &str, desc: &str) {
     });
 }
 
+/// Three softly bouncing dots used as the "thinking" indicator while a turn is active.
+pub fn thinking_dots(ui: &mut Ui, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(size * 2.15, size), Sense::hover());
+    let pal = ui.palette();
+    let t = ui.input(|i| i.time) as f32 * 4.4;
+    let radius = (size * 0.16).max(1.6);
+    for i in 0..3 {
+        let wave = ((t - i as f32 * 0.9).sin() * 0.5 + 0.5).powf(1.6);
+        let x = rect.left() + radius + i as f32 * size * 0.72;
+        let y = rect.center().y + 2.0 - wave * size * 0.36;
+        let a = (105.0 + wave * 150.0) as u8;
+        ui.painter().circle_filled(Pos2::new(x, y), radius, alpha(pal.accent2, a));
+    }
+    ui.ctx().request_repaint();
+}
+
 pub fn spinner(ui: &mut Ui, size: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let pal = ui.palette();

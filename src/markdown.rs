@@ -14,7 +14,7 @@ fn inline_job(
     max_width: f32,
 ) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = max_width.max(120.0);
+    job.wrap.max_width = max_width.max(40.0);
     let plain = FontId::new(size, FontFamily::Proportional);
     let bold = FontId::new(size, FontFamily::Name(FONT_DISPLAY.into()));
     let mono = pal.mono(size - 0.9);
@@ -167,6 +167,69 @@ fn is_table_sep(line: &str) -> bool {
     t.chars().all(|c| c == '|' || c == '-' || c == ':' || c == ' ')
 }
 
+fn table_cell(ui: &mut Ui, pal: &Palette, text: &str, width: f32, header: bool) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 0.0),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_width(width);
+            let mut job = inline_job(pal, text, if header { 12.3 } else { 12.2 }, if header { pal.text } else { pal.text2 }, width - 2.0);
+            if header {
+                for sec in &mut job.sections {
+                    sec.format.font_id = FontId::new(12.3, FontFamily::Name(FONT_DISPLAY.into()));
+                    sec.format.color = pal.text;
+                }
+            }
+            ui.add(
+                egui::Label::new(job)
+                    .wrap_mode(egui::TextWrapMode::Wrap)
+                    .selectable(true),
+            );
+        },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_table_frame(
+    ui: &mut Ui,
+    pal: &Palette,
+    header: &[String],
+    rows: &[Vec<String>],
+    widths: &[f32],
+    gap: f32,
+    content_total: f32,
+    table_id: usize,
+) {
+    egui::Frame::new()
+        .fill(alpha(pal.surface, 190))
+        .stroke(Stroke::new(1.0, pal.line))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(content_total);
+            egui::Grid::new(("nyx-table", table_id))
+                .num_columns(header.len().max(1))
+                .spacing(egui::vec2(gap, 8.0))
+                .striped(true)
+                .show(ui, |ui| {
+                    for (ci, cell) in header.iter().enumerate() {
+                        table_cell(ui, pal, cell, widths.get(ci).copied().unwrap_or(100.0), true);
+                        if ci + 1 == header.len() {
+                            ui.end_row();
+                        }
+                    }
+                    for row in rows {
+                        for (ci, cell) in row.iter().enumerate() {
+                            table_cell(ui, pal, cell, widths.get(ci).copied().unwrap_or(100.0), false);
+                            if ci + 1 == header.len() {
+                                ui.end_row();
+                            }
+                        }
+                    }
+                });
+        });
+}
+
 fn starts_block(line: &str) -> bool {
     let t = line.trim_start();
     t.starts_with("```")
@@ -276,35 +339,46 @@ pub fn render(ui: &mut Ui, text: &str) {
                 rows.push(row);
                 i += 1;
             }
-            let col_w = ((width - 24.0 - (cols.saturating_sub(1)) as f32 * 14.0) / cols as f32).clamp(64.0, 260.0);
-            egui::Frame::new()
-                .fill(alpha(pal.surface, 190))
-                .stroke(Stroke::new(1.0, pal.line))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::same(10))
-                .show(ui, |ui| {
-                    egui::Grid::new(("nyx-table", i))
-                        .num_columns(cols)
-                        .spacing(egui::vec2(14.0, 7.0))
-                        .show(ui, |ui| {
-                            for (ci, cell) in header.iter().enumerate() {
-                                let job = inline_job(&pal, cell, 12.6, pal.text, col_w);
-                                ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
-                                if ci + 1 == cols {
-                                    ui.end_row();
-                                }
-                            }
-                            for row in &rows {
-                                for (ci, cell) in row.iter().enumerate() {
-                                    let job = inline_job(&pal, cell, 12.4, pal.text2, col_w);
-                                    ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
-                                    if ci + 1 == cols {
-                                        ui.end_row();
-                                    }
-                                }
-                            }
-                        });
-                });
+            let gap = 12.0f32;
+            let avail_content = (width - 24.0).max(160.0);
+            let mut min_widths = Vec::with_capacity(cols);
+            let mut weights = Vec::with_capacity(cols);
+            for ci in 0..cols {
+                let header_chars = header.get(ci).map(|h| h.chars().count()).unwrap_or(0);
+                let max_chars = rows
+                    .iter()
+                    .map(|r| r.get(ci).map(|c| c.chars().count()).unwrap_or(0))
+                    .max()
+                    .unwrap_or(0)
+                    .max(header_chars);
+                let min_w = (header_chars.min(14) as f32 * 7.5 + 42.0).clamp(96.0, 150.0);
+                min_widths.push(min_w);
+                weights.push(max_chars.clamp(8, 64) as f32);
+            }
+            let gaps = gap * cols.saturating_sub(1) as f32;
+            let sum_min: f32 = min_widths.iter().sum::<f32>() + gaps;
+            let content_total = avail_content.max(sum_min);
+            let extra = (content_total - sum_min).max(0.0);
+            let total_weight: f32 = weights.iter().sum::<f32>().max(1.0);
+            let widths: Vec<f32> = min_widths
+                .iter()
+                .zip(weights.iter())
+                .map(|(min_w, weight)| min_w + extra * (weight / total_weight))
+                .collect();
+            let draw_table = |ui: &mut Ui| {
+                render_table_frame(ui, &pal, &header, &rows, &widths, gap, content_total, i);
+            };
+            if content_total > avail_content + 0.5 {
+                egui::ScrollArea::horizontal()
+                    .id_salt(("nyx-table-h", i))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.set_width(content_total);
+                        draw_table(ui);
+                    });
+            } else {
+                draw_table(ui);
+            }
             ui.add_space(4.0);
             continue;
         }

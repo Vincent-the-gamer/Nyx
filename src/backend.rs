@@ -664,6 +664,78 @@ pub fn read_session_history(path: &Path) -> Vec<Value> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalRecord {
+    pub tool_call_id: String,
+    pub tool_name: String,
+    pub approval_mode: Option<String>,
+    pub request_reason: Option<String>,
+    pub approved: Option<bool>,
+    pub resolve_reason: Option<String>,
+}
+
+/// Read omp's persisted tool-approval audit entries (`tool_approval_requested` /
+/// `tool_approval_resolved`) so resumed sessions can still show the approval shown live.
+pub fn read_session_approvals(path: &Path) -> Vec<ApprovalRecord> {
+    let Ok(file) = fs::File::open(path) else { return Vec::new() };
+    let reader = BufReader::new(file);
+    let mut order: Vec<String> = Vec::new();
+    let mut records: HashMap<String, ApprovalRecord> = HashMap::new();
+    for line in reader.split(b'\n') {
+        let Ok(bytes) = line else { continue };
+        let Ok(entry) = serde_json::from_slice::<Value>(&bytes) else { continue };
+        if entry.get("type").and_then(Value::as_str) != Some("custom") {
+            continue;
+        }
+        let custom = entry.get("customType").and_then(Value::as_str).unwrap_or("");
+        if !matches!(custom, "tool_approval_requested" | "tool_approval_resolved") {
+            continue;
+        }
+        let Some(data) = entry.get("data").and_then(Value::as_object) else { continue };
+        let Some(id) = data.get("toolCallId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if !records.contains_key(id) {
+            order.push(id.to_string());
+            records.insert(
+                id.to_string(),
+                ApprovalRecord {
+                    tool_call_id: id.to_string(),
+                    tool_name: data.get("toolName").and_then(Value::as_str).unwrap_or("").to_string(),
+                    approval_mode: None,
+                    request_reason: None,
+                    approved: None,
+                    resolve_reason: None,
+                },
+            );
+        }
+        let Some(rec) = records.get_mut(id) else { continue };
+        if rec.tool_name.is_empty() {
+            rec.tool_name = data.get("toolName").and_then(Value::as_str).unwrap_or("").to_string();
+        }
+        if custom == "tool_approval_requested" {
+            rec.approval_mode = data
+                .get("approvalMode")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            rec.request_reason = data
+                .get("reason")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string);
+        } else {
+            rec.approved = data.get("approved").and_then(Value::as_bool);
+            rec.resolve_reason = data
+                .get("reason")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string);
+        }
+    }
+    order.into_iter().filter_map(|id| records.remove(&id)).collect()
+}
+
 fn collect_jsonl(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for entry in rd.flatten() {
@@ -1063,6 +1135,29 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].get("content").and_then(Value::as_str), Some("one"));
         assert_eq!(rows[1].get("content").and_then(Value::as_str), Some("branch"));
+    }
+
+    #[test]
+    fn reads_persisted_tool_approvals() {
+        let path = std::env::temp_dir().join(format!("nyx-approvals-{}.jsonl", std::process::id()));
+        let body = [
+            r#"{"type":"custom","id":"r1","customType":"tool_approval_requested","data":{"toolCallId":"call_1","toolName":"bash","approvalMode":"always-ask","reason":"needs shell access","requestedAt":"2026-01-01T00:00:00.000Z"}}"#,
+            r#"{"type":"custom","id":"r2","customType":"tool_approval_resolved","data":{"toolCallId":"call_1","toolName":"bash","approved":true,"reason":"Approved once","resolvedAt":"2026-01-01T00:00:02.000Z"}}"#,
+            r#"{"type":"custom","id":"r3","customType":"tool_approval_requested","data":{"toolCallId":"call_2","toolName":"edit","approvalMode":"write"}}"#,
+        ]
+        .join("\n");
+        fs::write(&path, body).unwrap();
+        let records = read_session_approvals(&path);
+        let _ = fs::remove_file(&path);
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].tool_call_id, "call_1");
+        assert_eq!(records[0].tool_name, "bash");
+        assert_eq!(records[0].approval_mode.as_deref(), Some("always-ask"));
+        assert_eq!(records[0].request_reason.as_deref(), Some("needs shell access"));
+        assert_eq!(records[0].approved, Some(true));
+        assert_eq!(records[0].resolve_reason.as_deref(), Some("Approved once"));
+        assert_eq!(records[1].tool_call_id, "call_2");
+        assert_eq!(records[1].approved, None);
     }
 
     #[test]

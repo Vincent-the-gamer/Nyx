@@ -10,8 +10,8 @@ use crate::widgets::{
 };
 use crate::smooth_text::SmoothTextEdit as TextEdit;
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, FontId, Key, Margin, Pos2, RichText, ScrollArea, Sense,
-    Stroke, StrokeKind, Ui, Vec2,
+    self, Align, Color32, CornerRadius, FontId, Key, Layout, Margin, Pos2, RichText, ScrollArea,
+    Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -425,7 +425,7 @@ impl NyxApp {
                         });
                         setting_line(ui, &pal, tr(lang, "Motion", "动态效果", "動態效果"), tr(lang, "Animate the background, streaming indicators and caret. Reducing motion freezes the scene.", "开启动画、流式指示与光标缓动。减少动态效果会冻结背景。", "開啟動畫、串流指示與游標緩動。減少動態效果會凍結背景。"), |ui| {
                             ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     let mut motion = self.cfg.bg_motion;
                                     if switch(ui, &mut motion, true).changed() {
                                         self.cfg.bg_motion = motion;
@@ -434,7 +434,7 @@ impl NyxApp {
                                     ui.add(egui::Label::new(RichText::new(tr(lang, "Background animation", "背景动画", "背景動畫")).size(11.2).color(pal.muted)));
                                 });
                                 ui.add_space(4.0);
-                                ui.horizontal(|ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     let mut reduce = self.cfg.reduce_motion;
                                     if switch(ui, &mut reduce, true).changed() {
                                         self.cfg.reduce_motion = reduce;

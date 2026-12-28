@@ -94,6 +94,9 @@ pub struct SettingsState {
     pub temp_dir_picking: bool,
     pub temp_dir_draft: String,
     pub temp_dir_has_focus: bool,
+    /// Cached result of the OS proxy probe shown in the Updates tab.
+    pub update_proxy_checked: bool,
+    pub update_proxy_detected: Option<String>,
 }
 
 impl SettingsState {
@@ -834,6 +837,12 @@ impl NyxApp {
         let mut omp_update = false;
         let mut apply_temp_dir: Option<String> = None;
         let mut browse_temp_dir = false;
+        let mut detect_proxy = false;
+        let mut save_proxy = false;
+        if !self.settings.update_proxy_checked {
+            self.settings.update_proxy_detected = crate::update::detect_system_proxy();
+            self.settings.update_proxy_checked = true;
+        }
         if !self.settings.temp_dir_has_focus && self.settings.temp_dir_draft != self.cfg.temp_dir {
             self.settings.temp_dir_draft = self.cfg.temp_dir.clone();
         }
@@ -848,9 +857,9 @@ impl NyxApp {
                         tr(lang, "Nyx updates", "Nyx 更新", "Nyx 更新"),
                         tr(
                             lang,
-                            "Updates come from GitHub Releases. Stable installs stable releases only; Testing also offers alpha and beta pre-releases. Downloads use curl and install after Nyx exits.",
-                            "更新来自 GitHub Releases。稳定通道只安装正式版；测试通道还会接收 alpha 与 beta 预发布版。下载使用 curl，并在 Nyx 退出后安装。",
-                            "更新來自 GitHub Releases。穩定通道只安裝正式版；測試通道還會接收 alpha 與 beta 預發佈版。下載使用 curl，並在 Nyx 結束後安裝。",
+                            "Updates come from GitHub Releases. Stable installs stable releases only; Testing also offers alpha and beta pre-releases. Downloads use curl and install when ready.",
+                            "更新来自 GitHub Releases。稳定通道只安装正式版；测试通道还会接收 alpha 与 beta 预发布版。下载使用 curl，下载完成后自动安装并重启。",
+                            "更新來自 GitHub Releases。穩定通道只安裝正式版；測試通道還會接收 alpha 與 beta 預發佈版。下載使用 curl，下載完成後自動安裝並重新啟動。",
                         ),
                         |ui| {
                             ui.horizontal(|ui| {
@@ -871,6 +880,135 @@ impl NyxApp {
                                     }
                                 });
                             });
+                            ui.add_space(10.0);
+                            if self.update.checking {
+                                ui.horizontal(|ui| {
+                                    widgets::spinner(ui, 15.0);
+                                    ui.add(egui::Label::new(RichText::new(tr(lang, "Contacting GitHub releases…", "正在连接 GitHub Releases…", "正在連線 GitHub Releases…")).size(12.0).color(pal.muted)));
+                                });
+                            }
+                            if let Some(err) = self.update.error.clone() {
+                                ui.add(egui::Label::new(RichText::new(err).size(12.0).color(pal.red)));
+                                ui.add_space(6.0);
+                            }
+                            if let Some(release) = self.update.latest.clone() {
+                                let newer = crate::update::is_newer(&release.version, &self.update.current);
+                                if newer {
+                                    ui.horizontal_wrapped(|ui| {
+                                        let release_label = if release.tag.trim_start_matches(['v', 'V']) == release.version {
+                                            format!("v{}", release.version)
+                                        } else {
+                                            format!("v{} · {}", release.version, release.tag)
+                                        };
+                                        ui.add(egui::Label::new(RichText::new(release_label).font(pal.display(18.0)).color(pal.accent2)));
+                                        if release.prerelease {
+                                            badge(ui, tr(lang, "Pre-release", "预发布版", "預發佈版"), pal.amber);
+                                        }
+                                    });
+                                    if !release.name.is_empty() && release.name != release.tag {
+                                        ui.add(egui::Label::new(RichText::new(&release.name).size(12.2).color(pal.text2)));
+                                    }
+                                    if !release.published_at.is_empty() {
+                                        ui.add(egui::Label::new(RichText::new(format!("{} · {}", tr(lang, "Published", "发布时间", "發佈時間"), release.published_at)).size(11.2).color(pal.muted)));
+                                    }
+                                    if let Some(asset) = &release.asset {
+                                        ui.add(egui::Label::new(RichText::new(format!("{} · {} · {}", asset.name, crate::update::human_size(asset.size), tr(lang, "matching platform", "匹配当前平台", "符合目前平台"))).font(pal.mono(10.8)).color(pal.muted)));
+                                    } else {
+                                        ui.add(egui::Label::new(RichText::new(tr(lang, "This release has no binary asset matching this platform.", "该版本没有适配当前平台的二进制文件。", "該版本沒有適配目前平台的二進位檔。")).size(11.6).color(pal.amber)));
+                                    }
+                                    ui.add_space(8.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        if let Some(staged) = self.update.staged.clone() {
+                                            if button(ui, tr(lang, "Install & restart", "安装并重启", "安裝並重新啟動"), ButtonKind::Primary, !self.update.install_started).clicked() {
+                                                install = true;
+                                            }
+                                            ui.add(egui::Label::new(RichText::new(format!("{} · {}", tr(lang, "Downloaded to", "已下载至", "已下載至"), crate::config::pretty_path(&staged))).font(pal.mono(10.4)).color(pal.muted)));
+                                        } else if self.update.downloading {
+                                            let total = self.update.download_total.max(release.asset.as_ref().map(|a| a.size).unwrap_or(0));
+                                            let ratio = if total > 0 {
+                                                (self.update.download_bytes as f32 / total as f32).clamp(0.0, 1.0)
+                                            } else {
+                                                0.0
+                                            };
+                                            widgets::spinner(ui, 14.0);
+                                            ui.add(egui::Label::new(RichText::new(format!("{} v{} · {:.0}%", tr(lang, "Downloading", "正在下载", "正在下載"), release.version, ratio * 100.0)).size(11.8).color(pal.muted)));
+                                        } else if release.asset.is_some() {
+                                            if button(ui, tr(lang, "Download update", "下载更新", "下載更新"), ButtonKind::Primary, true).clicked() {
+                                                download = true;
+                                            }
+                                            if !self.cfg.auto_update {
+                                                ui.add(egui::Label::new(RichText::new(tr(lang, "You can also enable automatic updates below.", "也可以在下方开启自动更新。", "也可以在下方開啟自動更新。")).size(11.2).color(pal.muted)));
+                                            }
+                                        }
+                                        if !release.html_url.is_empty() && button(ui, tr(lang, "Open release page", "打开发布页面", "開啟發佈頁面"), ButtonKind::Secondary, true).clicked() {
+                                            open_release = true;
+                                        }
+                                    });
+                                    if self.update.downloading {
+                                        let total = self.update.download_total.max(release.asset.as_ref().map(|a| a.size).unwrap_or(0));
+                                        let got = if total > 0 { self.update.download_bytes.min(total) } else { self.update.download_bytes };
+                                        let ratio = if total > 0 { (got as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            ui.add(egui::Label::new(RichText::new(format!("{:.0}%", ratio * 100.0)).size(11.4).color(pal.accent2)));
+                                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                let size_text = if total > 0 {
+                                                    format!("{} / {}", crate::update::human_size(got), crate::update::human_size(total))
+                                                } else {
+                                                    crate::update::human_size(got)
+                                                };
+                                                ui.add(egui::Label::new(RichText::new(size_text).font(pal.mono(10.4)).color(pal.muted)));
+                                            });
+                                        });
+                                        ui.add_space(3.0);
+                                        widgets::progress_bar(ui, ui.available_width(), ratio, pal.accent);
+                                    }
+                                    if let Some(err) = self.update.install_error.clone() {
+                                        ui.add_space(6.0);
+                                        ui.add(egui::Label::new(RichText::new(err).size(11.6).color(pal.red)));
+                                    }
+                                    if !release.notes.trim().is_empty() {
+                                        ui.add_space(10.0);
+                                        ui.separator();
+                                        ui.add_space(8.0);
+                                        egui::Frame::new()
+                                            .fill(Color32::from_rgb(10, 9, 16))
+                                            .stroke(Stroke::new(1.0, pal.line))
+                                            .corner_radius(CornerRadius::same(11))
+                                            .inner_margin(Margin::same(14))
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ScrollArea::vertical().id_salt("update-notes").max_height(420.0).min_scrolled_height(200.0).auto_shrink([false, false]).show(ui, |ui| {
+                                                    crate::markdown::render(ui, &release.notes);
+                                                });
+                                            });
+                                    }
+                                } else {
+                                    ui.add(egui::Label::new(RichText::new(tr(lang, "Nyx is up to date.", "Nyx 已是最新版本。", "Nyx 已是最新版本。")).size(13.0).color(pal.text2)));
+                                    if !release.tag.is_empty() {
+                                        ui.add(egui::Label::new(RichText::new(format!("{} · {}", release.tag, release.published_at)).font(pal.mono(10.8)).color(pal.muted)));
+                                    }
+                                    if !release.html_url.is_empty() && button(ui, tr(lang, "Open release page", "打开发布页面", "開啟發佈頁面"), ButtonKind::Secondary, true).clicked() {
+                                        open_release = true;
+                                    }
+                                }
+                            } else if !self.update.checking && self.update.checked && self.update.error.is_none() {
+                                let msg = if crate::update::UpdateChannel::parse(&self.cfg.update_channel) == crate::update::UpdateChannel::Stable {
+                                    tr(
+                                        lang,
+                                        "No stable release is published yet. Switch to Testing below to receive alpha and beta pre-releases.",
+                                        "尚未发布正式版。请在下方切换到测试版通道以接收 alpha 与 beta 预发布版。",
+                                        "尚未發佈正式版。請在下方切換到測試版通道以接收 alpha 與 beta 預發佈版。",
+                                    )
+                                } else {
+                                    tr(lang, "No releases published yet.", "尚未发布任何版本。", "尚未發佈任何版本。")
+                                };
+                                ui.add(egui::Label::new(RichText::new(msg).size(12.4).color(pal.muted)));
+                            } else if !self.update.checked && !self.update.checking {
+                                ui.add(egui::Label::new(RichText::new(tr(lang, "Press “Check for updates” to query GitHub Releases.", "点击“检查更新”查询 GitHub Releases。", "點擊「檢查更新」查詢 GitHub Releases。")).size(12.2).color(pal.muted)));
+                            }
+                            ui.add_space(10.0);
+                            ui.separator();
                             ui.add_space(10.0);
                             let current_channel = self.cfg.update_channel.clone();
                             setting_line(
@@ -902,7 +1040,7 @@ impl NyxApp {
                                 ui,
                                 &pal,
                                 tr(lang, "Automatic updates", "自动更新", "自動更新"),
-                                tr(lang, "Check on launch, download a newer release, and install it when Nyx exits. Uses the selected channel. Off: only check when you press the button.", "启动时检查、自动下载新版本，并在退出 Nyx 时安装；遵循所选更新通道。关闭：仅在你点击按钮时检查。", "啟動時檢查、自動下載新版本，並在結束 Nyx 時安裝；遵循所選更新通道。關閉：僅在你按下按鈕時檢查。"),
+                                tr(lang, "Check on launch, download a newer release, then install and restart automatically. Uses the selected channel. Off: only check when you press the button.", "启动时检查、自动下载新版本，下载完成后自动安装并重启；遵循所选更新通道。关闭：仅在你点击按钮时检查。", "啟動時檢查、自動下載新版本，下載完成後自動安裝並重新啟動；遵循所選更新通道。關閉：僅在你按下按鈕時檢查。"),
                                 |ui| {
                                     let mut on = self.cfg.auto_update;
                                     if switch(ui, &mut on, true).changed() {
@@ -921,6 +1059,133 @@ impl NyxApp {
                                     }
                                 },
                             );
+                            ui.add_space(4.0);
+                            ui.add(egui::Label::new(RichText::new(tr(lang, "Release repository: https://github.com/Vincent-the-gamer/nyx", "发布仓库：https://github.com/Vincent-the-gamer/nyx", "發佈倉庫：https://github.com/Vincent-the-gamer/nyx")).font(pal.mono(10.6)).color(pal.dim)));
+                        },
+                    );
+                    ui.add_space(12.0);
+                    settings_card(
+                        ui,
+                        &pal,
+                        tr(lang, "Update proxy", "更新代理", "更新代理"),
+                        tr(
+                            lang,
+                            "Optional proxy for GitHub update checks and downloads. Off by default. When enabled, a manual host and port override the detected system proxy.",
+                            "可选：通过代理访问 GitHub 更新检查与下载。默认关闭。启用后，手动填写的地址和端口会优先于检测到的系统代理。",
+                            "可選：透過代理存取 GitHub 更新檢查與下載。預設關閉。啟用後，手動填寫的位址與連接埠會優先於偵測到的系統代理。",
+                        ),
+                        |ui| {
+                            setting_line(
+                                ui,
+                                &pal,
+                                tr(lang, "Use proxy for updates", "启用更新代理", "啟用更新代理"),
+                                tr(lang, "Route update requests through a proxy. Disabled by default.", "通过代理请求更新。默认关闭。", "透過代理請求更新。預設關閉。"),
+                                |ui| {
+                                    let mut on = self.cfg.update_proxy;
+                                    if switch(ui, &mut on, true).changed() {
+                                        self.cfg.update_proxy = on;
+                                        save_proxy = true;
+                                    }
+                                },
+                            );
+                            if self.cfg.update_proxy {
+                                setting_line(
+                                    ui,
+                                    &pal,
+                                    tr(lang, "System proxy", "系统代理", "系統代理"),
+                                    tr(
+                                        lang,
+                                        "Detected from the operating system. Used automatically when manual host and port are empty.",
+                                        "自动检测操作系统代理；手动地址和端口都留空时使用。",
+                                        "自動偵測作業系統代理；手動位址與連接埠都留空時使用。",
+                                    ),
+                                    |ui| {
+                                        if button(ui, tr(lang, "Detect again", "重新检测", "重新偵測"), ButtonKind::Secondary, true).clicked() {
+                                            detect_proxy = true;
+                                        }
+                                        match self.settings.update_proxy_detected.clone() {
+                                            Some(proxy) => {
+                                                ui.add(egui::Label::new(RichText::new(proxy).font(pal.mono(10.6)).color(pal.text2)));
+                                            }
+                                            None => {
+                                                ui.add(egui::Label::new(RichText::new(tr(lang, "Not detected", "未检测到", "未偵測到")).size(11.4).color(pal.muted)));
+                                            }
+                                        }
+                                    },
+                                );
+                                let host_w = 240.0;
+                                setting_line(
+                                    ui,
+                                    &pal,
+                                    tr(lang, "Proxy host", "代理地址", "代理位址"),
+                                    tr(lang, "IP address or hostname; leave both manual fields empty to use the system proxy.", "IP 地址或主机名；与端口同时留空时使用系统代理。", "IP 位址或主機名稱；與連接埠同時留空時使用系統代理。"),
+                                    |ui| {
+                                        egui::Frame::new()
+                                            .fill(Color32::from_rgb(10, 9, 16))
+                                            .stroke(Stroke::new(1.0, pal.line))
+                                            .corner_radius(CornerRadius::same(10))
+                                            .inner_margin(Margin { left: 10, right: 10, top: 8, bottom: 4 })
+                                            .show(ui, |ui| {
+                                                ui.set_width(host_w);
+                                                if ui
+                                                    .add(
+                                                        TextEdit::singleline(&mut self.cfg.update_proxy_host)
+                                                            .frame(egui::Frame::NONE)
+                                                            .desired_width(host_w - 20.0)
+                                                            .hint_text(RichText::new(tr(lang, "127.0.0.1", "127.0.0.1", "127.0.0.1")).color(pal.dim))
+                                                            .text_color(pal.text),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    save_proxy = true;
+                                                }
+                                            });
+                                    },
+                                );
+                                let port_w = 110.0;
+                                setting_line(
+                                    ui,
+                                    &pal,
+                                    tr(lang, "Proxy port", "代理端口", "代理連接埠"),
+                                    tr(lang, "Port number, for example 7890.", "端口号，例如 7890。", "連接埠號，例如 7890。"),
+                                    |ui| {
+                                        egui::Frame::new()
+                                            .fill(Color32::from_rgb(10, 9, 16))
+                                            .stroke(Stroke::new(1.0, pal.line))
+                                            .corner_radius(CornerRadius::same(10))
+                                            .inner_margin(Margin { left: 10, right: 10, top: 8, bottom: 4 })
+                                            .show(ui, |ui| {
+                                                ui.set_width(port_w);
+                                                if ui
+                                                    .add(
+                                                        TextEdit::singleline(&mut self.cfg.update_proxy_port)
+                                                            .frame(egui::Frame::NONE)
+                                                            .desired_width(port_w - 20.0)
+                                                            .hint_text(RichText::new("7890").color(pal.dim))
+                                                            .text_color(pal.text),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    save_proxy = true;
+                                                }
+                                            });
+                                    },
+                                );
+                                let host_empty = self.cfg.update_proxy_host.trim().is_empty();
+                                let port_empty = self.cfg.update_proxy_port.trim().is_empty();
+                                if host_empty != port_empty {
+                                    ui.add(egui::Label::new(
+                                        RichText::new(tr(
+                                            lang,
+                                            "Host and port must both be filled, or both left empty to use the system proxy.",
+                                            "地址和端口必须同时填写，或同时留空以使用系统代理。",
+                                            "位址與連接埠必須同時填寫，或同時留空以使用系統代理。",
+                                        ))
+                                        .size(11.2)
+                                        .color(pal.amber),
+                                    ));
+                                }
+                            }
                         },
                     );
                     ui.add_space(12.0);
@@ -1068,117 +1333,17 @@ impl NyxApp {
                             }
                         },
                     );
-                    ui.add_space(12.0);
-                    settings_card(
-                        ui,
-                        &pal,
-                        tr(lang, "Release", "版本信息", "版本資訊"),
-                        "",
-                        |ui| {
-                            if self.update.checking {
-                                ui.horizontal(|ui| {
-                                    widgets::spinner(ui, 15.0);
-                                    ui.add(egui::Label::new(RichText::new(tr(lang, "Contacting GitHub releases…", "正在连接 GitHub Releases…", "正在連線 GitHub Releases…")).size(12.0).color(pal.muted)));
-                                });
-                            }
-                            if let Some(err) = self.update.error.clone() {
-                                ui.add(egui::Label::new(RichText::new(err).size(12.0).color(pal.red)));
-                                ui.add_space(6.0);
-                            }
-                            if let Some(release) = self.update.latest.clone() {
-                                let newer = crate::update::is_newer(&release.version, &self.update.current);
-                                if newer {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.add(egui::Label::new(RichText::new(format!("v{} · {}", release.version, release.tag)).font(pal.display(18.0)).color(pal.accent2)));
-                                        if release.prerelease {
-                                            badge(ui, tr(lang, "Pre-release", "预发布版", "預發佈版"), pal.amber);
-                                        }
-                                    });
-                                    if !release.name.is_empty() && release.name != release.tag {
-                                        ui.add(egui::Label::new(RichText::new(&release.name).size(12.2).color(pal.text2)));
-                                    }
-                                    if !release.published_at.is_empty() {
-                                        ui.add(egui::Label::new(RichText::new(format!("{} · {}", tr(lang, "Published", "发布时间", "發佈時間"), release.published_at)).size(11.2).color(pal.muted)));
-                                    }
-                                    if let Some(asset) = &release.asset {
-                                        ui.add(egui::Label::new(RichText::new(format!("{} · {} · {}", asset.name, crate::update::human_size(asset.size), tr(lang, "matching platform", "匹配当前平台", "符合目前平台"))).font(pal.mono(10.8)).color(pal.muted)));
-                                    } else {
-                                        ui.add(egui::Label::new(RichText::new(tr(lang, "This release has no binary asset matching this platform.", "该版本没有适配当前平台的二进制文件。", "該版本沒有適配目前平台的二進位檔。")).size(11.6).color(pal.amber)));
-                                    }
-                                    ui.add_space(8.0);
-                                    ui.horizontal_wrapped(|ui| {
-                                        if let Some(staged) = self.update.staged.clone() {
-                                            if button(ui, tr(lang, "Install & restart", "安装并重启", "安裝並重新啟動"), ButtonKind::Primary, !self.update.install_started).clicked() {
-                                                install = true;
-                                            }
-                                            ui.add(egui::Label::new(RichText::new(format!("{} · {}", tr(lang, "Downloaded to", "已下载至", "已下載至"), crate::config::pretty_path(&staged))).font(pal.mono(10.4)).color(pal.muted)));
-                                        } else if self.update.downloading {
-                                            widgets::spinner(ui, 14.0);
-                                            ui.add(egui::Label::new(RichText::new(format!("{} v{}…", tr(lang, "Downloading", "正在下载", "正在下載"), release.version)).size(11.8).color(pal.muted)));
-                                        } else if release.asset.is_some() {
-                                            if button(ui, tr(lang, "Download update", "下载更新", "下載更新"), ButtonKind::Primary, true).clicked() {
-                                                download = true;
-                                            }
-                                            if !self.cfg.auto_update {
-                                                ui.add(egui::Label::new(RichText::new(tr(lang, "You can also enable automatic updates above.", "也可以在上方开启自动更新。", "也可以在上方開啟自動更新。")).size(11.2).color(pal.muted)));
-                                            }
-                                        }
-                                        if !release.html_url.is_empty() && button(ui, tr(lang, "Open release page", "打开发布页面", "開啟發佈頁面"), ButtonKind::Secondary, true).clicked() {
-                                            open_release = true;
-                                        }
-                                    });
-                                    if let Some(err) = self.update.install_error.clone() {
-                                        ui.add_space(6.0);
-                                        ui.add(egui::Label::new(RichText::new(err).size(11.6).color(pal.red)));
-                                    }
-                                    if !release.notes.trim().is_empty() {
-                                        ui.add_space(10.0);
-                                        ui.separator();
-                                        ui.add_space(8.0);
-                                        egui::Frame::new()
-                                            .fill(Color32::from_rgb(10, 9, 16))
-                                            .stroke(Stroke::new(1.0, pal.line))
-                                            .corner_radius(CornerRadius::same(11))
-                                            .inner_margin(Margin::same(14))
-                                            .show(ui, |ui| {
-                                                ui.set_width(ui.available_width());
-                                                ScrollArea::vertical().id_salt("update-notes").max_height(280.0).auto_shrink([false, false]).show(ui, |ui| {
-                                                    crate::markdown::render(ui, &release.notes);
-                                                });
-                                            });
-                                    }
-                                } else {
-                                    ui.add(egui::Label::new(RichText::new(tr(lang, "Nyx is up to date.", "Nyx 已是最新版本。", "Nyx 已是最新版本。")).size(13.0).color(pal.text2)));
-                                    if !release.tag.is_empty() {
-                                        ui.add(egui::Label::new(RichText::new(format!("{} · {}", release.tag, release.published_at)).font(pal.mono(10.8)).color(pal.muted)));
-                                    }
-                                    if !release.html_url.is_empty() && button(ui, tr(lang, "Open release page", "打开发布页面", "開啟發佈頁面"), ButtonKind::Secondary, true).clicked() {
-                                        open_release = true;
-                                    }
-                                }
-                            } else if !self.update.checking && self.update.checked && self.update.error.is_none() {
-                                let msg = if crate::update::UpdateChannel::parse(&self.cfg.update_channel) == crate::update::UpdateChannel::Stable {
-                                    tr(
-                                        lang,
-                                        "No stable release is published yet. Switch to Testing above to receive alpha and beta pre-releases.",
-                                        "尚未发布正式版。请在上方切换到测试版通道以接收 alpha 与 beta 预发布版。",
-                                        "尚未發佈正式版。請在上方切換到測試版通道以接收 alpha 與 beta 預發佈版。",
-                                    )
-                                } else {
-                                    tr(lang, "No releases published yet.", "尚未发布任何版本。", "尚未發佈任何版本。")
-                                };
-                                ui.add(egui::Label::new(RichText::new(msg).size(12.4).color(pal.muted)));
-                            } else if !self.update.checked && !self.update.checking {
-                                ui.add(egui::Label::new(RichText::new(tr(lang, "Press “Check for updates” to query GitHub Releases.", "点击“检查更新”查询 GitHub Releases。", "點擊「檢查更新」查詢 GitHub Releases。")).size(12.2).color(pal.muted)));
-                            }
-                            ui.add_space(4.0);
-                            ui.add(egui::Label::new(RichText::new(tr(lang, "Release repository: https://github.com/Vincent-the-gamer/nyx", "发布仓库：https://github.com/Vincent-the-gamer/nyx", "發佈倉庫：https://github.com/Vincent-the-gamer/nyx")).font(pal.mono(10.6)).color(pal.dim)));
-                        },
-                    );
                     ui.add_space(24.0);
                 });
             });
         });
+        if detect_proxy {
+            self.settings.update_proxy_detected = crate::update::detect_system_proxy();
+        }
+        if save_proxy {
+            self.cfg.sanitize();
+            self.save_cfg();
+        }
         if let Some(raw) = apply_temp_dir {
             self.set_temp_dir(raw);
         }

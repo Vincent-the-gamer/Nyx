@@ -32,12 +32,12 @@ Builds are not Developer ID signed or notarized yet; the macOS `.app` is ad-hoc 
 
 ### Updates
 
-**Settings → Updates** checks GitHub Releases, downloads the matching asset, and can install the update when Nyx exits. Automatic updates are optional.
+**Settings → Updates** checks GitHub Releases, shows download progress, and installs the matching asset. Automatic updates can download, install, and restart Nyx automatically.
 
 - **Stable** (default): stable releases only.
 - **Testing**: also receives alpha and beta pre-releases.
 
-The selected channel applies to both manual checks and automatic updates. Update downloads and extraction use `~/.nyx/temp` by default; change it under **Settings → Updates → Download temp directory** (stored as `tempDir` in `~/.nyx/config.json`).
+The selected channel applies to both manual checks and automatic updates. An optional update proxy (off by default) can use the detected system proxy or a manual host and port. Update downloads and extraction use `~/.nyx/temp` by default; change it under **Settings → Updates → Download temp directory** (stored as `tempDir` in `~/.nyx/config.json`).
 
 The same page also checks and installs `omp` updates through the configured `omp` CLI (`omp update --check` / `omp update`). Restart a running worker after updating `omp` so it uses the new binary.
 

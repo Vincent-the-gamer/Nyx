@@ -2286,6 +2286,7 @@ impl NyxApp {
                                     rt.active_resume = Some(sf.to_string());
                                 }
                             }
+                            attach_session_approvals(&mut rt.chat.messages, rt.chat.session_file.as_deref(), self.lang);
                             rt.chat.maybe_initialized();
                         }
                         RpcKind::SessionStats => {
@@ -2316,6 +2317,7 @@ impl NyxApp {
                             } else {
                                 rt.chat.messages = build_history(&rt.history_raw);
                                 rt.history_raw.clear();
+                                attach_session_approvals(&mut rt.chat.messages, rt.chat.session_file.as_deref(), self.lang);
                                 rt.chat.history_loaded = true;
                                 rt.chat.maybe_initialized();
                             }
@@ -2545,6 +2547,7 @@ impl NyxApp {
         }
         self.chat.messages = build_history(&raw);
         self.chat.session_file = Some(path);
+        attach_session_approvals(&mut self.chat.messages, self.chat.session_file.as_deref(), self.lang);
     }
 
     pub fn request_session_stats(&mut self, ctx: &egui::Context) {
@@ -2718,6 +2721,7 @@ impl NyxApp {
                         self.active_resume = Some(sf);
                     }
                 }
+                attach_session_approvals(&mut self.chat.messages, self.chat.session_file.as_deref(), self.lang);
                 self.chat.maybe_initialized();
             }
             RpcKind::Commands => {
@@ -2742,6 +2746,7 @@ impl NyxApp {
                     self.chat.messages = build_history(&self.history_raw);
                     self.history_raw.clear();
                     self.recover_empty_history_from_disk();
+                    attach_session_approvals(&mut self.chat.messages, self.chat.session_file.as_deref(), self.lang);
                     self.chat.history_loaded = true;
                     self.chat.maybe_initialized();
                     if let Some(last) = self.chat.messages.last() {
@@ -5540,9 +5545,14 @@ impl NyxApp {
                         let has_input = !t.args_text.trim().is_empty();
                         let has_output = !output.trim().is_empty();
                         let viewport_h = ui.ctx().content_rect().height();
-                        let approval_command_max_h = (viewport_h * 0.36).clamp(200.0, 480.0);
-                        let input_max_h = (viewport_h * 0.34).clamp(240.0, 460.0);
-                        let output_max_h = (viewport_h * 0.55).clamp(360.0, 720.0);
+                        let approval_command_max_h = (viewport_h * 0.40).clamp(220.0, 520.0);
+                        let input_max_h = (viewport_h * 0.42).clamp(260.0, 560.0);
+                        let output_max_h = (viewport_h * 0.65).clamp(420.0, 840.0);
+                        // The transcript lives inside a viewport-sized ScrollArea, so the remaining
+                        // height shrinks as the card scrolls toward the bottom. Give nested log
+                        // scroll areas unbounded layout room so their own max_height (not the
+                        // outer viewport) decides how tall the boxes are.
+                        ui.set_max_height(f32::INFINITY);
                         if has_input {
                             widgets::eyebrow(ui, tr(lang, "INPUT", "输入", "輸入"), pal.dim);
                             ui.add_space(6.0);
@@ -5726,7 +5736,6 @@ impl NyxApp {
                                 if t.is_error { pal.red } else { pal.dim },
                             );
                             ui.add_space(6.0);
-                            let long = output.lines().count() > 24;
                             egui::Frame::new()
                                 .fill(Color32::from_rgb(8, 7, 14))
                                 .stroke(Stroke::new(1.0, if t.is_error { alpha(pal.red, 70) } else { pal.line }))
@@ -5735,30 +5744,20 @@ impl NyxApp {
                                 .show(ui, |ui| {
                                     let inner_w = (content_w - 24.0).max(100.0);
                                     ui.set_width(inner_w);
-                                    if long {
-                                        ScrollArea::vertical()
-                                            .id_salt(("tool-output", &t.id))
-                                            .max_height(output_max_h)
-                                            .auto_shrink([false, true])
-                                            .show(ui, |ui| {
-                                                ui.set_width(inner_w);
-                                                ui.add(tool_log_label(
-                                                    &pal,
-                                                    &output,
-                                                    &t.name,
-                                                    inner_w,
-                                                    if t.is_error { Some(pal.red) } else { None },
-                                                ));
-                                            });
-                                    } else {
-                                        ui.add(tool_log_label(
-                                            &pal,
-                                            &output,
-                                            &t.name,
-                                            inner_w,
-                                            if t.is_error { Some(pal.red) } else { None },
-                                        ));
-                                    }
+                                    ScrollArea::vertical()
+                                        .id_salt(("tool-output", &t.id))
+                                        .max_height(output_max_h)
+                                        .auto_shrink([false, true])
+                                        .show(ui, |ui| {
+                                            ui.set_width(inner_w);
+                                            ui.add(tool_log_label(
+                                                &pal,
+                                                &output,
+                                                &t.name,
+                                                inner_w,
+                                                if t.is_error { Some(pal.red) } else { None },
+                                            ));
+                                        });
                                 });
                         } else if t.status == ToolStatus::Running {
                             ui.add_space(5.0);
@@ -6864,9 +6863,10 @@ fn session_stats_strip(
             first = false;
             ui.add(egui::Label::new(
                 egui::RichText::new(format!(
-                    "{} {}",
-                    tr(lang, "tokens", "Token", "Token"),
-                    format_compact(prompt + output)
+                    "{} {} ↑ · {} ↓",
+                    tr(lang, "Tokens", "Token", "Token"),
+                    format_compact(prompt),
+                    format_compact(output)
                 ))
                 .font(pal.mono(10.4))
                 .color(pal.text2),
@@ -7841,6 +7841,43 @@ fn approval_outcome_color(outcome: protocol::ApprovalOutcome, pal: &Palette) -> 
     }
 }
 
+/// Attach omp's persisted `tool_approval_requested` / `tool_approval_resolved` audit entries
+/// to matching tool cards after loading a historical transcript.
+fn attach_session_approvals(messages: &mut [Message], session_file: Option<&str>, lang: Lang) {
+    let Some(path) = session_file else { return };
+    let records = backend::read_session_approvals(Path::new(path));
+    if records.is_empty() {
+        return;
+    }
+    for message in messages.iter_mut() {
+        for block in &mut message.blocks {
+            let protocol::Block::Tool(tool) = block else { continue };
+            if tool.approval.is_some() {
+                continue;
+            }
+            let Some(record) = records.iter().find(|r| r.tool_call_id == tool.id) else { continue };
+            let Some(approved) = record.approved else { continue };
+            let outcome = if approved { protocol::ApprovalOutcome::Approved } else { protocol::ApprovalOutcome::Denied };
+            let result = if approved {
+                tr(lang, "Approved", "已批准", "已核准")
+            } else {
+                tr(lang, "Denied", "已拒绝", "已拒絕")
+            };
+            tool.approval = Some(Box::new(protocol::ToolApproval {
+                tool_name: record.tool_name.clone(),
+                title: tr(lang, "Permission request", "权限请求", "權限請求").to_string(),
+                reason: record.resolve_reason.clone().or_else(|| record.request_reason.clone()),
+                command: None,
+                other: String::new(),
+                options: Vec::new(),
+                selected: Vec::new(),
+                result: result.to_string(),
+                outcome,
+            }));
+        }
+    }
+}
+
 fn tool_log_label(
     pal: &Palette,
     text: &str,
@@ -7883,6 +7920,70 @@ impl UiPalette for NyxApp {
 #[cfg(test)]
 mod window_title_tests {
     use super::*;
+
+    #[test]
+    fn nested_tool_log_scroll_area_honors_its_max_height() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 900.0));
+        let mut inner_height = 0.0;
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+                |ui| {
+                    ScrollArea::vertical().id_salt("outer-transcript").show(ui, |ui| {
+                        // Push the card toward the bottom of the outer scroll viewport, the layout
+                        // that used to shrink nested tool boxes down to egui's 64px fallback.
+                        for _ in 0..24 {
+                            ui.add_space(24.0);
+                        }
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(600.0, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(600.0);
+                                ui.set_max_height(f32::INFINITY);
+                                let out = ScrollArea::vertical()
+                                    .id_salt("inner-tool-output")
+                                    .max_height(300.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        ui.set_width(560.0);
+                                        for i in 0..80 {
+                                            ui.label(format!("line {i}: long diagnostic output that wraps across the log box"));
+                                        }
+                                    });
+                                inner_height = out.inner_rect.height();
+                            },
+                        );
+                    });
+            },
+        )
+        .drop_without_applying_deltas();
+        assert!(inner_height > 250.0, "nested tool log box stayed tiny: {inner_height}");
+    }
+
+    #[test]
+    fn historical_approval_records_attach_to_matching_tool_cards() {
+        let path = std::env::temp_dir().join(format!("nyx-attach-approvals-{}.jsonl", std::process::id()));
+        let lines = [
+            r#"{"type":"message","id":"a","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_x","name":"bash","arguments":{}}]}}"#,
+            r#"{"type":"custom","id":"r1","customType":"tool_approval_requested","data":{"toolCallId":"call_x","toolName":"bash","reason":"needs shell"}}"#,
+            r#"{"type":"custom","id":"r2","customType":"tool_approval_resolved","data":{"toolCallId":"call_x","toolName":"bash","approved":false,"reason":"Denied by user"}}"#,
+        ]
+        .join("\n");
+        std::fs::write(&path, lines).unwrap();
+        let mut messages = vec![Message::assistant("m1".into(), 1)];
+        messages[0].blocks = vec![protocol::Block::Tool(ToolBlock::new("call_x".into(), "bash".into()))];
+        attach_session_approvals(&mut messages, path.to_str(), Lang::En);
+        let _ = std::fs::remove_file(&path);
+        let protocol::Block::Tool(tool) = &messages[0].blocks[0] else { panic!("tool block") };
+        let approval = tool.approval.as_ref().expect("approval attached from session history");
+        assert_eq!(approval.outcome, protocol::ApprovalOutcome::Denied);
+        assert_eq!(approval.reason.as_deref(), Some("Denied by user"));
+        assert_eq!(approval.result, "Denied");
+    }
 
     #[test]
     fn title_uses_channel_suffix_without_version() {

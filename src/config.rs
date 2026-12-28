@@ -35,6 +35,10 @@ pub struct NyxConfig {
     pub onboarding_done: bool,
     pub auto_update: bool,
     pub update_channel: String,
+    /// Route GitHub update checks and downloads through an explicit or system proxy.
+    pub update_proxy: bool,
+    pub update_proxy_host: String,
+    pub update_proxy_port: String,
     pub tray: bool,
 }
 
@@ -65,6 +69,9 @@ impl Default for NyxConfig {
             onboarding_done: false,
             auto_update: false,
             update_channel: "stable".into(),
+            update_proxy: false,
+            update_proxy_host: String::new(),
+            update_proxy_port: String::new(),
             tray: true,
         }
     }
@@ -98,6 +105,8 @@ impl NyxConfig {
         }
         self.model_dir = self.model_dir.trim().to_string();
         self.temp_dir = self.temp_dir.trim().to_string();
+        self.update_proxy_host = self.update_proxy_host.trim().to_string();
+        self.update_proxy_port = self.update_proxy_port.trim().to_string();
         self.font_scale = self.font_scale.clamp(0.85, 1.25);
         if !matches!(self.accent.as_str(), "violet" | "orchid" | "plasma") {
             self.accent = "violet".into();

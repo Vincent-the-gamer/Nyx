@@ -240,6 +240,8 @@ pub enum BgEvent {
     UpdateCheck { channel: crate::update::UpdateChannel, result: Result<Option<crate::update::Release>, String> },
     /// Downloaded update staged for install.
     UpdateDownloaded { channel: crate::update::UpdateChannel, version: String, result: Result<std::path::PathBuf, String> },
+    /// Download progress for the active update.
+    UpdateDownloadProgress { channel: crate::update::UpdateChannel, version: String, downloaded: u64, total: u64 },
     /// Progress from `omp setup speech` while Nyx prepares the speech model.
     SpeechProgress { id: u64, progress: crate::speech::SpeechProgress },
     /// Result of checking/downloading the speech model before dictation starts.
@@ -1407,6 +1409,14 @@ impl NyxApp {
             return;
         }
         let channel = crate::update::UpdateChannel::parse(&self.cfg.update_channel);
+        let proxy = match crate::update::resolve_proxy(&self.cfg) {
+            Ok(proxy) => proxy,
+            Err(e) => {
+                self.update.error = Some(e.clone());
+                self.toast(e, ToastKind::Warning);
+                return;
+            }
+        };
         if self.update.channel != channel {
             self.update.reset_for_channel(channel);
         }
@@ -1415,7 +1425,7 @@ impl NyxApp {
         let tx = self.bg_tx.clone();
         let repaint = ctx.clone();
         std::thread::spawn(move || {
-            let result = crate::update::check(channel);
+            let result = crate::update::check(channel, proxy.as_deref());
             let _ = tx.send(BgEvent::UpdateCheck { channel, result });
             repaint.request_repaint();
         });
@@ -1443,14 +1453,36 @@ impl NyxApp {
             self.toast(tr(self.lang, "This release has no binary for this platform", "该版本没有适用于此平台的二进制文件", "該版本沒有適用於此平台的二進位檔"), ToastKind::Warning);
             return;
         }
+        let proxy = match crate::update::resolve_proxy(&self.cfg) {
+            Ok(proxy) => proxy,
+            Err(e) => {
+                self.update.install_error = Some(e.clone());
+                self.update.error = Some(e.clone());
+                self.toast(e, ToastKind::Warning);
+                return;
+            }
+        };
         self.update.downloading = true;
         self.update.error = None;
+        self.update.download_bytes = 0;
+        self.update.download_total = release.asset.as_ref().map(|a| a.size).unwrap_or(0);
         let channel = self.update.channel;
         let version = release.version.clone();
         let tx = self.bg_tx.clone();
         let repaint = ctx.clone();
         std::thread::spawn(move || {
-            let result = crate::update::download(&release);
+            let progress_tx = tx.clone();
+            let progress_version = version.clone();
+            let progress_repaint = repaint.clone();
+            let result = crate::update::download(&release, proxy.as_deref(), move |downloaded, total| {
+                let _ = progress_tx.send(BgEvent::UpdateDownloadProgress {
+                    channel,
+                    version: progress_version.clone(),
+                    downloaded,
+                    total,
+                });
+                progress_repaint.request_repaint();
+            });
             let _ = tx.send(BgEvent::UpdateDownloaded { channel, version, result });
             repaint.request_repaint();
         });
@@ -2187,6 +2219,18 @@ impl NyxApp {
                     }
                 }
             }
+            BgEvent::UpdateDownloadProgress { channel, version, downloaded, total } => {
+                if channel != self.update.channel {
+                    return;
+                }
+                if self.update.latest.as_ref().map(|r| r.version.as_str()) != Some(version.as_str()) {
+                    return;
+                }
+                self.update.download_bytes = downloaded;
+                if total > 0 {
+                    self.update.download_total = total;
+                }
+            }
             BgEvent::UpdateDownloaded { channel, version, result } => {
                 if channel != self.update.channel {
                     return;
@@ -2200,14 +2244,18 @@ impl NyxApp {
                         self.update.staged = Some(path);
                         self.update.install_error = None;
                         self.update.dismissed = false;
-                        self.toast(
-                            if self.cfg.auto_update {
-                                tr(self.lang, "Update ready — it installs when Nyx exits", "更新已就绪，退出 Nyx 时安装", "更新已就緒，結束 Nyx 時安裝")
-                            } else {
-                                tr(self.lang, "Update downloaded — restart to install", "更新已下载，重启即可安装", "更新已下載，重新啟動即可安裝")
-                            },
-                            ToastKind::Success,
-                        );
+                        if self.cfg.auto_update {
+                            self.toast(
+                                format!("{} v{version}…", tr(self.lang, "Installing update and restarting", "正在安装更新并重启", "正在安裝更新並重新啟動")),
+                                ToastKind::Info,
+                            );
+                            self.install_staged_update(ctx);
+                        } else {
+                            self.toast(
+                                tr(self.lang, "Update downloaded — restart to install", "更新已下载，重启即可安装", "更新已下載，重新啟動即可安裝"),
+                                ToastKind::Success,
+                            );
+                        }
                     }
                     Err(e) => {
                         self.update.install_error = Some(e.clone());

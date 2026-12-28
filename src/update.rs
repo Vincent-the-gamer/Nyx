@@ -29,6 +29,191 @@ pub enum UpdateChannel {
     Testing,
 }
 
+/// Normalize a proxy host or URL to include an HTTP scheme when the user omitted one.
+pub fn normalize_proxy_url(raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        String::new()
+    } else if raw.contains("://") {
+        raw.to_string()
+    } else {
+        format!("http://{raw}")
+    }
+}
+
+/// Resolve the proxy used by update checks and downloads. When the toggle is enabled and no
+/// manual host/port is set, the operating system proxy is detected automatically.
+pub fn resolve_proxy(cfg: &config::NyxConfig) -> Result<Option<String>, String> {
+    if !cfg.update_proxy {
+        return Ok(None);
+    }
+    let host = cfg.update_proxy_host.trim();
+    let port = cfg.update_proxy_port.trim();
+    if host.is_empty() && port.is_empty() {
+        return Ok(detect_system_proxy());
+    }
+    if host.is_empty() || port.is_empty() {
+        return Err("manual proxy requires both host and port".to_string());
+    }
+    let port: u16 = port
+        .parse()
+        .ok()
+        .filter(|p| *p > 0)
+        .ok_or_else(|| format!("invalid proxy port: {port}"))?;
+    let base = normalize_proxy_url(host);
+    Ok(Some(format!("{}:{port}", base.trim_end_matches('/'))))
+}
+
+fn append_proxy_args(args: &mut Vec<String>, proxy: Option<&str>) {
+    match proxy.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(proxy) => {
+            args.push("--proxy".to_string());
+            args.push(proxy.to_string());
+            args.push("--noproxy".to_string());
+            args.push(String::new());
+        }
+        None => {
+            // The toggle defaults to off, so make curl ignore inherited proxy environment vars.
+            args.push("--noproxy".to_string());
+            args.push("*".to_string());
+        }
+    }
+}
+
+fn env_proxy() -> Option<String> {
+    for key in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(normalize_proxy_url(trimmed));
+            }
+        }
+    }
+    None
+}
+
+/// Detect the operating system's HTTP(S) proxy. Returns `None` when no proxy is configured.
+pub fn detect_system_proxy() -> Option<String> {
+    #[cfg(windows)]
+    {
+        if let Some(proxy) = windows_system_proxy() {
+            return Some(proxy);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(proxy) = macos_system_proxy() {
+            return Some(proxy);
+        }
+    }
+    env_proxy()
+}
+
+#[cfg(windows)]
+fn windows_system_proxy() -> Option<String> {
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    let query = |value: &str| {
+        omp::run_command(
+            "reg",
+            &[
+                "query".to_string(),
+                key.to_string(),
+                "/v".to_string(),
+                value.to_string(),
+            ],
+            Duration::from_secs(3),
+            None,
+        )
+        .ok()
+        .filter(|out| out.success)
+        .and_then(|out| registry_last_value(&out.stdout, value))
+    };
+    let enabled = query("ProxyEnable")?;
+    if enabled != "0x1" && enabled != "1" {
+        return None;
+    }
+    let raw = query("ProxyServer")?;
+    parse_windows_proxy_server(&raw)
+}
+
+#[cfg(any(windows, test))]
+fn registry_last_value(output: &str, name: &str) -> Option<String> {
+    output.lines().find_map(|line| {
+        let mut tokens = line.split_whitespace();
+        if tokens.next() == Some(name) {
+            tokens.last().map(str::to_string)
+        } else {
+            None
+        }
+    })
+}
+
+#[cfg(any(windows, test))]
+fn parse_windows_proxy_server(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = raw.split(';').filter(|p| !p.trim().is_empty()).collect();
+    let candidate = parts
+        .iter()
+        .find_map(|part| part.trim().strip_prefix("https="))
+        .or_else(|| parts.iter().find_map(|part| part.trim().strip_prefix("http=")))
+        .or_else(|| parts.first().copied())
+        .map(str::trim)?;
+    if candidate.is_empty() {
+        None
+    } else {
+        Some(normalize_proxy_url(candidate))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_system_proxy() -> Option<String> {
+    let out = omp::run_command(
+        "scutil",
+        &["--proxy".to_string()],
+        Duration::from_secs(3),
+        None,
+    )
+    .ok()?;
+    if !out.success {
+        return None;
+    }
+    parse_scutil_proxy(&out.stdout)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_scutil_proxy(output: &str) -> Option<String> {
+    let value = |key: &str| {
+        output.lines().find_map(|line| {
+            let (name, val) = line.split_once(':')?;
+            (name.trim() == key).then(|| val.trim().to_string())
+        })
+    };
+    for (enable, host_key, port_key, scheme) in [
+        ("HTTPSEnable", "HTTPSProxy", "HTTPSPort", "http://"),
+        ("HTTPEnable", "HTTPProxy", "HTTPPort", "http://"),
+        ("SOCKSEnable", "SOCKSProxy", "SOCKSPort", "socks5h://"),
+    ] {
+        if value(enable).as_deref() == Some("1") {
+            if let (Some(host), Some(port)) = (value(host_key), value(port_key)) {
+                if !host.is_empty() && !port.is_empty() {
+                    return Some(format!("{scheme}{host}:{port}"));
+                }
+            }
+        }
+    }
+    None
+}
+
 impl UpdateChannel {
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
@@ -66,6 +251,8 @@ pub struct UpdateState {
     pub latest: Option<Release>,
     pub error: Option<String>,
     pub downloading: bool,
+    pub download_bytes: u64,
+    pub download_total: u64,
     pub staged: Option<PathBuf>,
     pub install_error: Option<String>,
     /// Set once the install helper has been launched so Drop will not launch it twice.
@@ -85,6 +272,8 @@ impl UpdateState {
         self.latest = None;
         self.error = None;
         self.downloading = false;
+        self.download_bytes = 0;
+        self.download_total = 0;
         self.staged = None;
         self.install_error = None;
         self.install_started = false;
@@ -213,12 +402,12 @@ fn pick_asset(assets: &[serde_json::Value]) -> Option<ReleaseAsset> {
 }
 
 /// Query GitHub Releases for the selected channel. `Ok(None)` means no eligible release exists.
-pub fn check(channel: UpdateChannel) -> Result<Option<Release>, String> {
+pub fn check(channel: UpdateChannel, proxy: Option<&str>) -> Result<Option<Release>, String> {
     let url = match channel {
         UpdateChannel::Stable => format!("https://api.github.com/repos/{REPO}/releases/latest"),
         UpdateChannel::Testing => format!("https://api.github.com/repos/{REPO}/releases?per_page=100"),
     };
-    let args = vec![
+    let mut args = vec![
         "-sS".to_string(),
         "-L".to_string(),
         "--connect-timeout".to_string(),
@@ -231,8 +420,9 @@ pub fn check(channel: UpdateChannel) -> Result<Option<Release>, String> {
         format!("User-Agent: Nyx/{}", env!("CARGO_PKG_VERSION")),
         "-w".to_string(),
         "\n%{http_code}".to_string(),
-        url,
     ];
+    append_proxy_args(&mut args, proxy);
+    args.push(url);
     let out = omp::run_command("curl", &args, Duration::from_secs(40), None)
         .map_err(|e| format!("update check needs curl on PATH: {e}"))?;
     if !out.success {
@@ -305,7 +495,11 @@ pub fn updates_dir() -> PathBuf {
 }
 
 /// Download a release asset into the configured temp directory and return its path.
-pub fn download(release: &Release) -> Result<PathBuf, String> {
+pub fn download(
+    release: &Release,
+    proxy: Option<&str>,
+    mut on_progress: impl FnMut(u64, u64),
+) -> Result<PathBuf, String> {
     let asset = release
         .asset
         .as_ref()
@@ -326,7 +520,7 @@ pub fn download(release: &Release) -> Result<PathBuf, String> {
     let tmp = dir.join(format!("nyx-{safe_version}-{safe_name}.part"));
     let _ = fs::remove_file(&tmp);
 
-    let args = vec![
+    let mut args = vec![
         "-fL".to_string(),
         "--retry".to_string(),
         "2".to_string(),
@@ -336,9 +530,24 @@ pub fn download(release: &Release) -> Result<PathBuf, String> {
         "900".to_string(),
         "-o".to_string(),
         tmp.to_string_lossy().to_string(),
-        asset.url.clone(),
     ];
-    let out = omp::run_command("curl", &args, Duration::from_secs(930), None)
+    append_proxy_args(&mut args, proxy);
+    args.push(asset.url.clone());
+    let total = asset.size;
+    let args_for_worker = args;
+    let worker = std::thread::spawn(move || {
+        omp::run_command("curl", &args_for_worker, Duration::from_secs(930), None)
+    });
+    let mut last_reported = 0u64;
+    while !worker.is_finished() {
+        let downloaded = fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+        if downloaded != last_reported {
+            last_reported = downloaded;
+            on_progress(downloaded, total);
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    let out = worker.join().map_err(|_| "download worker panicked".to_string())?
         .map_err(|e| format!("download failed: {e}"))?;
     if !out.success {
         let _ = fs::remove_file(&tmp);
@@ -349,6 +558,7 @@ pub fn download(release: &Release) -> Result<PathBuf, String> {
         let _ = fs::remove_file(&tmp);
         return Err("downloaded update file is empty".into());
     }
+    on_progress(len, total);
     fs::rename(&tmp, &dest).map_err(|e| format!("stage update: {e}"))?;
     #[cfg(unix)]
     {
@@ -560,6 +770,45 @@ mod tests {
         let release = parse_release_response(same_core, 200, UpdateChannel::Testing).unwrap().unwrap();
         assert_eq!(release.version, "0.2.0");
         assert!(!release.prerelease);
+    }
+
+    #[test]
+    fn parses_system_proxy_formats() {
+        assert_eq!(
+            parse_windows_proxy_server("http=127.0.0.1:7890;https=127.0.0.1:7891"),
+            Some("http://127.0.0.1:7891".into())
+        );
+        assert_eq!(
+            parse_windows_proxy_server("10.0.0.2:8080"),
+            Some("http://10.0.0.2:8080".into())
+        );
+        assert_eq!(parse_windows_proxy_server("  "), None);
+
+        let mac = "HTTPEnable : 0\nHTTPProxy : 127.0.0.1\nHTTPPort : 7890\nHTTPSEnable : 1\nHTTPSProxy : 10.0.0.5\nHTTPSPort : 8443\n";
+        assert_eq!(parse_scutil_proxy(mac), Some("http://10.0.0.5:8443".into()));
+        let socks = "HTTPEnable : 0\nSOCKSEnable : 1\nSOCKSProxy : 127.0.0.1\nSOCKSPort : 1080\n";
+        assert_eq!(parse_scutil_proxy(socks), Some("socks5h://127.0.0.1:1080".into()));
+    }
+
+    #[test]
+    fn proxy_resolution_respects_toggle_and_manual_fields() {
+        let mut cfg = config::NyxConfig::default();
+        assert_eq!(resolve_proxy(&cfg).unwrap(), None);
+
+        cfg.update_proxy = true;
+        cfg.update_proxy_host = "127.0.0.1".into();
+        cfg.update_proxy_port = "7890".into();
+        assert_eq!(resolve_proxy(&cfg).unwrap().as_deref(), Some("http://127.0.0.1:7890"));
+
+        cfg.update_proxy_host = "socks5h://localhost".into();
+        cfg.update_proxy_port = "1080".into();
+        assert_eq!(resolve_proxy(&cfg).unwrap().as_deref(), Some("socks5h://localhost:1080"));
+
+        cfg.update_proxy_host.clear();
+        assert!(resolve_proxy(&cfg).is_err());
+        cfg.update_proxy_host = "127.0.0.1".into();
+        cfg.update_proxy_port = "0".into();
+        assert!(resolve_proxy(&cfg).is_err());
     }
 
     #[test]

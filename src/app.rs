@@ -5523,13 +5523,43 @@ impl NyxApp {
                         let has_approval = t.approval.is_some();
                         let has_input = !t.args_text.trim().is_empty();
                         let has_output = !output.trim().is_empty();
+                        let viewport_h = ui.ctx().content_rect().height();
+                        let approval_command_max_h = (viewport_h * 0.36).clamp(200.0, 480.0);
+                        let input_max_h = (viewport_h * 0.34).clamp(240.0, 460.0);
+                        let output_max_h = (viewport_h * 0.55).clamp(360.0, 720.0);
+                        if has_input {
+                            widgets::eyebrow(ui, tr(lang, "INPUT", "输入", "輸入"), pal.dim);
+                            ui.add_space(6.0);
+                            egui::Frame::new()
+                                .fill(Color32::from_rgb(8, 7, 14))
+                                .stroke(Stroke::new(1.0, pal.line))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(11, 9))
+                                .show(ui, |ui| {
+                                    let inner_w = (content_w - 24.0).max(100.0);
+                                    ui.set_width(inner_w);
+                                    ScrollArea::vertical()
+                                        .id_salt(("tool-input", &t.id))
+                                        .max_height(input_max_h)
+                                        .auto_shrink([false, true])
+                                        .show(ui, |ui| {
+                                            ui.set_width(inner_w);
+                                            ui.add(tool_log_label(&pal, &t.args_text, &t.name, inner_w, None));
+                                        });
+                                });
+                        }
+                        if has_input && has_approval {
+                            ui.add_space(9.0);
+                            ui.separator();
+                            ui.add_space(9.0);
+                        }
                         if let Some(approval) = t.approval.as_ref() {
                             widgets::eyebrow(ui, tr(lang, "APPROVAL", "批准", "核准"), pal.amber);
                             ui.add_space(6.0);
                             let outcome_color = approval_outcome_color(approval.outcome, &pal);
                             egui::Frame::new()
-                                .fill(alpha(pal.amber, 12))
-                                .stroke(Stroke::new(1.0, alpha(pal.amber, 115)))
+                                .fill(alpha(pal.amber, 18))
+                                .stroke(Stroke::new(1.0, alpha(pal.amber, 150)))
                                 .corner_radius(CornerRadius::same(9))
                                 .inner_margin(Margin::symmetric(11, 9))
                                 .show(ui, |ui| {
@@ -5589,7 +5619,7 @@ impl NyxApp {
                                                 ui.set_width(code_w);
                                                 ScrollArea::vertical()
                                                     .id_salt(("tool-approval-command", &t.id))
-                                                    .max_height(170.0)
+                                                    .max_height(approval_command_max_h)
                                                     .auto_shrink([false, true])
                                                     .show(ui, |ui| {
                                                         let mut job = crate::syntax::highlight(
@@ -5664,33 +5694,7 @@ impl NyxApp {
                                     );
                                 });
                         }
-                        if has_approval && (has_input || has_output || t.status == ToolStatus::Running) {
-                            ui.add_space(9.0);
-                            ui.separator();
-                            ui.add_space(9.0);
-                        }
-                        if has_input {
-                            widgets::eyebrow(ui, tr(lang, "INPUT", "输入", "輸入"), pal.dim);
-                            ui.add_space(6.0);
-                            egui::Frame::new()
-                                .fill(Color32::from_rgb(8, 7, 14))
-                                .stroke(Stroke::new(1.0, pal.line))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(11, 9))
-                                .show(ui, |ui| {
-                                    let inner_w = (content_w - 24.0).max(100.0);
-                                    ui.set_width(inner_w);
-                                    ScrollArea::vertical()
-                                        .id_salt(("tool-input", &t.id))
-                                        .max_height(180.0)
-                                        .auto_shrink([false, true])
-                                        .show(ui, |ui| {
-                                            ui.set_width(inner_w);
-                                            ui.add(tool_log_label(&pal, &t.args_text, &t.name, inner_w, None));
-                                        });
-                                });
-                        }
-                        if has_input && has_output {
+                        if (has_input || has_approval) && (has_output || t.status == ToolStatus::Running) {
                             ui.add_space(9.0);
                             ui.separator();
                             ui.add_space(9.0);
@@ -5718,7 +5722,7 @@ impl NyxApp {
                                     if long {
                                         ScrollArea::vertical()
                                             .id_salt(("tool-output", &t.id))
-                                            .max_height(320.0)
+                                            .max_height(output_max_h)
                                             .auto_shrink([false, true])
                                             .show(ui, |ui| {
                                                 ui.set_width(inner_w);

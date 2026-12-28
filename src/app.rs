@@ -246,6 +246,8 @@ pub enum BgEvent {
     SpeechPrepared { id: u64, result: Result<(), String> },
     /// Folder selected for the model directory (None when cancelled).
     ModelDirPicked(Option<PathBuf>),
+    /// Folder selected for the update temp directory (None when cancelled).
+    TempDirPicked(Option<PathBuf>),
     /// Folder selected from the native picker for a worker/workspace (None when cancelled).
     WorkspacePicked { mode: PickerMode, path: Option<PathBuf> },
     /// Result of inspecting a worker workspace's Git repository.
@@ -1793,6 +1795,12 @@ impl NyxApp {
                 self.settings.model_dir_picking = false;
                 if let Some(path) = path {
                     self.set_model_dir(ctx, path.to_string_lossy().to_string());
+                }
+            }
+            BgEvent::TempDirPicked(path) => {
+                self.settings.temp_dir_picking = false;
+                if let Some(path) = path {
+                    self.set_temp_dir(path.to_string_lossy().to_string());
                 }
             }
             BgEvent::GitInfo { worker_id, result } => {
@@ -5117,11 +5125,16 @@ impl NyxApp {
         let blocks_len = msg_snapshot.blocks.len();
         let system_kind = msg_snapshot.system_kind.clone();
         let local_tools = msg_snapshot.local_tools;
+        let interaction_record = if role == Role::System {
+            msg_snapshot.interaction.clone()
+        } else {
+            None
+        };
 
         match role {
             Role::System => {
                 let text = msg_snapshot.text();
-                if text.trim().is_empty() {
+                if text.trim().is_empty() && interaction_record.is_none() {
                     return;
                 }
                 let col_w = ui.available_width().min(MAX_W);
@@ -5132,7 +5145,8 @@ impl NyxApp {
                     let is_err = system_kind == "error";
                     let is_cmd = system_kind == "command";
                     let is_approval = system_kind == "approval";
-                    let is_interaction = system_kind == "interaction";
+                    let is_interaction =
+                        interaction_record.is_some() || system_kind == "interaction";
                     let color = if is_err {
                         pal.red
                     } else if is_approval || is_interaction || is_cmd {
@@ -5168,7 +5182,9 @@ impl NyxApp {
                             .show(ui, |ui| {
                                 let inner_w = (w - 24.0).max(120.0);
                                 ui.set_width(inner_w);
-                                if is_approval && render_approval_record(ui, &pal, lang, &text, idx, inner_w) {
+                                if let Some(record) = interaction_record.as_deref() {
+                                    render_interaction_record(ui, &pal, lang, record, idx, inner_w);
+                                } else if is_approval && render_approval_record(ui, &pal, lang, &text, idx, inner_w) {
                                     // Rendered as a structured record with a highlighted command.
                                 } else if is_cmd || is_interaction {
                                     ui.add(egui::Label::new(egui::RichText::new(text).font(pal.mono(11.8)).color(color)).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
@@ -5523,13 +5539,43 @@ impl NyxApp {
                         let has_approval = t.approval.is_some();
                         let has_input = !t.args_text.trim().is_empty();
                         let has_output = !output.trim().is_empty();
+                        let viewport_h = ui.ctx().content_rect().height();
+                        let approval_command_max_h = (viewport_h * 0.36).clamp(200.0, 480.0);
+                        let input_max_h = (viewport_h * 0.34).clamp(240.0, 460.0);
+                        let output_max_h = (viewport_h * 0.55).clamp(360.0, 720.0);
+                        if has_input {
+                            widgets::eyebrow(ui, tr(lang, "INPUT", "输入", "輸入"), pal.dim);
+                            ui.add_space(6.0);
+                            egui::Frame::new()
+                                .fill(Color32::from_rgb(8, 7, 14))
+                                .stroke(Stroke::new(1.0, pal.line))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(11, 9))
+                                .show(ui, |ui| {
+                                    let inner_w = (content_w - 24.0).max(100.0);
+                                    ui.set_width(inner_w);
+                                    ScrollArea::vertical()
+                                        .id_salt(("tool-input", &t.id))
+                                        .max_height(input_max_h)
+                                        .auto_shrink([false, true])
+                                        .show(ui, |ui| {
+                                            ui.set_width(inner_w);
+                                            ui.add(tool_log_label(&pal, &t.args_text, &t.name, inner_w, None));
+                                        });
+                                });
+                        }
+                        if has_input && has_approval {
+                            ui.add_space(9.0);
+                            ui.separator();
+                            ui.add_space(9.0);
+                        }
                         if let Some(approval) = t.approval.as_ref() {
                             widgets::eyebrow(ui, tr(lang, "APPROVAL", "批准", "核准"), pal.amber);
                             ui.add_space(6.0);
                             let outcome_color = approval_outcome_color(approval.outcome, &pal);
                             egui::Frame::new()
-                                .fill(alpha(pal.amber, 12))
-                                .stroke(Stroke::new(1.0, alpha(pal.amber, 115)))
+                                .fill(alpha(pal.amber, 18))
+                                .stroke(Stroke::new(1.0, alpha(pal.amber, 150)))
                                 .corner_radius(CornerRadius::same(9))
                                 .inner_margin(Margin::symmetric(11, 9))
                                 .show(ui, |ui| {
@@ -5589,7 +5635,7 @@ impl NyxApp {
                                                 ui.set_width(code_w);
                                                 ScrollArea::vertical()
                                                     .id_salt(("tool-approval-command", &t.id))
-                                                    .max_height(170.0)
+                                                    .max_height(approval_command_max_h)
                                                     .auto_shrink([false, true])
                                                     .show(ui, |ui| {
                                                         let mut job = crate::syntax::highlight(
@@ -5664,33 +5710,7 @@ impl NyxApp {
                                     );
                                 });
                         }
-                        if has_approval && (has_input || has_output || t.status == ToolStatus::Running) {
-                            ui.add_space(9.0);
-                            ui.separator();
-                            ui.add_space(9.0);
-                        }
-                        if has_input {
-                            widgets::eyebrow(ui, tr(lang, "INPUT", "输入", "輸入"), pal.dim);
-                            ui.add_space(6.0);
-                            egui::Frame::new()
-                                .fill(Color32::from_rgb(8, 7, 14))
-                                .stroke(Stroke::new(1.0, pal.line))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(11, 9))
-                                .show(ui, |ui| {
-                                    let inner_w = (content_w - 24.0).max(100.0);
-                                    ui.set_width(inner_w);
-                                    ScrollArea::vertical()
-                                        .id_salt(("tool-input", &t.id))
-                                        .max_height(180.0)
-                                        .auto_shrink([false, true])
-                                        .show(ui, |ui| {
-                                            ui.set_width(inner_w);
-                                            ui.add(tool_log_label(&pal, &t.args_text, &t.name, inner_w, None));
-                                        });
-                                });
-                        }
-                        if has_input && has_output {
+                        if (has_input || has_approval) && (has_output || t.status == ToolStatus::Running) {
                             ui.add_space(9.0);
                             ui.separator();
                             ui.add_space(9.0);
@@ -5718,7 +5738,7 @@ impl NyxApp {
                                     if long {
                                         ScrollArea::vertical()
                                             .id_salt(("tool-output", &t.id))
-                                            .max_height(320.0)
+                                            .max_height(output_max_h)
                                             .auto_shrink([false, true])
                                             .show(ui, |ui| {
                                                 ui.set_width(inner_w);
@@ -5860,14 +5880,17 @@ impl NyxApp {
         let session_tokens = self.chat.session_tokens();
         let session_cost = self.chat.session_cost();
         let session_tool_calls = self.chat.session_tool_calls();
-        let last_cache_rate = self.chat.last_reply_cache_rate();
+        let session_cache_rate = self
+            .chat
+            .session_cache_rate()
+            .or_else(|| self.chat.last_reply_cache_rate());
         let context_data = ContextTooltipData {
             pct: context_ratio.map(|r| (r * 100.0).round()),
             tokens: context_tokens,
             window: context_window,
             prompt_tokens: session_tokens.map(|(i, _)| i),
             output_tokens: session_tokens.map(|(_, o)| o),
-            cache_rate: last_cache_rate,
+            cache_rate: session_cache_rate,
             cost: session_cost,
             tool_calls: session_tool_calls,
         };
@@ -6208,6 +6231,10 @@ impl NyxApp {
                                 tr(lang, "Enter sends · Shift+Enter newline", "Enter 发送 · Shift+Enter 换行", "Enter 傳送 · Shift+Enter 換行")
                             };
                             ui.add(egui::Label::new(egui::RichText::new(hint).size(11.4).color(pal.dim)));
+                            if context_meter.is_some() || session_tokens.is_some() || session_cache_rate.is_some() || session_cost.is_some() || session_tool_calls.is_some() {
+                                ui.add_space(8.0);
+                                session_stats_strip(ui, &pal, lang, &context_data, context_meter);
+                            }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let has_text = !self.composer.trim().is_empty() || !self.attachments.is_empty();
                                 let enabled = has_text && self.session.is_some() && !self.chat.closed;
@@ -6771,6 +6798,122 @@ struct ContextTooltipData {
     tool_calls: Option<u64>,
 }
 
+fn stats_dot(ui: &mut Ui, pal: &Palette) {
+    ui.add(egui::Label::new(
+        egui::RichText::new("·").size(10.4).color(pal.dim),
+    ));
+}
+
+fn context_ring_widget(
+    ui: &mut Ui,
+    pal: &Palette,
+    lang: Lang,
+    ratio: f32,
+    color: Color32,
+    data: &ContextTooltipData,
+) {
+    let size = 18.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let center = rect.center();
+    let radius = size * 0.5 - 2.2;
+    let stroke_w = 2.3;
+    ui.painter()
+        .circle_stroke(center, radius, Stroke::new(stroke_w, alpha(pal.line_strong, 220)));
+    let sweep = ratio.clamp(0.0, 1.0) * std::f32::consts::TAU;
+    if sweep > 0.01 {
+        let steps = ((sweep / (std::f32::consts::TAU / 40.0)).ceil() as usize).max(2);
+        let start = -std::f32::consts::FRAC_PI_2;
+        let points: Vec<Pos2> = (0..=steps)
+            .map(|i| {
+                let a = start + sweep * i as f32 / steps as f32;
+                Pos2::new(center.x + radius * a.cos(), center.y + radius * a.sin())
+            })
+            .collect();
+        ui.painter()
+            .add(egui::Shape::line(points, Stroke::new(stroke_w, color)));
+    }
+    response.on_hover_ui(|ui| context_tooltip_ui(ui, pal, lang, data));
+}
+
+fn session_stats_strip(
+    ui: &mut Ui,
+    pal: &Palette,
+    lang: Lang,
+    data: &ContextTooltipData,
+    meter: Option<(f32, Color32)>,
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let mut first = true;
+        if let Some((ratio, color)) = meter {
+            context_ring_widget(ui, pal, lang, ratio, color, data);
+            let pct = data
+                .pct
+                .unwrap_or((ratio * 100.0).clamp(0.0, 999.0));
+            ui.add(egui::Label::new(
+                egui::RichText::new(format!("{pct:.0}%"))
+                    .font(pal.mono(10.4))
+                    .color(color),
+            ));
+            first = false;
+        }
+        if let (Some(prompt), Some(output)) = (data.prompt_tokens, data.output_tokens) {
+            if !first {
+                stats_dot(ui, pal);
+            }
+            first = false;
+            ui.add(egui::Label::new(
+                egui::RichText::new(format!(
+                    "{} {}",
+                    tr(lang, "tokens", "Token", "Token"),
+                    format_compact(prompt + output)
+                ))
+                .font(pal.mono(10.4))
+                .color(pal.text2),
+            ));
+        }
+        if let Some(rate) = data.cache_rate {
+            if !first {
+                stats_dot(ui, pal);
+            }
+            first = false;
+            let color = if rate >= 50.0 { pal.green } else { pal.amber };
+            ui.add(egui::Label::new(
+                egui::RichText::new(format!(
+                    "{} {rate:.0}%",
+                    tr(lang, "cache", "缓存", "快取")
+                ))
+                .font(pal.mono(10.4))
+                .color(color),
+            ));
+        }
+        if let Some(cost) = data.cost {
+            if !first {
+                stats_dot(ui, pal);
+            }
+            first = false;
+            ui.add(egui::Label::new(
+                egui::RichText::new(format_cost(cost))
+                    .font(pal.mono(10.4))
+                    .color(pal.text2),
+            ));
+        }
+        if let Some(calls) = data.tool_calls {
+            if !first {
+                stats_dot(ui, pal);
+            }
+            ui.add(egui::Label::new(
+                egui::RichText::new(format!(
+                    "{} {calls}",
+                    tr(lang, "tools", "工具", "工具")
+                ))
+                .font(pal.mono(10.4))
+                .color(pal.text2),
+            ));
+        }
+    });
+}
+
 fn context_tooltip_row(ui: &mut Ui, pal: &Palette, label: &str, value: String, color: Color32) {
     ui.horizontal(|ui| {
         ui.add(egui::Label::new(egui::RichText::new(label).size(11.8).color(pal.muted)));
@@ -6831,7 +6974,7 @@ fn context_tooltip_ui(ui: &mut Ui, pal: &Palette, lang: Lang, data: &ContextTool
         context_tooltip_row(
             ui,
             pal,
-            tr(lang, "Cache (last reply)", "缓存（上次回复）", "快取（上次回覆）"),
+            tr(lang, "Cache hit", "缓存命中", "快取命中"),
             format!("{rate:.0}%"),
             color,
         );
@@ -7433,6 +7576,150 @@ impl eframe::App for NyxApp {
         if let Some(deadline) = next_deadline {
             ctx.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
         }
+    }
+}
+
+fn render_interaction_record(
+    ui: &mut Ui,
+    pal: &Palette,
+    lang: Lang,
+    record: &protocol::InteractionRecord,
+    idx: usize,
+    inner_w: f32,
+) {
+    let status_color = if record.stopped {
+        pal.amber
+    } else if record.cancelled {
+        pal.muted
+    } else {
+        pal.green
+    };
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::Label::new(RichText::new(&record.title).size(12.4).color(pal.text))
+                .wrap_mode(egui::TextWrapMode::Wrap)
+                .selectable(true),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            egui::Frame::new()
+                .fill(alpha(status_color, 22))
+                .stroke(Stroke::new(1.0, alpha(status_color, 70)))
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(Margin::symmetric(8, 2))
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(
+                        RichText::new(&record.status)
+                            .size(10.4)
+                            .color(status_color),
+                    ));
+                });
+        });
+    });
+    if !record.body.trim().is_empty() {
+        ui.add_space(5.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(&record.body).size(12.0).color(pal.text2),
+            )
+            .wrap_mode(egui::TextWrapMode::Wrap)
+            .selectable(true),
+        );
+    }
+    for (si, section) in record.sections.iter().enumerate() {
+        if !section.question.trim().is_empty() {
+            ui.add_space(8.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&section.question)
+                        .size(11.8)
+                        .color(pal.text),
+                )
+                .wrap_mode(egui::TextWrapMode::Wrap)
+                .selectable(true),
+            );
+        }
+        if !section.options.is_empty() {
+            ui.add_space(5.0);
+            for (oi, option) in section.options.iter().enumerate() {
+                let bg = if option.selected {
+                    alpha(pal.accent, 22)
+                } else {
+                    Color32::from_rgb(8, 7, 14)
+                };
+                let border = if option.selected {
+                    alpha(pal.accent, 130)
+                } else {
+                    pal.line
+                };
+                egui::Frame::new()
+                    .fill(bg)
+                    .stroke(Stroke::new(1.0, border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_width((inner_w - 22.0).max(80.0));
+                        ui.horizontal(|ui| {
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                            if option.selected {
+                                paint_icon(
+                                    ui.painter(),
+                                    icon_rect.shrink(1.5),
+                                    Icon::Check,
+                                    pal.accent2,
+                                );
+                            } else {
+                                ui.painter().circle_stroke(
+                                    icon_rect.center(),
+                                    4.0,
+                                    Stroke::new(1.1, pal.muted),
+                                );
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&option.label)
+                                        .size(11.6)
+                                        .color(if option.selected { pal.text } else { pal.text2 }),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Wrap)
+                                .selectable(true),
+                            );
+                        });
+                    });
+                if oi + 1 < section.options.len() {
+                    ui.add_space(4.0);
+                }
+            }
+        }
+        if !section.answer.trim().is_empty() {
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::Label::new(
+                    RichText::new(if record.cancelled {
+                        tr(lang, "Result", "结果", "結果")
+                    } else {
+                        tr(lang, "Selected", "已选择", "已選擇")
+                    })
+                    .size(10.6)
+                    .color(pal.dim),
+                ));
+                let font = if section.answer.lines().count() > 1 {
+                    pal.mono(11.3)
+                } else {
+                    FontId::new(11.8, egui::FontFamily::Proportional)
+                };
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&section.answer)
+                            .font(font)
+                            .color(if record.cancelled { pal.muted } else { pal.text }),
+                    )
+                    .wrap_mode(egui::TextWrapMode::Wrap)
+                    .selectable(true),
+                );
+            });
+        }
+        let _ = (si, idx);
     }
 }
 

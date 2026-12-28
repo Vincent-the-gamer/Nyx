@@ -298,11 +298,13 @@ fn parse_release_response(
     }
 }
 
+/// Temporary working directory for update downloads and extraction.
+/// Defaults to `~/.nyx/temp` and can be overridden by `tempDir` in `~/.nyx/config.json`.
 pub fn updates_dir() -> PathBuf {
-    config::nyx_dir().join("updates")
+    config::resolve_temp_dir(&config::load_nyx_config().temp_dir)
 }
 
-/// Download a release asset into `~/.nyx/updates/` and return its path.
+/// Download a release asset into the configured temp directory and return its path.
 pub fn download(release: &Release) -> Result<PathBuf, String> {
     let asset = release
         .asset

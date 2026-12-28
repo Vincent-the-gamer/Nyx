@@ -484,6 +484,7 @@ pub struct UiModal {
     pub multi: bool,
     pub markable: usize,
     pub selected: Vec<usize>,
+    pub custom: String,
     pub approval: bool,
     pub plan_file: Option<String>,
     pub questions: Vec<AskDraft>,
@@ -1206,7 +1207,11 @@ impl NyxApp {
             let result = config::ensure_workspace_accessible(&cwd)
                 .map_err(|e| workspace_access_message(lang, &e))
                 .and_then(|_| OmpSession::spawn(&omp, opts))
-                .and_then(|s| s.wait_ready(Duration::from_secs(30)).map(|_| s));
+                .and_then(|s| {
+                    let repaint = ctx.clone();
+                    s.set_waker(Arc::new(move || repaint.request_repaint()));
+                    s.wait_ready(Duration::from_secs(30)).map(|_| s)
+                });
             let _ = tx.send(BgEvent::SessionReady { worker_id, result, resume, approval });
             ctx.request_repaint();
         });
@@ -4031,6 +4036,8 @@ impl NyxApp {
             );
             return;
         }
+        // Sending a new message always brings the transcript to the latest turn.
+        self.chat_jump_latest = true;
         let busy = self.chat.streaming;
         let optimistic_id = if busy {
             None
@@ -5159,8 +5166,11 @@ impl NyxApp {
                             .corner_radius(CornerRadius::same(11))
                             .inner_margin(Margin::symmetric(12, 9))
                             .show(ui, |ui| {
-                                ui.set_width((w - 24.0).max(120.0));
-                                if is_cmd || is_approval || is_interaction {
+                                let inner_w = (w - 24.0).max(120.0);
+                                ui.set_width(inner_w);
+                                if is_approval && render_approval_record(ui, &pal, lang, &text, idx, inner_w) {
+                                    // Rendered as a structured record with a highlighted command.
+                                } else if is_cmd || is_interaction {
                                     ui.add(egui::Label::new(egui::RichText::new(text).font(pal.mono(11.8)).color(color)).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
                                 } else {
                                     ui.add(egui::Label::new(egui::RichText::new(text).size(12.2).color(color)).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
@@ -5402,14 +5412,12 @@ impl NyxApp {
                     ui.add_space(3.0);
                 }
                 protocol::Block::Tool(mut t) => {
-                    if expand_tools && !t.open && !t.result_text.as_ref().map(|s| s.is_empty()).unwrap_or(true) && t.status == ToolStatus::Done {
-                        // cfg.expand_tools only affects default initial state for newly seen tools;
-                        // user toggles are respected by `t.open`.
-                    }
+                    let _ = expand_tools;
                     let toggled = self.render_tool_card(ui, &mut t);
                     if let Some(m) = self.chat.messages.get_mut(idx) {
                         if let Some(protocol::Block::Tool(orig)) = m.blocks.get_mut(bi) {
                             orig.open = t.open;
+                            orig.toggled = t.toggled;
                             let _ = toggled;
                         }
                     }
@@ -5435,6 +5443,9 @@ impl NyxApp {
     fn render_tool_card(&mut self, ui: &mut Ui, t: &mut ToolBlock) -> bool {
         let pal = self.pal;
         let lang = self.lang;
+        if !t.toggled && self.cfg.expand_tools {
+            t.open = true;
+        }
         let width = ui.available_width().min(MAX_W);
         let status_color = match t.status {
             ToolStatus::Done => pal.green,
@@ -5482,9 +5493,14 @@ impl NyxApp {
         ui.painter().rect_filled(pr, CornerRadius::same(7), alpha(status_color, 22));
         ui.painter().rect_stroke(pr, CornerRadius::same(7), Stroke::new(1.0, alpha(status_color, 65)), egui::StrokeKind::Inside);
         ui.painter().galley(Pos2::new(pr.center().x - fg.size().x / 2.0, pr.center().y - fg.size().y / 2.0), fg, status_color);
+        if let Some(approval) = &t.approval {
+            let sr = Rect::from_center_size(Pos2::new(pr.left() - 13.0, rect.center().y), Vec2::splat(12.0));
+            paint_icon(ui.painter(), sr, Icon::Shield, approval_outcome_color(approval.outcome, &pal));
+        }
         paint_icon(ui.painter(), Rect::from_min_size(Pos2::new(rect.right() - 24.0, rect.center().y - 6.0), Vec2::splat(12.0)), if t.open { Icon::ChevronDown } else { Icon::ChevronRight }, pal.muted);
         if response.clicked() {
             t.open = !t.open;
+            t.toggled = true;
             clicked = true;
         }
         if response.hovered() {
@@ -5504,8 +5520,155 @@ impl NyxApp {
                         let content_w = (body_w - 30.0).max(120.0);
                         ui.set_width(content_w);
                         let output = t.output();
+                        let has_approval = t.approval.is_some();
                         let has_input = !t.args_text.trim().is_empty();
                         let has_output = !output.trim().is_empty();
+                        if let Some(approval) = t.approval.as_ref() {
+                            widgets::eyebrow(ui, tr(lang, "APPROVAL", "批准", "核准"), pal.amber);
+                            ui.add_space(6.0);
+                            let outcome_color = approval_outcome_color(approval.outcome, &pal);
+                            egui::Frame::new()
+                                .fill(alpha(pal.amber, 12))
+                                .stroke(Stroke::new(1.0, alpha(pal.amber, 115)))
+                                .corner_radius(CornerRadius::same(9))
+                                .inner_margin(Margin::symmetric(11, 9))
+                                .show(ui, |ui| {
+                                    let inner_w = (content_w - 24.0).max(100.0);
+                                    ui.set_width(inner_w);
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&approval.title)
+                                                    .size(12.2)
+                                                    .color(pal.text),
+                                            )
+                                            .wrap_mode(egui::TextWrapMode::Wrap),
+                                        );
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&approval.result)
+                                                        .font(pal.mono(10.8))
+                                                        .color(outcome_color),
+                                                ),
+                                            );
+                                        });
+                                    });
+                                    if let Some(reason) = &approval.reason {
+                                        ui.add_space(4.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!(
+                                                    "{}: {reason}",
+                                                    tr(lang, "Reason", "原因", "原因")
+                                                ))
+                                                .size(11.4)
+                                                .color(pal.text2),
+                                            )
+                                            .wrap_mode(egui::TextWrapMode::Wrap)
+                                            .selectable(true),
+                                        );
+                                    }
+                                    if let Some(command) = &approval.command {
+                                        ui.add_space(6.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(tr(lang, "COMMAND", "命令", "命令"))
+                                                    .size(10.2)
+                                                    .color(pal.amber),
+                                            ),
+                                        );
+                                        ui.add_space(3.0);
+                                        egui::Frame::new()
+                                            .fill(Color32::from_rgb(8, 7, 14))
+                                            .stroke(Stroke::new(1.0, alpha(pal.amber, 70)))
+                                            .corner_radius(CornerRadius::same(8))
+                                            .inner_margin(Margin::symmetric(10, 8))
+                                            .show(ui, |ui| {
+                                                let code_w = (inner_w - 20.0).max(80.0);
+                                                ui.set_width(code_w);
+                                                ScrollArea::vertical()
+                                                    .id_salt(("tool-approval-command", &t.id))
+                                                    .max_height(170.0)
+                                                    .auto_shrink([false, true])
+                                                    .show(ui, |ui| {
+                                                        let mut job = crate::syntax::highlight(
+                                                            command,
+                                                            crate::syntax::SyntaxLang::Shell,
+                                                            pal.mono(11.5),
+                                                            17.5,
+                                                            &pal,
+                                                        );
+                                                        job.wrap.max_width = code_w;
+                                                        ui.add(
+                                                            egui::Label::new(job)
+                                                                .wrap_mode(egui::TextWrapMode::Wrap)
+                                                                .selectable(true),
+                                                        );
+                                                    });
+                                            });
+                                    }
+                                    if !approval.other.trim().is_empty() {
+                                        ui.add_space(4.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(approval.other.trim())
+                                                    .size(11.4)
+                                                    .color(pal.text2),
+                                            )
+                                            .wrap_mode(egui::TextWrapMode::Wrap)
+                                            .selectable(true),
+                                        );
+                                    }
+                                    if !approval.options.is_empty() {
+                                        ui.add_space(5.0);
+                                        let marks: Vec<String> = approval
+                                            .options
+                                            .iter()
+                                            .map(|opt| {
+                                                format!(
+                                                    "{}{opt}",
+                                                    if approval.selected.iter().any(|s| s == opt) {
+                                                        "● "
+                                                    } else {
+                                                        "○ "
+                                                    }
+                                                )
+                                            })
+                                            .collect();
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!(
+                                                    "{}: {}",
+                                                    tr(lang, "Options", "选项", "選項"),
+                                                    marks.join("   ")
+                                                ))
+                                                .size(11.0)
+                                                .color(pal.muted),
+                                            )
+                                            .wrap_mode(egui::TextWrapMode::Wrap)
+                                            .selectable(true),
+                                        );
+                                    }
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "{}: {}",
+                                                tr(lang, "Result", "结果", "結果"),
+                                                approval.result
+                                            ))
+                                            .size(11.5)
+                                            .color(outcome_color),
+                                        ),
+                                    );
+                                });
+                        }
+                        if has_approval && (has_input || has_output || t.status == ToolStatus::Running) {
+                            ui.add_space(9.0);
+                            ui.separator();
+                            ui.add_space(9.0);
+                        }
                         if has_input {
                             widgets::eyebrow(ui, tr(lang, "INPUT", "输入", "輸入"), pal.dim);
                             ui.add_space(6.0);
@@ -5523,11 +5686,11 @@ impl NyxApp {
                                         .auto_shrink([false, true])
                                         .show(ui, |ui| {
                                             ui.set_width(inner_w);
-                                            ui.add(egui::Label::new(egui::RichText::new(t.args_text.clone()).font(pal.mono(11.6)).color(pal.text2)).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
+                                            ui.add(tool_log_label(&pal, &t.args_text, &t.name, inner_w, None));
                                         });
                                 });
                         }
-                        if has_input && (has_output || t.status == ToolStatus::Running) {
+                        if has_input && has_output {
                             ui.add_space(9.0);
                             ui.separator();
                             ui.add_space(9.0);
@@ -5559,10 +5722,22 @@ impl NyxApp {
                                             .auto_shrink([false, true])
                                             .show(ui, |ui| {
                                                 ui.set_width(inner_w);
-                                                ui.add(egui::Label::new(egui::RichText::new(output.clone()).font(pal.mono(11.6)).color(if t.is_error { pal.red } else { pal.text2 })).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
+                                                ui.add(tool_log_label(
+                                                    &pal,
+                                                    &output,
+                                                    &t.name,
+                                                    inner_w,
+                                                    if t.is_error { Some(pal.red) } else { None },
+                                                ));
                                             });
                                     } else {
-                                        markdown::render(ui, &output);
+                                        ui.add(tool_log_label(
+                                            &pal,
+                                            &output,
+                                            &t.name,
+                                            inner_w,
+                                            if t.is_error { Some(pal.red) } else { None },
+                                        ));
                                     }
                                 });
                         } else if t.status == ToolStatus::Running {
@@ -5903,7 +6078,6 @@ impl NyxApp {
                     .show(ui, |ui| {
                         ui.set_width(content_w - 28.0);
                         // top chip row (compact so it stays on one line at typical widths)
-                        let mut toggle_queue = false;
                         ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         ui.horizontal_wrapped(|ui| {
@@ -5981,19 +6155,7 @@ impl NyxApp {
                             if goal_resp.clicked() {
                                 self.open_popover_from_response(PopoverKind::Goal, goal_resp.rect, ctx);
                             }
-                            let ql = if self.cfg.queue_mode == "follow-up" {
-                                tr(lang, "Follow up", "后续", "後續")
-                            } else {
-                                tr(lang, "Steer", "引导", "引導")
-                            };
-                            if widgets::chip_compact(ui, Icon::ArrowDown, ql, false, false, true, tr(lang, "How messages are queued while omp is busy", "omp 忙碌时的排队方式", "omp 忙碌時的排隊方式")).clicked() {
-                                toggle_queue = true;
-                            }
                         });
-                        if toggle_queue {
-                            self.cfg.queue_mode = if self.cfg.queue_mode == "follow-up" { "steer".into() } else { "follow-up".into() };
-                            self.save_cfg();
-                        }
                         });
                         ui.add_space(2.0);
 
@@ -6401,6 +6563,12 @@ impl NyxApp {
 
         let focused = output.response.has_focus();
         self.composer_focused = focused;
+        let ime_cursor = crate::smooth_text::ime_caret_char(
+            ctx,
+            output.response.id,
+            output.cursor_range,
+            focused,
+        );
         let composer_chars_now = self.composer.chars().count();
         if self.composer_cursor > composer_chars_now {
             self.composer_cursor = composer_chars_now;
@@ -6433,6 +6601,13 @@ impl NyxApp {
             self.slash_index = 0;
             self.slash_scroll_to_selected = true;
         }
+        if ime_cursor.is_some() {
+            // Do not send prediction feedback or trigger mention/file shortcuts while the IME
+            // owns the text field. The composition cursor still glides below.
+            self.prediction.changed_at = None;
+            self.prediction.suffix.clear();
+            self.prediction.for_text.clear();
+        }
         if let Some(range) = output.cursor_range {
             self.composer_cursor = usize::from(range.primary.index).min(composer_chars_now);
         }
@@ -6443,7 +6618,12 @@ impl NyxApp {
         }
         // Typing `@` at a word boundary opens the native mention picker instead of leaving a
         // dangling token in the prompt.
-        if output.response.changed() && self.modal.is_none() && !self.chat.closed && self.session.is_some() {
+        if output.response.changed()
+            && ime_cursor.is_none()
+            && self.modal.is_none()
+            && !self.chat.closed
+            && self.session.is_some()
+        {
             let chars: Vec<char> = self.composer.chars().collect();
             let pos = self.composer_cursor.min(chars.len());
             if pos > 0 && chars[pos - 1] == '@' && (pos == 1 || chars[pos - 2].is_whitespace()) {
@@ -6458,14 +6638,17 @@ impl NyxApp {
 
         // Smooth caret overlay (native cursor is disabled in theme).
         if focused {
-            let cursor = output
-                .cursor_range
-                .map(|r| r.primary)
+            let cursor = ime_cursor
+                .map(egui::text::CCursor::new)
+                .or_else(|| output.cursor_range.map(|r| r.primary))
                 .unwrap_or_else(|| egui::text::CCursor::new(self.composer.chars().count()));
-            let has_selection = output
-                .cursor_range
-                .map(|r| r.primary != r.secondary)
-                .unwrap_or(false);
+            // During IME composition egui reports the preedit as a selection range. That is not
+            // a user selection, so keep painting the gliding composition caret.
+            let has_selection = ime_cursor.is_none()
+                && output
+                    .cursor_range
+                    .map(|r| r.primary != r.secondary)
+                    .unwrap_or(false);
             if !has_selection {
                 let caret_rect = output.galley.pos_from_cursor(cursor);
                 let target = Pos2::new(output.galley_pos.x + caret_rect.left(), output.galley_pos.y + caret_rect.top());
@@ -7116,13 +7299,16 @@ impl eframe::App for NyxApp {
         let now = self.now;
         self.toasts.retain(|t| t.until > now);
 
-        // Background
+        // Background. Do not animate while the window is unfocused: the scene stays static
+        // and the app can sleep between input events instead of running a 30fps wallpaper.
         let max_rect = ui.max_rect();
         let pal = self.pal;
         let bg_mode = self.cfg.background.clone();
         let motion = self.cfg.bg_motion;
         let reduce = self.cfg.reduce_motion;
-        theme::paint_background(ui.painter(), max_rect, &pal, &bg_mode, motion, reduce, self.now as f32);
+        let window_focused = ctx.input(|i| i.focused);
+        let animate_bg = motion && !reduce && window_focused;
+        theme::paint_background(ui.painter(), max_rect, &pal, &bg_mode, motion && window_focused, reduce, self.now as f32);
 
         let sidebar_open = ctx.animate_bool_with_time_and_easing(
             egui::Id::unique("nyx-sidebar-open"),
@@ -7172,7 +7358,9 @@ impl eframe::App for NyxApp {
             egui::Panel::bottom("nyx-composer")
                 .resizable(false)
                 .show_separator_line(false)
-                .frame(egui::Frame::NONE.fill(Color32::from_rgba_unmultiplied(7, 7, 12, 200)).inner_margin(Margin::symmetric(16, 6)))
+                // The root background paints the whole window; the bottom panel stays transparent
+                // so only the composer box itself sits above the starfield.
+                .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(16, 6)))
                 .show(ui, |ui| {
                     self.render_composer(ui, &ctx);
                 });
@@ -7221,23 +7409,182 @@ impl eframe::App for NyxApp {
 
         self.tick_screenshot(&ctx);
 
-        // Keep painting while anything is alive.
+        // Keep painting while anything is alive. Idle wakeups come from worker frames
+        // (via OmpSession's waker), input events, timers, or the scheduled deadlines below.
         if self.recording.is_active() {
             ctx.request_repaint_after(Duration::from_millis(16));
-        } else if (motion && !reduce)
+        } else if animate_bg
             || self.chat.streaming
             || self.starting
-            || !self.pending.is_empty()
             || self.usage.loading
             || self.models.loading
             || self.sessions.loading
             || self.settings.omp_loading
         {
             ctx.request_repaint_after(Duration::from_millis(33));
-        } else {
-            ctx.request_repaint_after(Duration::from_millis(80));
+        }
+        // Deadlines for modal timeouts, pending RPCs and delayed voice starts still need a wakeup.
+        let mut next_deadline: Option<Instant> = self.ui_deadline.into_iter().chain(self.pending_voice_after).min();
+        for pending in self.pending.values() {
+            if let Some(deadline) = pending.deadline {
+                next_deadline = Some(next_deadline.map_or(deadline, |cur| cur.min(deadline)));
+            }
+        }
+        if let Some(deadline) = next_deadline {
+            ctx.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
         }
     }
+}
+
+/// Render legacy approval audit records (older sessions) with the command highlighted.
+fn render_approval_record(
+    ui: &mut Ui,
+    pal: &Palette,
+    lang: Lang,
+    text: &str,
+    idx: usize,
+    inner_w: f32,
+) -> bool {
+    let mut lines = text.lines();
+    let Some(header) = lines.next() else { return false };
+    let mut before: Vec<&str> = Vec::new();
+    let mut command: Vec<&str> = Vec::new();
+    let mut after: Vec<&str> = Vec::new();
+    let mut in_command = false;
+    let mut found = false;
+    for line in lines {
+        let trimmed = line.trim_start();
+        if !in_command {
+            if trimmed.starts_with("Command:") || trimmed.starts_with("命令:") {
+                found = true;
+                in_command = true;
+                if let Some((_, rest)) = trimmed.split_once(':') {
+                    let rest = rest.trim();
+                    if !rest.is_empty() {
+                        command.push(rest);
+                    }
+                }
+                continue;
+            }
+            before.push(line);
+        } else if ["Options:", "选项:", "選項:", "Result:", "结果:", "結果:"]
+            .iter()
+            .any(|p| trimmed.starts_with(p))
+        {
+            in_command = false;
+            after.push(line);
+        } else {
+            command.push(line);
+        }
+    }
+    if !found {
+        return false;
+    }
+    ui.add(
+        egui::Label::new(RichText::new(header).size(11.8).color(pal.text))
+            .wrap_mode(egui::TextWrapMode::Wrap)
+            .selectable(true),
+    );
+    if !before.is_empty() {
+        ui.add_space(3.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(before.join("\n"))
+                    .size(11.3)
+                    .color(pal.text2),
+            )
+            .wrap_mode(egui::TextWrapMode::Wrap)
+            .selectable(true),
+        );
+    }
+    if !command.is_empty() {
+        ui.add_space(6.0);
+        widgets::eyebrow(ui, tr(lang, "COMMAND", "命令", "命令"), pal.amber);
+        ui.add_space(4.0);
+        egui::Frame::new()
+            .fill(Color32::from_rgb(8, 7, 14))
+            .stroke(Stroke::new(1.0, alpha(pal.amber, 70)))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                let code_w = (inner_w - 22.0).max(80.0);
+                ui.set_width(code_w);
+                ScrollArea::vertical()
+                    .id_salt(("approval-record-command", idx))
+                    .max_height(190.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        let mut job = crate::syntax::highlight(
+                            &command.join("\n"),
+                            crate::syntax::SyntaxLang::Shell,
+                            pal.mono(11.5),
+                            17.5,
+                            pal,
+                        );
+                        job.wrap.max_width = code_w;
+                        ui.add(
+                            egui::Label::new(job)
+                                .wrap_mode(egui::TextWrapMode::Wrap)
+                                .selectable(true),
+                        );
+                    });
+            });
+    }
+    if !after.is_empty() {
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(after.join("\n"))
+                    .font(pal.mono(11.0))
+                    .color(pal.muted),
+            )
+            .wrap_mode(egui::TextWrapMode::Wrap)
+            .selectable(true),
+        );
+    }
+    true
+}
+
+fn approval_outcome_color(outcome: protocol::ApprovalOutcome, pal: &Palette) -> Color32 {
+    match outcome {
+        protocol::ApprovalOutcome::Approved => pal.green,
+        protocol::ApprovalOutcome::Denied => pal.red,
+        protocol::ApprovalOutcome::Stopped => pal.amber,
+        protocol::ApprovalOutcome::Cancelled => pal.muted,
+    }
+}
+
+fn tool_log_label(
+    pal: &Palette,
+    text: &str,
+    tool: &str,
+    width: f32,
+    tint: Option<Color32>,
+) -> egui::Label {
+    let trimmed = text.trim();
+    let tool_lower = tool.to_ascii_lowercase();
+    let looks_json = (trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']'));
+    let lang = if looks_json {
+        crate::syntax::SyntaxLang::Json
+    } else if matches!(
+        tool_lower.as_str(),
+        "bash" | "shell" | "sh" | "zsh" | "exec" | "terminal"
+    ) {
+        crate::syntax::SyntaxLang::Shell
+    } else {
+        crate::syntax::SyntaxLang::Plain
+    };
+    let mut job = crate::syntax::highlight(text, lang, pal.mono(11.6), 18.0, pal);
+    if let Some(color) = tint {
+        for section in &mut job.sections {
+            section.format.color = color;
+        }
+    }
+    job.wrap.max_width = width.max(80.0);
+    egui::Label::new(job)
+        .wrap_mode(egui::TextWrapMode::Wrap)
+        .selectable(true)
 }
 
 impl UiPalette for NyxApp {

@@ -435,6 +435,24 @@ impl NyxApp {
                                 }
                             });
                         }
+                        setting_line(
+                            ui,
+                            &pal,
+                            tr(lang, "Expand tool calls by default", "默认展开工具调用", "預設展開工具呼叫"),
+                            tr(
+                                lang,
+                                "Open tool cards automatically so their approval, input and output logs are visible. Stored as expandTools in ~/.nyx/config.json.",
+                                "自动展开工具卡片，直接显示批准、输入与输出日志。对应 ~/.nyx/config.json 中的 expandTools。",
+                                "自動展開工具卡片，直接顯示核准、輸入與輸出紀錄。對應 ~/.nyx/config.json 中的 expandTools。",
+                            ),
+                            |ui| {
+                                let mut v = self.cfg.expand_tools;
+                                if switch(ui, &mut v, true).changed() {
+                                    self.cfg.expand_tools = v;
+                                    self.save_cfg();
+                                }
+                            },
+                        );
                     });
 
                     {

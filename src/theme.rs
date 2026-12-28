@@ -297,13 +297,13 @@ pub fn paint_background(
 
     // Constellation: stable pseudo-random layout with visible but calm motion. Each mote
     // bounces between edges (triangle wave) so it stays continuous instead of wrapping/jumping.
-    let count = 88usize;
-    let mut pts: Vec<(Pos2, f32, f32)> = Vec::with_capacity(count);
+    const COUNT: usize = 88;
+    let mut pts = [(Pos2::ZERO, 0.0f32, 0.0f32); COUNT];
     let tri = |t: f32| {
         let p = t.rem_euclid(1.0);
         if p < 0.5 { p * 2.0 } else { 2.0 - p * 2.0 }
     };
-    for i in 0..count {
+    for (i, slot) in pts.iter_mut().enumerate() {
         let seed = (i as f32 * 12.9898 + 4.1414).sin() * 43758.547;
         let base_x = seed.fract().abs();
         let seed2 = (i as f32 * 78.233 + 1.3).sin() * 24634.634;
@@ -316,7 +316,7 @@ pub fn paint_background(
         let y = tri(base_y + time * speed_y);
         let p = Pos2::new(rect.left() + x * w, rect.top() + y * h);
         let twinkle = 0.5 + 0.5 * ((time * 1.15) + i as f32 * 1.77).sin();
-        pts.push((p, twinkle, 0.35 + seed4.fract().abs() * 0.65));
+        *slot = (p, twinkle, 0.35 + seed4.fract().abs() * 0.65);
     }
 
     if mode == "aurora" {

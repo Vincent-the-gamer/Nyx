@@ -6,6 +6,7 @@ use crate::app::{
 };
 use crate::backend::{self};
 use crate::i18n::{approval_desc, approval_label, thinking_label, tr, Lang};
+use crate::protocol::{ApprovalOutcome, ToolApproval};
 use crate::syntax::SyntaxLang;
 use crate::theme::{self, alpha, Palette};
 use crate::widgets; use crate::widgets::{
@@ -1055,6 +1056,7 @@ impl NyxApp {
         let mut prompt_submit: Option<(PromptAction, String)> = None;
         let mut ui_submit_payload: Option<Value> = None;
         let mut ui_close: Option<String> = None;
+        let mut ui_stop_session = false;
         let mut run_palette: Option<PaletteAction> = None;
         let mut open_url: Option<String> = None;
 
@@ -1164,7 +1166,17 @@ impl NyxApp {
                         });
                     }
                     Modal::Ui(m) => {
-                        render_ui_modal(ui, &pal, lang, m, modal_w, &mut ui_submit_payload, &mut ui_close, &mut keep);
+                        render_ui_modal(
+                            ui,
+                            &pal,
+                            lang,
+                            m,
+                            modal_w,
+                            &mut ui_submit_payload,
+                            &mut ui_close,
+                            &mut keep,
+                            &mut ui_stop_session,
+                        );
                     }
                     Modal::Palette(m) => {
                         self.render_palette_modal(ui, ctx, &pal, lang, m, modal_w, &mut run_palette, &mut keep);
@@ -1450,15 +1462,30 @@ impl NyxApp {
 
         // Keep modal open while drawing; Esc is handled at frame start and clicks outside Modal are blocked.
         let _ = modal_resp;
+        if ui_stop_session {
+            keep = false;
+            ui_submit_payload = Some(json!({"cancelled": true, "stopped": true}));
+            if let Modal::Ui(m) = &modal {
+                ui_close = Some(m.id.clone());
+            }
+        }
+        let ui_payload = ui_submit_payload
+            .clone()
+            .unwrap_or_else(|| json!({"cancelled": true}));
         let ui_record = match &modal {
             Modal::Ui(m) if !keep && (ui_submit_payload.is_some() || ui_close.is_some()) => {
-                let payload = ui_submit_payload
-                    .clone()
-                    .unwrap_or_else(|| json!({"cancelled": true}));
-                build_ui_record(m, &payload, lang)
+                build_ui_record(m, &ui_payload, lang)
             }
             _ => None,
         };
+        let ui_approval = match &modal {
+            Modal::Ui(m) if !keep && (ui_submit_payload.is_some() || ui_close.is_some()) => {
+                build_tool_approval(m, &ui_payload, lang)
+            }
+            _ => None,
+        };
+        let has_tool_approval = ui_approval.is_some();
+        let stop_session_now = ui_stop_session;
         if keep {
             self.modal = Some(modal);
         } else if matches!(modal, Modal::Ui(_)) {
@@ -1491,9 +1518,16 @@ impl NyxApp {
                 }
             }
         }
+        if has_tool_approval {
+            if let Some(approval) = ui_approval {
+                self.chat.attach_approval(approval);
+            }
+        }
         if let Some(payload) = ui_submit_payload {
-            if let Some((text, kind)) = ui_record {
-                self.chat.system(&text, &kind);
+            if !has_tool_approval {
+                if let Some((text, kind)) = ui_record {
+                    self.chat.system(&text, &kind);
+                }
             }
             if let Some(id) = ui_close.take() {
                 self.send_ui_response(&id, payload);
@@ -1501,12 +1535,17 @@ impl NyxApp {
             self.ui_active_id = None;
             self.ui_deadline = None;
         } else if let Some(id) = ui_close {
-            if let Some((text, kind)) = ui_record {
-                self.chat.system(&text, &kind);
+            if !has_tool_approval {
+                if let Some((text, kind)) = ui_record {
+                    self.chat.system(&text, &kind);
+                }
             }
             self.send_ui_response(&id, json!({"cancelled": true}));
             self.ui_active_id = None;
             self.ui_deadline = None;
+        }
+        if stop_session_now {
+            self.handle_abort(ctx);
         }
         if let Some(action) = run_palette {
             self.run_palette_action(ctx, action);
@@ -1706,8 +1745,10 @@ impl NyxApp {
                     }
                 });
             });
-        // Keep the toast stack in the corner; nudge repaint while animating in/out.
-        let _ = ctx;
+        // Keep the toast stack in the corner and repaint while entries animate/expire.
+        if !self.toasts.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
     }
 }
 
@@ -1988,6 +2029,7 @@ fn render_ui_modal(
     submit: &mut Option<Value>,
     close_id: &mut Option<String>,
     keep: &mut bool,
+    stop_session: &mut bool,
 ) {
     let (icon, default_title) = match m.method.as_str() {
         "confirm" => (Icon::Info, "Confirm"),
@@ -2199,15 +2241,43 @@ fn render_ui_modal(
                 let selected = m.selected.contains(&i);
                 let desc = m.option_descs.get(i).map(|s| s.as_str()).unwrap_or("");
                 let resp = pop_option(ui, pal, if selected { Icon::Check } else { Icon::ChevronRight }, label, desc, selected, modal_w - 44.0);
-                if resp.clicked()
-                    && apply_select_pick(&mut m.selected, i, m.multi, markable, m.options.len())
-                {
-                    submit_now = true;
+                if resp.clicked() {
+                    let action_row = markable > 0 && i >= markable;
+                    let picked = apply_select_pick(&mut m.selected, i, m.multi, markable, m.options.len());
+                    if !m.approval && !m.multi && !action_row {
+                        m.custom.clear();
+                    }
+                    if picked && (m.approval || action_row) {
+                        submit_now = true;
+                    }
+                }
+            }
+            if !m.multi && !m.approval {
+                ui.add_space(6.0);
+                let changed = egui::Frame::new()
+                    .fill(Color32::from_rgb(10, 9, 16))
+                    .stroke(Stroke::new(1.0, pal.line))
+                    .corner_radius(CornerRadius::same(9))
+                    .inner_margin(Margin { left: 9, right: 9, top: 7, bottom: 3 })
+                    .show(ui, |ui| {
+                        ui.set_width(modal_w - 54.0);
+                        ui.add(
+                            TextEdit::singleline(&mut m.custom)
+                                .id(Id::unique("nyx-select-custom"))
+                                .frame(egui::Frame::NONE)
+                                .desired_width(f32::INFINITY)
+                                .hint_text(RichText::new(tr(lang, "Or type your own reply…", "或输入自己的回复…", "或輸入自己的回覆…")).color(pal.dim))
+                                .text_color(pal.text),
+                        )
+                        .changed()
+                    })
+                    .inner;
+                if changed && !m.custom.trim().is_empty() {
+                    m.selected.clear();
                 }
             }
         }
         "ask" => {
-            let only_question = m.questions.len() == 1;
             ScrollArea::vertical().id_salt("nyx-ui-ask").max_height(430.0).auto_shrink([false, false]).show(ui, |ui| {
                 for (qi, q) in m.questions.iter_mut().enumerate() {
                     if qi > 0 {
@@ -2242,9 +2312,7 @@ fn render_ui_modal(
                                 }
                             } else {
                                 q.selected = vec![oi];
-                                if only_question {
-                                    submit_now = true;
-                                }
+                                q.custom.clear();
                             }
                         }
                         if !opt.preview.is_empty() && selected {
@@ -2254,7 +2322,7 @@ fn render_ui_modal(
                         }
                     }
                     ui.add_space(4.0);
-                    egui::Frame::new()
+                    let custom_changed = egui::Frame::new()
                         .fill(Color32::from_rgb(10, 9, 16))
                         .stroke(Stroke::new(1.0, pal.line))
                         .corner_radius(CornerRadius::same(9))
@@ -2267,10 +2335,15 @@ fn render_ui_modal(
                                     .id(custom_id)
                                     .frame(egui::Frame::NONE)
                                     .desired_width(f32::INFINITY)
-                                    .hint_text(RichText::new(tr(lang, "Custom answer…", "自定义回答…", "自訂回答…")).color(pal.dim))
+                                    .hint_text(RichText::new(tr(lang, "Or type your own reply…", "或输入自己的回复…", "或輸入自己的回覆…")).color(pal.dim))
                                     .text_color(pal.text),
-                            );
-                        });
+                            )
+                            .changed()
+                        })
+                        .inner;
+                    if custom_changed && !q.custom.trim().is_empty() && !q.multi {
+                        q.selected.clear();
+                    }
                     ui.add_space(3.0);
                 }
             });
@@ -2451,21 +2524,26 @@ fn render_ui_modal(
     }
 
     ui.add_space(10.0);
-    let confirm_label = match m.method.as_str() {
-        "confirm" => tr(lang, "Confirm", "确认", "確認"),
-        "select" if m.approval => tr(lang, "Continue", "继续", "繼續"),
-        "select" => tr(lang, "Submit", "提交", "送出"),
-        "form" => tr(lang, "Submit", "提交", "送出"),
-        "ask" => tr(lang, "Submit", "提交", "送出"),
-        _ => tr(lang, "Continue", "继续", "繼續"),
-    };
+    let approval_select = m.method == "select" && m.approval && !m.multi;
+    let can_stop = matches!(m.method.as_str(), "select" | "ask");
+    let confirm_label = tr(lang, "Confirm", "确认", "確認");
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let confirm_clicked = button(ui, confirm_label, ButtonKind::Primary, true).clicked();
-            if button(ui, tr(lang, "Cancel", "取消", "取消"), ButtonKind::Ghost, true).clicked() {
-                *close_id = Some(m.id.clone());
-                *keep = false;
-                *submit = Some(json!({"cancelled": true}));
+            let confirm_clicked = if approval_select {
+                false
+            } else {
+                button(ui, confirm_label, ButtonKind::Primary, true).clicked()
+            };
+            let stop_clicked = can_stop
+                && button(
+                    ui,
+                    tr(lang, "Stop session", "停止会话", "停止工作階段"),
+                    ButtonKind::Danger,
+                    true,
+                )
+                .clicked();
+            if stop_clicked {
+                *stop_session = true;
             }
             if confirm_clicked || submit_now {
                 match m.method.as_str() {
@@ -2480,7 +2558,12 @@ fn render_ui_modal(
                         *keep = false;
                     }
                     "select" => {
-                        if m.selected.is_empty() {
+                        let custom = m.custom.trim().to_string();
+                        if !custom.is_empty() {
+                            *submit = Some(json!({"value": custom}));
+                            *close_id = Some(m.id.clone());
+                            *keep = false;
+                        } else if m.selected.is_empty() {
                             m.error = Some(tr(lang, "Choose an option.", "请选择一个选项。", "請選擇一個選項。").into());
                         } else {
                             let mut labels: Vec<String> = m.selected.iter().filter_map(|i| m.options.get(*i).cloned()).collect();
@@ -2677,10 +2760,68 @@ fn split_approval_message(raw: &str) -> (Option<String>, Option<String>, String)
     (join(reason), join(command), other.join("\n").trim().to_string())
 }
 
+/// Build the structured approval record that gets attached to the tool task it gates.
+fn build_tool_approval(m: &UiModal, payload: &Value, lang: Lang) -> Option<ToolApproval> {
+    if m.method != "select" || !m.approval {
+        return None;
+    }
+    let stopped = payload.get("stopped").and_then(Value::as_bool).unwrap_or(false);
+    let cancelled = payload.get("cancelled").and_then(Value::as_bool).unwrap_or(false);
+    let selected: Vec<String> = m
+        .selected
+        .iter()
+        .filter_map(|i| m.options.get(*i).cloned())
+        .collect();
+    let outcome = if stopped {
+        ApprovalOutcome::Stopped
+    } else if cancelled {
+        ApprovalOutcome::Cancelled
+    } else if selected.iter().any(|s| {
+        let s = s.to_ascii_lowercase();
+        s.contains("deny") || s.contains("reject") || s.contains("block") || s.contains("拒绝") || s.contains("拒絕")
+    }) {
+        ApprovalOutcome::Denied
+    } else {
+        ApprovalOutcome::Approved
+    };
+    let result = match outcome {
+        ApprovalOutcome::Stopped => tr(lang, "Stopped session", "已停止会话", "已停止工作階段").to_string(),
+        ApprovalOutcome::Cancelled => tr(lang, "Cancelled", "已取消", "已取消").to_string(),
+        _ if selected.is_empty() => {
+            payload.get("value").and_then(Value::as_str).unwrap_or("Approved").to_string()
+        }
+        _ => selected.join(", "),
+    };
+    let (reason, command, other) = split_approval_message(&m.message);
+    let title = if m.title.trim().is_empty() {
+        tr(lang, "Permission request", "权限请求", "權限請求").to_string()
+    } else {
+        m.title.trim().to_string()
+    };
+    let tool_name = title
+        .strip_prefix("Allow tool:")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string();
+    Some(ToolApproval {
+        tool_name,
+        title,
+        reason,
+        command,
+        other,
+        options: m.options.clone(),
+        selected,
+        result,
+        outcome,
+    })
+}
+
 /// Build a compact transcript entry for a completed omp UI interaction (approval, choice or
 /// question) so the conversation keeps a readable audit trail of what the user answered.
 fn build_ui_record(m: &UiModal, payload: &Value, lang: Lang) -> Option<(String, String)> {
     let cancelled = payload.get("cancelled").and_then(Value::as_bool).unwrap_or(false);
+    let stopped = payload.get("stopped").and_then(Value::as_bool).unwrap_or(false);
     let kind = if m.approval { "approval" } else { "interaction" };
     let title = if m.title.trim().is_empty() {
         match m.method.as_str() {
@@ -2696,6 +2837,17 @@ fn build_ui_record(m: &UiModal, payload: &Value, lang: Lang) -> Option<(String, 
     } else {
         m.title.trim()
     };
+    if stopped {
+        return Some((
+            format!(
+                "{} · {title}\n{}: {}",
+                tr(lang, "Session stopped", "已停止会话", "已停止工作階段"),
+                tr(lang, "Result", "结果", "結果"),
+                tr(lang, "Stopped session", "已停止会话", "已停止工作階段")
+            ),
+            kind.to_string(),
+        ));
+    }
     let mut out = String::new();
     match m.method.as_str() {
         "select" if m.approval => {
@@ -2779,8 +2931,11 @@ fn build_ui_record(m: &UiModal, payload: &Value, lang: Lang) -> Option<(String, 
                 .iter()
                 .filter_map(|i| m.options.get(*i).cloned())
                 .collect();
+            let custom = m.custom.trim();
             let result = if cancelled {
                 tr(lang, "Cancelled", "已取消", "已取消").to_string()
+            } else if !custom.is_empty() {
+                custom.to_string()
             } else if chosen.is_empty() {
                 tr(lang, "No selection", "未选择", "未選擇").to_string()
             } else {
@@ -2998,6 +3153,7 @@ fn parse_ui_modal(req: Value) -> UiModal {
         multi,
         markable,
         selected,
+        custom: String::new(),
         approval,
         plan_file,
         questions,
@@ -3548,6 +3704,7 @@ mod tests {
             multi: false,
             markable: 3,
             selected: vec![0],
+            custom: String::new(),
             approval: true,
             plan_file: None,
             questions: Vec::new(),
@@ -3562,5 +3719,15 @@ mod tests {
         assert!(text.contains("Allow once"));
         assert!(text.contains("Deny"));
         assert!(text.contains("Result: Allow once"));
+
+        let approval = build_tool_approval(&modal, &json!({"value": "Allow once"}), Lang::En).expect("tool approval");
+        assert_eq!(approval.tool_name, "bash");
+        assert_eq!(approval.command.as_deref(), Some("echo hi"));
+        assert_eq!(approval.outcome, ApprovalOutcome::Approved);
+        assert_eq!(approval.selected, vec!["Allow once"]);
+
+        let stopped = build_tool_approval(&modal, &json!({"cancelled": true, "stopped": true}), Lang::En).expect("stopped approval");
+        assert_eq!(stopped.outcome, ApprovalOutcome::Stopped);
+        assert_eq!(stopped.result, "Stopped session");
     }
 }

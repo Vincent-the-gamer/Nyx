@@ -47,7 +47,7 @@ The same page also checks and installs `omp` updates through the configured `omp
 2. Add more workspaces as workers from **Workers**. Each worker keeps its own session list, branch, and omp process; Nyx runs as a single instance.
 3. Chat, queue messages, abort turns, run shell commands with `!`, and use `/` slash commands. The paperclip button (and typing `@`) opens the OS file picker: images become attachments, while other files are inserted as `@path` mentions. You can also paste copied images or files into the composer, or drag and drop them from the OS file manager. Use **Agents** for subagents and background jobs.
 4. Manage all omp settings and raw config files under **Settings**, and MCP servers, plugins, marketplace, skills, and credentials under **Integrations**.
-5. Tool approvals and option dialogs open directly in Nyx: click a single-choice option to submit. Multi-select dialogs keep an explicit Submit button.
+5. Tool approvals and option dialogs open directly in Nyx and are recorded inside the matching tool card. Approval commands are syntax-highlighted in an amber audit box; real tool input/output are highlighted in neutral log boxes. Single-choice approvals submit when clicked. Choice dialogs support an optional free-text reply plus **Confirm** and **Stop session** buttons. Set `expandTools` in `~/.nyx/config.json` (or **Settings → General → Expand tool calls by default**) to open tool logs automatically.
 
 ### Voice input
 
@@ -85,7 +85,7 @@ Chinese interface:
 | Save config file (in editor) | `Ctrl/⌘ + S` |
 | Close overlay / cancel dialog | `Esc` |
 
-Preferences live in `~/.nyx/config.json`; omp settings stay in omp's own agent directory and are editable from Nyx. Speech model storage is configurable under **Settings → General → Speech models** (default `~/.nyx/models`); changing it moves existing files through omp's cache links without restarting the session. For Git workspaces, click the branch chip in the top bar to see the current branch, upstream/ahead/behind, working-tree status and recent commits; the **Workers** page also shows each worker's branch/status and latest commits.
+Preferences live in `~/.nyx/config.json` (for example `expandTools`, `bgMotion`, `queueMode`); omp settings stay in omp's own agent directory and are editable from Nyx. Speech model storage is configurable under **Settings → General → Speech models** (default `~/.nyx/models`); changing it moves existing files through omp's cache links without restarting the session. For Git workspaces, click the branch chip in the top bar to see the current branch, upstream/ahead/behind, working-tree status and recent commits; the **Workers** page also shows each worker's branch/status and latest commits.
 
 ### Notes and limitations
 

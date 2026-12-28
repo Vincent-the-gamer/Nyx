@@ -2748,7 +2748,10 @@ pub fn now_stamp() -> u128 {
 // Image thumbnails (historical images + attachments)
 // ---------------------------------------------------------------------------
 
-/// Decode an image block into a cached texture and draw a bounded thumbnail.
+const MAX_THUMB_DIM: u32 = 640;
+const MAX_THUMB_CACHE: usize = 64;
+
+/// Decode an image block into a downscaled cached texture and draw a bounded thumbnail.
 pub fn image_thumb(
     ui: &mut Ui,
     cache: &mut HashMap<String, egui::TextureHandle>,
@@ -2762,9 +2765,19 @@ pub fn image_thumb(
     if !cache.contains_key(&key) {
         if let Some(bytes) = decode_base64(data) {
             if let Ok(img) = image::load_from_memory(&bytes) {
+                // UI thumbnails never exceed 300 CSS px; downscale before uploading so large
+                // screenshots do not consume tens of MB of GPU texture memory.
+                let img = if img.width() > MAX_THUMB_DIM || img.height() > MAX_THUMB_DIM {
+                    img.thumbnail(MAX_THUMB_DIM, MAX_THUMB_DIM)
+                } else {
+                    img
+                };
                 let rgba = img.to_rgba8();
                 let (w, h) = rgba.dimensions();
                 let color = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
+                if cache.len() >= MAX_THUMB_CACHE {
+                    cache.clear();
+                }
                 let tex = ui.ctx().load_texture(
                     format!("nyx-img-{w}x{h}-{}", data.len()),
                     color,

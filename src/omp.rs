@@ -134,6 +134,8 @@ struct ChunkAcc {
     total: usize,
 }
 
+pub type SessionWaker = std::sync::Arc<dyn Fn() + Send + Sync>;
+
 pub struct OmpSession {
     pub id: String,
     pub cwd: PathBuf,
@@ -144,6 +146,8 @@ pub struct OmpSession {
     ready: AtomicBool,
     closed: AtomicBool,
     stderr: Mutex<VecDeque<String>>,
+    /// Wakes the UI when a new worker frame arrives, so idle polling is not needed.
+    waker: Mutex<Option<SessionWaker>>,
 }
 
 pub struct SpawnOptions {
@@ -215,6 +219,7 @@ impl OmpSession {
             ready: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             stderr: Mutex::new(VecDeque::new()),
+            waker: Mutex::new(None),
         });
         let s_err = session.clone();
         thread::Builder::new()
@@ -235,6 +240,10 @@ impl OmpSession {
             .spawn(move || s_out.read_loop(stdout))
             .map_err(|e| format!("rpc thread: {e}"))?;
         Ok(session)
+    }
+
+    pub fn set_waker(&self, waker: SessionWaker) {
+        *self.waker.lock().unwrap() = Some(waker);
     }
 
     pub fn wait_ready(&self, timeout: Duration) -> Result<(), String> {
@@ -314,10 +323,16 @@ impl OmpSession {
 
     fn push(&self, frame: Value) {
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut q = self.events.lock().unwrap();
-        q.push_back((seq, frame));
-        while q.len() > EVENT_CAP {
-            q.pop_front();
+        {
+            let mut q = self.events.lock().unwrap();
+            q.push_back((seq, frame));
+            while q.len() > EVENT_CAP {
+                q.pop_front();
+            }
+        }
+        let waker = self.waker.lock().unwrap().clone();
+        if let Some(waker) = waker {
+            waker();
         }
     }
 

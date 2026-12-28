@@ -4,11 +4,76 @@
 //! arrow keys, clicks and typing glide the caret over ~85 ms, matching the composer's custom
 //! caret. Egui's native caret is hidden only while the wrapped widget paints; the wrapper keeps
 //! IME composition, selection and scrolling behaviour from `TextEdit`.
+use eframe::egui::text::CCursorRange;
 use eframe::egui::{
-    self, Color32, CornerRadius, Frame, Galley, Id, IntoAtoms, Margin, Pos2, Rect, Response, Stroke, Ui, Vec2,
+    self, Color32, Context, CornerRadius, Frame, Galley, Id, IntoAtoms, Margin, Pos2, Rect, Response, Stroke, Ui, Vec2,
     Widget,
 };
 use std::sync::Arc;
+
+#[derive(Clone, Copy, Default)]
+struct ImeCaretState {
+    composing: bool,
+    /// Character offset within the preedit range; `None` means the end.
+    offset: Option<usize>,
+}
+
+/// Track IME composition state for a focused text field and return the character index where
+/// the caret should be painted during composition. Egui reports a preedit as a selection range;
+/// treating that range as an ordinary selection would hide Nyx's custom caret while the IME is
+/// active. We instead keep the active composition cursor moving while the preedit is underlined.
+pub fn ime_caret_char(
+    ctx: &Context,
+    id: Id,
+    range: Option<CCursorRange>,
+    focused: bool,
+) -> Option<usize> {
+    let key = id.with("nyx-ime-caret");
+    if !focused {
+        ctx.data_mut(|d| d.remove::<ImeCaretState>(key));
+        return None;
+    }
+    let update = ctx.input(|i| {
+        let mut update: Option<ImeCaretState> = None;
+        for ev in &i.events {
+            if let egui::Event::Ime(ime) = ev {
+                match ime {
+                    egui::ImeEvent::Preedit { text, active_range_chars } => {
+                        update = Some(if text.is_empty() {
+                            ImeCaretState::default()
+                        } else {
+                            ImeCaretState {
+                                composing: true,
+                                offset: active_range_chars.as_ref().map(|r| r.start),
+                            }
+                        });
+                    }
+                    egui::ImeEvent::Commit(_) => update = Some(ImeCaretState::default()),
+                    _ => {}
+                }
+            }
+        }
+        update
+    });
+    let state = if let Some(update) = update {
+        ctx.data_mut(|d| d.insert_temp(key, update));
+        update
+    } else {
+        ctx.data_mut(|d| d.get_temp::<ImeCaretState>(key).unwrap_or_default())
+    };
+    if !state.composing {
+        return None;
+    }
+    let range = range?;
+    let [start, end] = range.sorted_cursors();
+    let start = usize::from(start.index);
+    let end = usize::from(end.index);
+    if end <= start {
+        return None;
+    }
+    let offset = state.offset.unwrap_or(end - start);
+    Some((start + offset).min(end))
+}
 
 #[derive(Clone, Copy, Default)]
 struct CaretAnim {
@@ -122,7 +187,13 @@ impl<'t> SmoothTextEdit<'t> {
         ui.visuals_mut().text_cursor.preview = false;
         let output = self.inner.show(ui);
         ui.visuals_mut().text_cursor = style;
-        paint_caret(ui, &output, color);
+        let ime_cursor = ime_caret_char(
+            ui.ctx(),
+            output.response.id,
+            output.cursor_range,
+            output.response.has_focus(),
+        );
+        paint_caret(ui, &output, color, ime_cursor);
         output
     }
 }
@@ -133,7 +204,12 @@ impl Widget for SmoothTextEdit<'_> {
     }
 }
 
-fn paint_caret(ui: &mut Ui, output: &egui::text_edit::TextEditOutput, color: Color32) {
+fn paint_caret(
+    ui: &mut Ui,
+    output: &egui::text_edit::TextEditOutput,
+    color: Color32,
+    ime_cursor: Option<usize>,
+) {
     let id = output.response.id.with("nyx-smooth-caret");
     let ctx = ui.ctx().clone();
     let focused = output.response.has_focus();
@@ -147,7 +223,10 @@ fn paint_caret(ui: &mut Ui, output: &egui::text_edit::TextEditOutput, color: Col
         return;
     }
     let Some(range) = output.cursor_range else { return };
-    let caret = output.galley.pos_from_cursor(range.primary);
+    let cursor = ime_cursor
+        .map(egui::text::CCursor::new)
+        .unwrap_or(range.primary);
+    let caret = output.galley.pos_from_cursor(cursor);
     let target = Pos2::new(output.galley_pos.x + caret.left(), output.galley_pos.y + caret.top());
     let height = caret.height().max(18.0);
     let now = ui.input(|i| i.time);
@@ -176,4 +255,55 @@ fn paint_caret(ui: &mut Ui, output: &egui::text_edit::TextEditOutput, color: Col
         ctx.request_repaint();
     }
     ctx.data_mut(|d| d.insert_temp(id, anim));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::text::CCursor;
+    use eframe::egui::ImeEvent;
+
+    #[test]
+    fn ime_caret_tracks_active_preedit_offset_and_clears_on_commit() {
+        let ctx = Context::default();
+        let id = Id::unique("nyx-ime-test");
+        let range = CCursorRange::two(CCursor::new(0), CCursor::new(5));
+
+        let mut got = None;
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Ime(ImeEvent::Preedit {
+                    text: "nihao".into(),
+                    active_range_chars: Some(2..3),
+                })],
+                ..Default::default()
+            },
+            |ui| {
+                got = ime_caret_char(ui.ctx(), id, Some(range), true);
+            },
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(got, Some(2));
+
+        // Composition state survives frames without a fresh IME event.
+        let mut got = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            got = ime_caret_char(ui.ctx(), id, Some(range), true);
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(got, Some(2));
+
+        let mut got = None;
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Ime(ImeEvent::Commit("你好".into()))],
+                ..Default::default()
+            },
+            |ui| {
+                got = ime_caret_char(ui.ctx(), id, Some(range), true);
+            },
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(got, None);
+    }
 }

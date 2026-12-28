@@ -101,6 +101,28 @@ impl Usage {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalOutcome {
+    Approved,
+    Denied,
+    Stopped,
+    Cancelled,
+}
+
+/// The user's decision for a tool approval prompt, attached to the tool task that it gates.
+#[derive(Clone, Debug)]
+pub struct ToolApproval {
+    pub tool_name: String,
+    pub title: String,
+    pub reason: Option<String>,
+    pub command: Option<String>,
+    pub other: String,
+    pub options: Vec<String>,
+    pub selected: Vec<String>,
+    pub result: String,
+    pub outcome: ApprovalOutcome,
+}
+
 #[derive(Clone, Debug)]
 pub struct ToolBlock {
     pub id: String,
@@ -114,6 +136,10 @@ pub struct ToolBlock {
     pub open: bool,
     pub started_at: u64,
     pub ended_at: Option<u64>,
+    /// User explicitly toggled the card, so `expand_tools` must not override it.
+    pub toggled: bool,
+    /// Tool approval prompt and decision, shown as part of this task's logs.
+    pub approval: Option<Box<ToolApproval>>,
 }
 
 impl ToolBlock {
@@ -130,6 +156,8 @@ impl ToolBlock {
             open: false,
             started_at: 0,
             ended_at: None,
+            toggled: false,
+            approval: None,
         }
     }
 
@@ -715,6 +743,8 @@ pub struct ChatState {
     pub notices: Vec<Notice>,
     pub refresh_state: bool,
     pub ui_requests: Vec<Value>,
+    /// Approvals resolved before their matching tool block was created.
+    pub pending_tool_approvals: Vec<ToolApproval>,
     pub state_loaded: bool,
     pub commands_loaded: bool,
     pub history_loaded: bool,
@@ -772,6 +802,7 @@ impl Default for ChatState {
             notices: Vec::new(),
             refresh_state: false,
             ui_requests: Vec::new(),
+            pending_tool_approvals: Vec::new(),
             state_loaded: false,
             commands_loaded: false,
             history_loaded: false,
@@ -1075,6 +1106,11 @@ impl ChatState {
                     }
                 }
             }
+            let block_name = match &self.messages[pos.0].blocks[pos.1] {
+                Block::Tool(t) => t.name.clone(),
+                _ => String::new(),
+            };
+            self.attach_pending_approval_at(pos.0, pos.1, &block_name);
             return pos;
         }
         let msg_id = format!("local-tools-{}", if id.is_empty() { "x" } else { id });
@@ -1088,8 +1124,67 @@ impl ChatState {
         if let Some(args) = args {
             block.args_text = pretty_json(args, 12000);
         }
+        if let Some(approval) = self.take_pending_approval(&block.name) {
+            block.approval = Some(Box::new(approval));
+        }
         self.messages[msg_idx].blocks.push(Block::Tool(block));
         (msg_idx, self.messages[msg_idx].blocks.len() - 1)
+    }
+
+    /// Attach an approval decision to the tool task it belongs to. If streaming has not created
+    /// the tool block yet, keep it queued for `tool_block_for` / `tool_execution_start`.
+    pub fn attach_approval(&mut self, approval: ToolApproval) {
+        let name = approval.tool_name.clone();
+        let mut fallback = None;
+        for mi in (0..self.messages.len()).rev() {
+            if self.messages[mi].role != Role::Assistant {
+                continue;
+            }
+            for bi in (0..self.messages[mi].blocks.len()).rev() {
+                let Block::Tool(t) = &self.messages[mi].blocks[bi] else { continue };
+                if t.approval.is_some() {
+                    continue;
+                }
+                let name_matches = name.is_empty() || t.name.eq_ignore_ascii_case(&name);
+                if name_matches && matches!(t.status, ToolStatus::Pending | ToolStatus::Running) {
+                    if let Block::Tool(t) = &mut self.messages[mi].blocks[bi] {
+                        t.approval = Some(Box::new(approval));
+                    }
+                    return;
+                }
+                if name_matches && fallback.is_none() {
+                    fallback = Some((mi, bi));
+                }
+            }
+        }
+        if let Some((mi, bi)) = fallback {
+            if let Block::Tool(t) = &mut self.messages[mi].blocks[bi] {
+                t.approval = Some(Box::new(approval));
+            }
+            return;
+        }
+        self.pending_tool_approvals.push(approval);
+    }
+
+    fn take_pending_approval(&mut self, name: &str) -> Option<ToolApproval> {
+        let pos = self.pending_tool_approvals.iter().position(|a| {
+            a.tool_name.is_empty() || name.is_empty() || a.tool_name.eq_ignore_ascii_case(name)
+        })?;
+        Some(self.pending_tool_approvals.remove(pos))
+    }
+
+    fn attach_pending_approval_at(&mut self, mi: usize, bi: usize, name: &str) {
+        let already = matches!(
+            self.messages.get(mi).and_then(|m| m.blocks.get(bi)),
+            Some(Block::Tool(t)) if t.approval.is_some()
+        );
+        if already {
+            return;
+        }
+        let Some(approval) = self.take_pending_approval(name) else { return };
+        if let Some(Block::Tool(t)) = self.messages.get_mut(mi).and_then(|m| m.blocks.get_mut(bi)) {
+            t.approval = Some(Box::new(approval));
+        }
     }
 
     fn on_message_start(&mut self, frame: &Value) {
@@ -1463,13 +1558,14 @@ impl ChatState {
                 if !name.is_empty() {
                     let pos = self.tool_block_for(&id, &name, args.as_ref());
                     if let Block::Tool(t) = &mut self.messages[pos.0].blocks[pos.1] {
-                        t.name = name;
+                        t.name = name.clone();
                         if let Some(a) = &args {
                             t.args_text = pretty_json(a, 12000);
                         }
                         t.status = ToolStatus::Running;
                         t.started_at = now_ms();
                     }
+                    self.attach_pending_approval_at(pos.0, pos.1, &name);
                 }
                 if !self.streaming {
                     self.begin_stream();
@@ -1814,6 +1910,53 @@ mod tests {
         assert!(chat.is_compacting);
         chat.handle_frame(&json!({"type": "goal_updated", "goal": null}));
         assert!(chat.goal.is_none());
+    }
+
+    #[test]
+    fn approval_attaches_to_pending_tool_card() {
+        let mut chat = ChatState::default();
+        let mut msg = Message::assistant("a1".into(), 0);
+        msg.blocks.push(Block::Tool(ToolBlock::new("call-1".into(), "bash".into())));
+        chat.messages.push(msg);
+        let approval = ToolApproval {
+            tool_name: "bash".into(),
+            title: "Allow tool: bash".into(),
+            reason: Some("policy".into()),
+            command: Some("echo hi".into()),
+            other: String::new(),
+            options: vec!["Allow once".into(), "Deny".into()],
+            selected: vec!["Allow once".into()],
+            result: "Allow once".into(),
+            outcome: ApprovalOutcome::Approved,
+        };
+        chat.attach_approval(approval);
+        let attached = match &chat.messages[0].blocks[0] {
+            Block::Tool(t) => t.approval.as_ref().expect("approval attached"),
+            _ => panic!("expected tool block"),
+        };
+        assert_eq!(attached.tool_name, "bash");
+        assert_eq!(attached.outcome, ApprovalOutcome::Approved);
+
+        // If the approval resolves before streaming creates the tool block, it queues and attaches later.
+        let late = ToolApproval {
+            tool_name: "read".into(),
+            title: "Allow tool: read".into(),
+            reason: None,
+            command: None,
+            other: String::new(),
+            options: vec!["Approve".into(), "Deny".into()],
+            selected: vec!["Approve".into()],
+            result: "Approve".into(),
+            outcome: ApprovalOutcome::Approved,
+        };
+        chat.attach_approval(late);
+        assert_eq!(chat.pending_tool_approvals.len(), 1);
+        let (mi, bi) = chat.tool_block_for("call-2", "read", None);
+        match &chat.messages[mi].blocks[bi] {
+            Block::Tool(t) => assert!(t.approval.is_some()),
+            _ => panic!("expected tool block"),
+        }
+        assert!(chat.pending_tool_approvals.is_empty());
     }
 
     #[test]

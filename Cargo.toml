@@ -1,5 +1,6 @@
 [package]
 name = "nyx"
+authors = ["Vincent-the-gamer"]
 version = "0.1.0-alpha.4"
 edition = "2021"
 description = "Nyx — a nocturne for omp: a native, cross-platform GUI client for oh-my-pi"
@@ -32,7 +33,9 @@ chrono = { version = "0.4", default-features = false, features = [
 tray-icon = { version = "0.29", default-features = false, features = ["ksni"] }
 raw-window-handle = "0.6"
 rfd = { version = "0.15", features = ["common-controls-v6"] }
-arboard = { version = "3.7", default-features = false, features = ["image-data"] }
+arboard = { version = "3.7", default-features = false, features = [
+    "image-data",
+] }
 
 [profile.release]
 opt-level = 2

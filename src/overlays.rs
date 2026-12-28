@@ -6,7 +6,9 @@ use crate::app::{
 };
 use crate::backend::{self};
 use crate::i18n::{approval_desc, approval_label, thinking_label, tr, Lang};
-use crate::protocol::{ApprovalOutcome, ToolApproval};
+use crate::protocol::{
+    ApprovalOutcome, InteractionOption, InteractionRecord, InteractionSection, ToolApproval,
+};
 use crate::syntax::SyntaxLang;
 use crate::theme::{self, alpha, Palette};
 use crate::widgets; use crate::widgets::{
@@ -1484,6 +1486,12 @@ impl NyxApp {
             }
             _ => None,
         };
+        let ui_interaction = match &modal {
+            Modal::Ui(m) if !keep && (ui_submit_payload.is_some() || ui_close.is_some()) => {
+                build_interaction_record(m, &ui_payload, lang)
+            }
+            _ => None,
+        };
         let has_tool_approval = ui_approval.is_some();
         let stop_session_now = ui_stop_session;
         if keep {
@@ -1525,7 +1533,10 @@ impl NyxApp {
         }
         if let Some(payload) = ui_submit_payload {
             if !has_tool_approval {
-                if let Some((text, kind)) = ui_record {
+                if let Some(record) = ui_interaction.clone() {
+                    let fallback = ui_record.as_ref().map(|(text, _)| text.as_str()).unwrap_or("");
+                    self.chat.interaction(record, fallback);
+                } else if let Some((text, kind)) = ui_record.clone() {
                     self.chat.system(&text, &kind);
                 }
             }
@@ -1536,7 +1547,10 @@ impl NyxApp {
             self.ui_deadline = None;
         } else if let Some(id) = ui_close {
             if !has_tool_approval {
-                if let Some((text, kind)) = ui_record {
+                if let Some(record) = ui_interaction.clone() {
+                    let fallback = ui_record.as_ref().map(|(text, _)| text.as_str()).unwrap_or("");
+                    self.chat.interaction(record, fallback);
+                } else if let Some((text, kind)) = ui_record.clone() {
                     self.chat.system(&text, &kind);
                 }
             }
@@ -2817,6 +2831,178 @@ fn build_tool_approval(m: &UiModal, payload: &Value, lang: Lang) -> Option<ToolA
     })
 }
 
+/// Build the structured in-conversation card for non-approval omp UI interactions.
+fn build_interaction_record(
+    m: &UiModal,
+    payload: &Value,
+    lang: Lang,
+) -> Option<InteractionRecord> {
+    if m.approval {
+        return None;
+    }
+    let stopped = payload.get("stopped").and_then(Value::as_bool).unwrap_or(false);
+    let cancelled = payload.get("cancelled").and_then(Value::as_bool).unwrap_or(false);
+    let title = if m.title.trim().is_empty() {
+        match m.method.as_str() {
+            "confirm" => tr(lang, "Confirm", "确认", "確認"),
+            "select" => tr(lang, "Choose an option", "请选择", "請選擇"),
+            "ask" => tr(lang, "Questions", "问题", "問題"),
+            "input" => tr(lang, "Input", "输入", "輸入"),
+            "editor" => tr(lang, "Editor", "编辑器", "編輯器"),
+            "form" => tr(lang, "Form", "表单", "表單"),
+            _ => tr(lang, "Interaction", "交互", "互動"),
+        }
+        .to_string()
+    } else {
+        m.title.trim().to_string()
+    };
+    let body = m.message.trim().to_string();
+    if stopped {
+        return Some(InteractionRecord {
+            title,
+            status: tr(lang, "Session stopped", "已停止会话", "已停止工作階段").to_string(),
+            body,
+            sections: vec![InteractionSection {
+                question: String::new(),
+                options: Vec::new(),
+                answer: tr(lang, "Stopped session", "已停止会话", "已停止工作階段").to_string(),
+            }],
+            cancelled: true,
+            stopped: true,
+        });
+    }
+    let status = if cancelled {
+        tr(lang, "Cancelled", "已取消", "已取消").to_string()
+    } else {
+        match m.method.as_str() {
+            "select" => tr(lang, "Choice submitted", "已提交选择", "已提交選擇"),
+            "ask" => tr(lang, "Answers submitted", "已提交回答", "已提交回答"),
+            "confirm" => tr(lang, "Confirmation", "确认", "確認"),
+            "input" | "editor" => tr(lang, "Input submitted", "已提交输入", "已提交輸入"),
+            "form" => tr(lang, "Form submitted", "已提交表单", "已提交表單"),
+            _ => tr(lang, "Interaction", "交互", "互動"),
+        }
+        .to_string()
+    };
+    let mut sections = Vec::new();
+    match m.method.as_str() {
+        "select" => {
+            let options = m
+                .options
+                .iter()
+                .enumerate()
+                .map(|(i, label)| InteractionOption {
+                    label: label.clone(),
+                    selected: m.selected.contains(&i),
+                })
+                .collect();
+            let chosen: Vec<String> = m
+                .selected
+                .iter()
+                .filter_map(|i| m.options.get(*i).cloned())
+                .collect();
+            let custom = m.custom.trim();
+            let answer = if cancelled {
+                tr(lang, "Cancelled", "已取消", "已取消").to_string()
+            } else if !custom.is_empty() {
+                custom.to_string()
+            } else if chosen.is_empty() {
+                tr(lang, "No selection", "未选择", "未選擇").to_string()
+            } else {
+                chosen.join(", ")
+            };
+            sections.push(InteractionSection {
+                question: String::new(),
+                options,
+                answer,
+            });
+        }
+        "ask" => {
+            for (qi, q) in m.questions.iter().enumerate() {
+                let question = if q.question.trim().is_empty() {
+                    format!("#{}", qi + 1)
+                } else if q.header.trim().is_empty() {
+                    q.question.trim().to_string()
+                } else {
+                    format!("{} · {}", q.header.trim(), q.question.trim())
+                };
+                let options = q
+                    .options
+                    .iter()
+                    .enumerate()
+                    .map(|(i, opt)| InteractionOption {
+                        label: opt.label.clone(),
+                        selected: q.selected.contains(&i),
+                    })
+                    .collect();
+                let mut answers: Vec<String> = q
+                    .selected
+                    .iter()
+                    .filter_map(|i| q.options.get(*i).map(|o| o.label.clone()))
+                    .collect();
+                if !q.custom.trim().is_empty() {
+                    answers.push(q.custom.trim().to_string());
+                }
+                let answer = if cancelled {
+                    tr(lang, "Cancelled", "已取消", "已取消").to_string()
+                } else if answers.is_empty() {
+                    tr(lang, "Skipped", "已跳过", "已略過").to_string()
+                } else {
+                    answers.join(", ")
+                };
+                sections.push(InteractionSection { question, options, answer });
+            }
+        }
+        "confirm" => {
+            let answer = if cancelled {
+                tr(lang, "Cancelled", "已取消", "已取消").to_string()
+            } else if payload.get("confirmed").and_then(Value::as_bool).unwrap_or(false) {
+                tr(lang, "Confirmed", "已确认", "已確認").to_string()
+            } else {
+                tr(lang, "Declined", "已拒绝", "已拒絕").to_string()
+            };
+            sections.push(InteractionSection {
+                question: String::new(),
+                options: Vec::new(),
+                answer,
+            });
+        }
+        "input" | "editor" => {
+            let value = payload.get("value").and_then(Value::as_str).unwrap_or("").trim();
+            sections.push(InteractionSection {
+                question: String::new(),
+                options: Vec::new(),
+                answer: if cancelled {
+                    tr(lang, "Cancelled", "已取消", "已取消").to_string()
+                } else {
+                    value.to_string()
+                },
+            });
+        }
+        "form" => {
+            let data = payload.get("data").cloned().unwrap_or(Value::Null);
+            sections.push(InteractionSection {
+                question: String::new(),
+                options: Vec::new(),
+                answer: if cancelled {
+                    tr(lang, "Cancelled", "已取消", "已取消").to_string()
+                } else {
+                    serde_json::to_string_pretty(&data).unwrap_or_else(|_| "{}".into())
+                },
+            });
+        }
+        _ => return None,
+    }
+    Some(InteractionRecord {
+        title,
+        status,
+        body,
+        sections,
+        cancelled,
+        stopped: false,
+    })
+}
+
 /// Build a compact transcript entry for a completed omp UI interaction (approval, choice or
 /// question) so the conversation keeps a readable audit trail of what the user answered.
 fn build_ui_record(m: &UiModal, payload: &Value, lang: Lang) -> Option<(String, String)> {
@@ -3729,5 +3915,42 @@ mod tests {
         let stopped = build_tool_approval(&modal, &json!({"cancelled": true, "stopped": true}), Lang::En).expect("stopped approval");
         assert_eq!(stopped.outcome, ApprovalOutcome::Stopped);
         assert_eq!(stopped.result, "Stopped session");
+        assert!(build_interaction_record(&modal, &json!({"value": "Allow once"}), Lang::En).is_none());
+    }
+
+    #[test]
+    fn choice_interaction_record_keeps_options_and_selection() {
+        let modal = UiModal {
+            req: Value::Null,
+            id: "ui-2".into(),
+            method: "select".into(),
+            title: "Pick a target".into(),
+            message: "Which file should be updated?".into(),
+            secret: false,
+            placeholder: String::new(),
+            value: String::new(),
+            options: vec!["README.md".into(), "CHANGELOG.md".into()],
+            option_descs: Vec::new(),
+            multi: false,
+            markable: 2,
+            selected: vec![1],
+            custom: String::new(),
+            approval: false,
+            plan_file: None,
+            questions: Vec::new(),
+            fields: Vec::new(),
+            error: None,
+        };
+        let record = build_interaction_record(&modal, &json!({"value": "CHANGELOG.md"}), Lang::En)
+            .expect("interaction record");
+        assert_eq!(record.title, "Pick a target");
+        assert_eq!(record.status, "Choice submitted");
+        assert_eq!(record.body, "Which file should be updated?");
+        assert_eq!(record.sections.len(), 1);
+        let section = &record.sections[0];
+        assert_eq!(section.options.len(), 2);
+        assert!(!section.options[0].selected);
+        assert!(section.options[1].selected);
+        assert_eq!(section.answer, "CHANGELOG.md");
     }
 }

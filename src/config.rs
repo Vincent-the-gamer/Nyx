@@ -21,6 +21,8 @@ pub struct NyxConfig {
     pub omp_path: String,
     /// Directory where speech models and runtimes are downloaded. Empty means `~/.nyx/models`.
     pub model_dir: String,
+    /// Temporary directory used while downloading and staging updates. Empty means `~/.nyx/temp`.
+    pub temp_dir: String,
     pub last_cwd: String,
     pub last_session: String,
     /// Workspace folders of the multi-worker setup, restored on the next launch.
@@ -53,6 +55,7 @@ impl Default for NyxConfig {
             show_welcome: true,
             omp_path: String::new(),
             model_dir: String::new(),
+            temp_dir: String::new(),
             last_cwd: String::new(),
             last_session: String::new(),
             worker_workspaces: Vec::new(),
@@ -94,6 +97,7 @@ impl NyxConfig {
             self.update_channel = "stable".into();
         }
         self.model_dir = self.model_dir.trim().to_string();
+        self.temp_dir = self.temp_dir.trim().to_string();
         self.font_scale = self.font_scale.clamp(0.85, 1.25);
         if !matches!(self.accent.as_str(), "violet" | "orchid" | "plasma") {
             self.accent = "violet".into();
@@ -209,6 +213,27 @@ pub fn default_workspace() -> PathBuf {
         temp
     } else {
         home_dir()
+    }
+}
+
+/// Resolve the directory used for temporary update downloads.
+/// Empty means `~/.nyx/temp`; `~` expands to home and relative paths are relative to home.
+pub fn resolve_temp_dir(raw: &str) -> PathBuf {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return nyx_dir().join("temp");
+    }
+    if raw == "~" {
+        return home_dir();
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        return home_dir().join(rest);
+    }
+    let path = PathBuf::from(raw);
+    if path.is_absolute() {
+        path
+    } else {
+        home_dir().join(path)
     }
 }
 
@@ -348,6 +373,13 @@ mod tests {
         };
         cfg.sanitize();
         assert_eq!(cfg.worker_workspaces, vec!["/work/a", "/work/b"]);
+    }
+
+    #[test]
+    fn resolves_update_temp_directory() {
+        assert_eq!(resolve_temp_dir(""), nyx_dir().join("temp"));
+        assert_eq!(resolve_temp_dir("~/custom-temp"), home_dir().join("custom-temp"));
+        assert_eq!(resolve_temp_dir("relative-temp"), home_dir().join("relative-temp"));
     }
 
     #[test]

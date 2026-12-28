@@ -90,6 +90,10 @@ pub struct SettingsState {
     pub model_dir_draft: String,
     /// Whether that input currently owns keyboard focus.
     pub model_dir_has_focus: bool,
+    /// Native folder picker state for the update temp directory.
+    pub temp_dir_picking: bool,
+    pub temp_dir_draft: String,
+    pub temp_dir_has_focus: bool,
 }
 
 impl SettingsState {
@@ -232,6 +236,57 @@ impl NyxApp {
             let _ = tx.send(BgEvent::ModelDirPicked(picked));
             repaint.request_repaint();
         });
+    }
+
+    /// Open the native folder picker for the update temp directory.
+    pub fn pick_temp_dir(&mut self, ctx: &egui::Context) {
+        if self.settings.temp_dir_picking {
+            return;
+        }
+        self.settings.temp_dir_picking = true;
+        let start = crate::config::resolve_temp_dir(&self.cfg.temp_dir);
+        let start = if start.is_dir() { start } else { self.home.clone() };
+        let title = tr(self.lang, "Choose update temp directory", "选择更新临时目录", "選擇更新暫存目錄").to_string();
+        let tx = self.bg_tx.clone();
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title(title)
+                .set_directory(start)
+                .pick_folder();
+            let _ = tx.send(BgEvent::TempDirPicked(picked));
+            repaint.request_repaint();
+        });
+    }
+
+    /// Persist a new update temp directory.
+    pub fn set_temp_dir(&mut self, raw: String) {
+        let raw = raw.trim().to_string();
+        let resolved = crate::config::resolve_temp_dir(&raw);
+        if let Err(e) = std::fs::create_dir_all(&resolved) {
+            self.toast(
+                format!(
+                    "{}: {e}",
+                    tr(self.lang, "Temporary directory", "临时目录", "暫存目錄")
+                ),
+                ToastKind::Error,
+            );
+            return;
+        }
+        if self.cfg.temp_dir != raw {
+            self.cfg.temp_dir = raw;
+            self.save_cfg();
+        }
+        self.settings.temp_dir_draft = self.cfg.temp_dir.clone();
+        self.settings.temp_dir_has_focus = false;
+        self.toast(
+            format!(
+                "{}: {}",
+                tr(self.lang, "Temporary directory", "临时目录", "暫存目錄"),
+                crate::model_store::display_path(&resolved)
+            ),
+            ToastKind::Success,
+        );
     }
 
     /// Apply a new speech-model directory, migrate existing files, and persist the setting.
@@ -777,6 +832,11 @@ impl NyxApp {
         let mut switch_channel: Option<String> = None;
         let mut omp_check = false;
         let mut omp_update = false;
+        let mut apply_temp_dir: Option<String> = None;
+        let mut browse_temp_dir = false;
+        if !self.settings.temp_dir_has_focus && self.settings.temp_dir_draft != self.cfg.temp_dir {
+            self.settings.temp_dir_draft = self.cfg.temp_dir.clone();
+        }
         ScrollArea::vertical().id_salt("settings-updates").auto_shrink([false, false]).show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.allocate_ui_with_layout(Vec2::new(avail.min(1080.0), 0.0), egui::Layout::top_down(Align::Min), |ui| {
@@ -861,6 +921,95 @@ impl NyxApp {
                                     }
                                 },
                             );
+                        },
+                    );
+                    ui.add_space(12.0);
+                    settings_card(
+                        ui,
+                        &pal,
+                        tr(lang, "Download temp directory", "下载临时目录", "下載暫存目錄"),
+                        tr(
+                            lang,
+                            "Temporary files for Nyx update downloads and extraction. Defaults to ~/.nyx/temp; changes apply to the next download.",
+                            "Nyx 更新下载与解压使用的临时目录。默认是 ~/.nyx/temp；修改后将在下一次下载时生效。",
+                            "Nyx 更新下載與解壓縮使用的暫存目錄。預設是 ~/.nyx/temp；修改後將在下一次下載時生效。",
+                        ),
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                let field_w = (ui.available_width() - 190.0).clamp(180.0, 430.0);
+                                let mut lost_focus = false;
+                                let mut has_focus = self.settings.temp_dir_has_focus;
+                                egui::Frame::new()
+                                    .fill(Color32::from_rgb(10, 9, 16))
+                                    .stroke(Stroke::new(1.0, pal.line))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin { left: 10, right: 10, top: 8, bottom: 4 })
+                                    .show(ui, |ui| {
+                                        ui.set_width(field_w);
+                                        let resp = ui.add(
+                                            TextEdit::singleline(&mut self.settings.temp_dir_draft)
+                                                .frame(egui::Frame::NONE)
+                                                .desired_width((field_w - 20.0).max(100.0))
+                                                .hint_text(RichText::new(tr(lang, "Default: ~/.nyx/temp", "默认：~/.nyx/temp", "預設：~/.nyx/temp")).color(pal.dim))
+                                                .text_color(pal.text),
+                                        );
+                                        let enter = resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                                        lost_focus = resp.lost_focus() || enter;
+                                        has_focus = resp.has_focus() && !enter;
+                                        if enter {
+                                            resp.surrender_focus();
+                                        }
+                                    });
+                                self.settings.temp_dir_has_focus = has_focus;
+                                if button(
+                                    ui,
+                                    if self.settings.temp_dir_picking {
+                                        tr(lang, "Choosing…", "选择中…", "選擇中…")
+                                    } else {
+                                        tr(lang, "Browse…", "浏览…", "瀏覽…")
+                                    },
+                                    ButtonKind::Secondary,
+                                    !self.settings.temp_dir_picking,
+                                )
+                                .clicked()
+                                {
+                                    browse_temp_dir = true;
+                                }
+                                if button(
+                                    ui,
+                                    tr(lang, "Reset", "重置", "重設"),
+                                    ButtonKind::Ghost,
+                                    !self.cfg.temp_dir.trim().is_empty(),
+                                )
+                                .clicked()
+                                {
+                                    apply_temp_dir = Some(String::new());
+                                }
+                                if lost_focus
+                                    && apply_temp_dir.is_none()
+                                    && !browse_temp_dir
+                                    && self.settings.temp_dir_draft.trim() != self.cfg.temp_dir.trim()
+                                {
+                                    apply_temp_dir = Some(self.settings.temp_dir_draft.clone());
+                                }
+                            });
+                            ui.add_space(5.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.add(egui::Label::new(
+                                    RichText::new(tr(lang, "Current folder:", "当前目录：", "目前目錄："))
+                                        .size(10.8)
+                                        .color(pal.muted),
+                                ));
+                                let resolved = crate::config::resolve_temp_dir(&self.cfg.temp_dir);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(crate::model_store::display_path(&resolved))
+                                            .font(pal.mono(10.8))
+                                            .color(pal.text2),
+                                    )
+                                    .selectable(true),
+                                );
+                            });
                         },
                     );
                     ui.add_space(12.0);
@@ -1030,6 +1179,12 @@ impl NyxApp {
                 });
             });
         });
+        if let Some(raw) = apply_temp_dir {
+            self.set_temp_dir(raw);
+        }
+        if browse_temp_dir {
+            self.pick_temp_dir(ctx);
+        }
         if let Some(id) = switch_channel {
             self.set_update_channel(&id);
             check = true;

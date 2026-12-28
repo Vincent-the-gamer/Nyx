@@ -124,6 +124,30 @@ pub struct ToolApproval {
 }
 
 #[derive(Clone, Debug)]
+pub struct InteractionOption {
+    pub label: String,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct InteractionSection {
+    pub question: String,
+    pub options: Vec<InteractionOption>,
+    pub answer: String,
+}
+
+/// Structured record of a non-approval prompt/choice shown in the transcript.
+#[derive(Clone, Debug)]
+pub struct InteractionRecord {
+    pub title: String,
+    pub status: String,
+    pub body: String,
+    pub sections: Vec<InteractionSection>,
+    pub cancelled: bool,
+    pub stopped: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct ToolBlock {
     pub id: String,
     pub name: String,
@@ -195,6 +219,7 @@ pub struct Message {
     pub pending: bool,
     pub system_kind: String,
     pub local_tools: bool,
+    pub interaction: Option<Box<InteractionRecord>>,
 }
 
 impl Message {
@@ -221,6 +246,7 @@ impl Message {
             pending: false,
             system_kind: String::new(),
             local_tools: false,
+            interaction: None,
         }
     }
 
@@ -240,6 +266,7 @@ impl Message {
             pending: false,
             system_kind: String::new(),
             local_tools: false,
+            interaction: None,
         }
     }
 
@@ -259,7 +286,14 @@ impl Message {
             pending: false,
             system_kind: kind.to_string(),
             local_tools: false,
+            interaction: None,
         }
+    }
+
+    pub fn interaction(record: InteractionRecord, fallback_text: String, ts: u64) -> Self {
+        let mut msg = Self::system(fallback_text, "interaction", ts);
+        msg.interaction = Some(Box::new(record));
+        msg
     }
 
     pub fn text(&self) -> String {
@@ -876,6 +910,16 @@ impl ChatState {
         self.session_stats.as_ref()?.get("cost").and_then(Value::as_f64)
     }
 
+    /// Session-wide prompt-cache hit rate using omp's cache_hit formula.
+    pub fn session_cache_rate(&self) -> Option<f32> {
+        let t = self.session_stats.as_ref()?.get("tokens")?;
+        let input = t.get("input").and_then(Value::as_u64).unwrap_or(0);
+        let cache_read = t.get("cacheRead").and_then(Value::as_u64).unwrap_or(0);
+        let cache_write = t.get("cacheWrite").and_then(Value::as_u64).unwrap_or(0);
+        let denom = input + cache_read + cache_write;
+        (denom > 0).then(|| (cache_read as f32 / denom as f32) * 100.0)
+    }
+
     pub fn session_tool_calls(&self) -> Option<u64> {
         self.session_stats.as_ref()?.get("toolCalls").and_then(Value::as_u64)
     }
@@ -1038,6 +1082,16 @@ impl ChatState {
         self.push_counter += 1;
         let ts = now_ms() + self.push_counter;
         self.messages.push(Message::system(clean.to_string(), kind, ts));
+    }
+
+    pub fn interaction(&mut self, record: InteractionRecord, fallback_text: &str) {
+        let clean = fallback_text.trim();
+        if clean.is_empty() && record.sections.is_empty() && record.body.trim().is_empty() {
+            return;
+        }
+        self.push_counter += 1;
+        let ts = now_ms() + self.push_counter;
+        self.messages.push(Message::interaction(record, clean.to_string(), ts));
     }
 
     pub fn notice(&mut self, text: &str, level: &str, ttl_ms: u64) {
@@ -1834,6 +1888,8 @@ mod tests {
         assert_eq!(chat.session_cost(), Some(1.30));
         assert_eq!(chat.session_tool_calls(), Some(648));
         assert_eq!(chat.context_percent, Some(33.4));
+        let cache = chat.session_cache_rate().expect("session cache hit rate");
+        assert!((cache - 74.358_97).abs() < 0.001);
     }
 
     #[test]

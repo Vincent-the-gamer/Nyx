@@ -5231,7 +5231,12 @@ impl NyxApp {
                                     match b {
                                         protocol::Block::Text(t) => {
                                             if !t.is_empty() {
-                                                ui.add(egui::Label::new(egui::RichText::new(t).size(14.2).color(pal.text)).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
+                                                let width = ui.available_width().max(80.0);
+                                                ui.add(
+                                                    egui::Label::new(user_text_job(&pal, t, width))
+                                                        .wrap_mode(egui::TextWrapMode::Wrap)
+                                                        .selectable(true),
+                                                );
                                             }
                                         }
                                         protocol::Block::Image { mime, data } => {
@@ -6541,15 +6546,29 @@ impl NyxApp {
         let text_font = font.clone();
         let text_color = pal.text;
         let ghost_color = pal.dim;
+        let command_font = pal.mono(14.2);
+        let command_color = pal.accent2;
+        let command_bg = alpha(pal.accent, 34);
+        let body_line_height = ui.fonts_mut(|f| f.row_height(&font));
         let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
             let mut job = egui::text::LayoutJob::default();
             job.wrap.max_width = wrap_width;
-            job.append(
+            append_slash_highlighted(
+                &mut job,
                 buf.as_str(),
-                0.0,
                 egui::text::TextFormat {
                     font_id: text_font.clone(),
                     color: text_color,
+                    line_height: Some(body_line_height),
+                    ..Default::default()
+                },
+                egui::text::TextFormat {
+                    font_id: command_font.clone(),
+                    color: command_color,
+                    background: command_bg,
+                    background_margin: Margin::symmetric(3, 1),
+                    background_corner_radius: CornerRadius::same(5),
+                    line_height: Some(body_line_height),
                     ..Default::default()
                 },
             );
@@ -7723,6 +7742,68 @@ fn render_interaction_record(
     }
 }
 
+/// Split a leading slash command (for example `/skill:writing-for-agents`) from its arguments.
+/// Slash-prefixed paths such as `/tmp/project` are intentionally not treated as commands.
+fn split_leading_slash_command(text: &str) -> Option<(&str, &str)> {
+    if !text.starts_with('/') {
+        return None;
+    }
+    let end = text
+        .char_indices()
+        .find_map(|(idx, ch)| ch.is_whitespace().then_some(idx))
+        .unwrap_or(text.len());
+    let command = &text[..end];
+    let name = command.strip_prefix('/')?;
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.'))
+    {
+        return None;
+    }
+    Some((command, &text[end..]))
+}
+
+fn append_slash_highlighted(
+    job: &mut egui::text::LayoutJob,
+    text: &str,
+    normal: egui::text::TextFormat,
+    command: egui::text::TextFormat,
+) {
+    if let Some((command_text, rest)) = split_leading_slash_command(text) {
+        job.append(command_text, 0.0, command);
+        if !rest.is_empty() {
+            job.append(rest, 0.0, normal);
+        }
+    } else {
+        job.append(text, 0.0, normal);
+    }
+}
+
+fn user_text_job(pal: &Palette, text: &str, width: f32) -> egui::text::LayoutJob {
+    let size: f32 = 14.2;
+    let line_height = (size * 1.45).round();
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = width.max(80.0);
+    let normal = egui::text::TextFormat {
+        font_id: pal.body(size),
+        color: pal.text,
+        line_height: Some(line_height),
+        ..Default::default()
+    };
+    let command = egui::text::TextFormat {
+        font_id: pal.mono(13.4),
+        color: pal.accent2,
+        background: alpha(pal.accent, 34),
+        background_margin: Margin::symmetric(4, 1),
+        background_corner_radius: CornerRadius::same(5),
+        line_height: Some(line_height),
+        ..Default::default()
+    };
+    append_slash_highlighted(&mut job, text, normal, command);
+    job
+}
+
 /// Render legacy approval audit records (older sessions) with the command highlighted.
 fn render_approval_record(
     ui: &mut Ui,
@@ -7983,6 +8064,22 @@ mod window_title_tests {
         assert_eq!(approval.outcome, protocol::ApprovalOutcome::Denied);
         assert_eq!(approval.reason.as_deref(), Some("Denied by user"));
         assert_eq!(approval.result, "Denied");
+    }
+
+    #[test]
+    fn highlights_leading_slash_command_without_treating_paths_as_commands() {
+        assert_eq!(
+            split_leading_slash_command("/skill:writing-for-agents 嗲iOS大"),
+            Some(("/skill:writing-for-agents", " 嗲iOS大"))
+        );
+        assert_eq!(
+            split_leading_slash_command("/tmp/project"),
+            None
+        );
+        assert_eq!(
+            split_leading_slash_command("regular message /compact"),
+            None
+        );
     }
 
     #[test]

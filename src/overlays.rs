@@ -1330,7 +1330,7 @@ impl NyxApp {
                                 );
                                 ui.add_space(8.0);
                                 let half = ((form_w - 8.0) / 2.0).max(120.0);
-                                ui.horizontal(|ui| {
+                                ui.horizontal_top(|ui| {
                                     ui.allocate_ui_with_layout(Vec2::new(half, 0.0), Layout::top_down(Align::Min), |ui| {
                                         ui.set_width(half);
                                         custom_provider_field(

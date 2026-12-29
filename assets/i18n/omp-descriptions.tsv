@@ -46,6 +46,7 @@ browser.tern	在 Tern 面板内时，将浏览器标签页作为 omp 面板上�
 browser.webkit	安装引擎后，在 omp 自己的无头 WebKit 引擎中打开浏览器标签页，而不是托管 Chromium（未安装浏览器时，omp 下载引擎到 ~/.o2/lib/abkit 优先于 Chrome for Testing；见 Browser WebKit Path）。在引擎无查看器的平台上 Chromium 仍打开可见浏览器，引擎启动失败的标签页也回退。显式 app、relay、Browser CDP URL、Tern 和 cmux 优先；app "chromium" 可让单次打开退出。设置 PI_BROWSER_WEBKIT=0 或 1 可覆盖。	安裝引擎後，在 omp 自己的無頭 WebKit 引擎中開啟瀏覽器標籤頁，而不是託管 Chromium（未安裝瀏覽器時，omp 下載引擎到 ~/.o2/lib/abkit 優先於 Chrome for Testing；見 Browser WebKit Path）。在引擎無檢視器的平臺上 Chromium 仍開啟可見瀏覽器，引擎啟動失敗的標籤頁也回退。顯式 app、relay、Browser CDP URL、Tern 和 cmux 優先；app "chromium" 可讓單次開啟退出。設定 PI_BROWSER_WEBKIT=0 或 1 可覆蓋。
 browser.webkitPath	omp 的 WebKit 引擎：其宿主可执行文件，或 ABKit 引擎目录（其中以 ABHost 形式存放，Windows 为 ABHost.exe）。未设置时使用已安装的引擎、~/.o2/lib/abkit/ABHost（Windows 为 ABHost.exe）。支持 ~。PI_BROWSER_WEBKIT_PATH 可覆盖。	omp 的 WebKit 引擎：其宿主可執行檔案，或 ABKit 引擎目錄（其中以 ABHost 形式存放，Windows 為 ABHost.exe）。未設定時使用已安裝的引擎、~/.o2/lib/abkit/ABHost（Windows 為 ABHost.exe）。支援 ~。PI_BROWSER_WEBKIT_PATH 可覆蓋。
 btw.inject	当你向 /btw 请求引导提示时，它会在 <inject> 标签内起草一份并在回答中高亮显示；Alt+I（app.btw.inject）会将其发送到主会话	當你向 /btw 請求引導提示時，它會在 <inject> 標籤內起草一份並在回答中高亮顯示；Alt+I（app.btw.inject）會將其傳送到主會話
+btw.ternActions	在 Tern 中允许 /btw 与旁问回答按你的要求打开新块、标签页、会话和文件；不会执行命令，也不会输入、移动或关闭块	在 Tern 中允許 /btw 與旁問回答按你的要求開啟新區塊、分頁、工作階段和檔案；不會執行命令，也不會輸入、移動或關閉區塊
 checkpoint.enabled	启用 checkpoint 和 rewind 工具进行上下文检查点	啟用 checkpoint 和 rewind 工具進行上下文檢查點
 claudeResets.autoRedeem5h	把 Claude Cedar 或 Juniper 重置用于仅 5 小时的限制块，以及覆盖范围最满的限制为 5h 的即将过期配额。unset 会在花费前询问且绝不会无提示花费；yes 无需询问直接花费；no 从不花费。	把 Claude Cedar 或 Juniper 重置用於僅 5 小時的限制塊，以及覆蓋範圍最滿的限制為 5h 的即將過期配額。unset 會在花費前詢問且絕不會無提示花費；yes 無需詢問直接花費；no 從不花費。
 claudeResets.autoRedeemFable	花费 Claude Fable 发布重置，它恢复 Fable 每周用量和 5h 窗口。只有此项控制它们。unset 会在花费前询问且绝不会无提示花费；yes 无需询问直接花费；no 从不花费。	花費 Claude Fable 釋出重置，它恢復 Fable 每週用量和 5h 視窗。只有此項控制它們。unset 會在花費前詢問且絕不會無提示花費；yes 無需詢問直接花費；no 從不花費。
@@ -80,6 +81,7 @@ compaction.idleTimeoutSeconds	空闲后等待多少秒再压缩；有 1 小时�
 compaction.methodOrder	自动上下文维护的首选回退顺序；不可用或失败的方法会推进到下一个选项	自動上下文維護的首選回退順序；不可用或失敗的方法會推進到下一個選項
 compaction.midTurnEnabled	在下一次提供商请求前的安全回合中段工具循环边界检查阈值；子 agent 始终检查，因为它们的整个任务只有一个回合	在下一次提供商請求前的安全回合中段工具迴圈邊界檢查閾值；子 agent 始終檢查，因為它們的整個任務只有一個回合
 compaction.remoteStreamingV2Enabled	为兼容的远程压缩模型使用 Responses 流式压缩	為相容的遠端壓縮模型使用 Responses 流式壓縮
+compaction.snapcompactReminder	SnapCompact 后提醒模型可在 history://current/archive 中 grep 和读取更早的工具调用与输出	SnapCompact 後提醒模型可在 history://current/archive 中 grep 和讀取更早的工具呼叫與輸出
 compaction.spotlightTargetTokens	Spotlight 上下文压缩和渐进裁剪的目标 token 预算	Spotlight 上下文壓縮和漸進裁剪的目標 token 預算
 compaction.supersedeReads	同一文件再次读取时清理较早的读取结果（缓存感知，每回合运行）	同一檔案再次讀取時清理較早的讀取結果（快取感知，每回合執行）
 compaction.thresholdPercent	上下文维护的百分比阈值；设为 Default 以使用基于保留量的旧行为	上下文維護的百分比閾值；設為 Default 以使用基於保留量的舊行為

@@ -11,6 +11,7 @@ mod integrations;
 mod markdown;
 mod model_store;
 mod omp;
+mod omp_caps;
 mod omp_i18n;
 mod ompcast;
 mod overlays;

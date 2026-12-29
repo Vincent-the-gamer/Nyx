@@ -2,6 +2,55 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const DEFAULT_WINDOW_WIDTH: f32 = 1440.0;
+pub const DEFAULT_WINDOW_HEIGHT: f32 = 900.0;
+pub const MIN_WINDOW_WIDTH: f32 = 1024.0;
+pub const MIN_WINDOW_HEIGHT: f32 = 700.0;
+const MAX_WINDOW_WIDTH: f32 = 16_384.0;
+const MAX_WINDOW_HEIGHT: f32 = 16_384.0;
+
+/// Saved normal window geometry (never the maximized/fullscreen rectangle).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WindowPlacement {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+}
+
+impl Default for WindowPlacement {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            width: DEFAULT_WINDOW_WIDTH,
+            height: DEFAULT_WINDOW_HEIGHT,
+            maximized: false,
+        }
+    }
+}
+
+impl WindowPlacement {
+    pub fn sanitized(self) -> Option<Self> {
+        let finite = self.x.is_finite()
+            && self.y.is_finite()
+            && self.width.is_finite()
+            && self.height.is_finite();
+        if !finite || self.width < 1.0 || self.height < 1.0 {
+            return None;
+        }
+        Some(Self {
+            x: self.x,
+            y: self.y,
+            width: self.width.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH),
+            height: self.height.clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT),
+            maximized: self.maximized,
+        })
+    }
+}
+
 /// Nyx-owned preferences. Kept in `~/.nyx/config.json`, never mixed into omp's config.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -31,6 +80,9 @@ pub struct NyxConfig {
     /// only contain the old current-directory bootstrap and migrate back to the temp workspace.
     pub workspace_explicit: bool,
     pub sidebar_collapsed: bool,
+    /// Restore the last normal window size, position and maximized state on launch.
+    pub remember_window: bool,
+    pub window_placement: Option<WindowPlacement>,
     pub sound: bool,
     pub onboarding_done: bool,
     pub auto_update: bool,
@@ -65,6 +117,8 @@ impl Default for NyxConfig {
             worker_workspaces: Vec::new(),
             workspace_explicit: false,
             sidebar_collapsed: false,
+            remember_window: true,
+            window_placement: None,
             sound: false,
             onboarding_done: false,
             auto_update: false,
@@ -110,6 +164,11 @@ impl NyxConfig {
         self.font_scale = self.font_scale.clamp(0.85, 1.25);
         if !matches!(self.accent.as_str(), "violet" | "orchid" | "plasma") {
             self.accent = "violet".into();
+        }
+        if !self.remember_window {
+            self.window_placement = None;
+        } else {
+            self.window_placement = self.window_placement.and_then(WindowPlacement::sanitized);
         }
         let mut cleaned: Vec<String> = Vec::new();
         for raw in &self.worker_workspaces {
@@ -429,6 +488,46 @@ mod tests {
         let result = ensure_workspace_accessible(&file);
         let _ = fs::remove_file(&file);
         assert!(matches!(result, Err(WorkspaceAccessError::NotDirectory(_))));
+    }
+
+    #[test]
+    fn window_placement_is_remembered_by_default_and_sanitized() {
+        let cfg = NyxConfig::default();
+        assert!(cfg.remember_window);
+        assert_eq!(cfg.window_placement, None);
+
+        let mut cfg = NyxConfig {
+            window_placement: Some(WindowPlacement {
+                x: -1200.0,
+                y: 48.0,
+                width: 320.0,
+                height: 200.0,
+                maximized: true,
+            }),
+            ..Default::default()
+        };
+        cfg.sanitize();
+        assert_eq!(
+            cfg.window_placement,
+            Some(WindowPlacement {
+                x: -1200.0,
+                y: 48.0,
+                width: MIN_WINDOW_WIDTH,
+                height: MIN_WINDOW_HEIGHT,
+                maximized: true,
+            })
+        );
+
+        let mut disabled = NyxConfig {
+            remember_window: false,
+            window_placement: cfg.window_placement,
+            ..Default::default()
+        };
+        disabled.sanitize();
+        assert_eq!(disabled.window_placement, None);
+
+        let invalid = WindowPlacement { width: f32::NAN, ..Default::default() };
+        assert_eq!(invalid.sanitized(), None);
     }
 
     #[test]

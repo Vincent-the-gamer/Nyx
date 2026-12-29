@@ -15,6 +15,7 @@ Client preferences stored in `~/.nyx/config.json`:
 - Accent (Violet, Orchid, Plasma) and background (Constellation, Aurora, Plain)
 - Motion toggle and reduced-motion option
 - Font scale and compact density
+- Remember window size, position and maximized state (on by default; `--size` overrides the restored size)
 - Send key and busy queue mode
 - Tool expansion, timestamps and welcome-screen toggles
 - **omp executable** override, resolved binary/version/agent directory

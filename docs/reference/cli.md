@@ -20,7 +20,7 @@ OPTIONS:
     --settings-tab <TAB>     Settings tab: general|omp|files|shortcuts|updates
     --lang <CODE>            Override UI language: en|zh-CN|zh-TW
     --delay-ms <N>           Delay before --screenshot capture (default 2500)
-    --size <WxH>             Initial inner window size (default 1440x900)
+    --size <WxH>             Initial inner window size (default 1440x900; overrides remembered size)
 ```
 
 ## Deterministic UI capture

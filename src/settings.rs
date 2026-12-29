@@ -471,6 +471,26 @@ impl NyxApp {
                         });
                     });
 
+                    settings_card(ui, &pal, tr(lang, "Window", "窗口", "視窗"), tr(lang, "How the main window opens on the next launch.", "控制下次启动时主窗口的打开方式。", "控制下次啟動時主視窗的開啟方式。"), |ui| {
+                        setting_line(
+                            ui,
+                            &pal,
+                            tr(lang, "Remember size and position", "记录窗口大小和位置", "記住視窗大小與位置"),
+                            tr(
+                                lang,
+                                "Restore the last normal window bounds and maximized state. Stored in ~/.nyx/config.json; --size overrides the restored size.",
+                                "启动时恢复上次普通窗口的大小、位置与最大化状态，保存在 ~/.nyx/config.json；--size 会覆盖恢复的大小。",
+                                "啟動時還原上次一般視窗的大小、位置與最大化狀態，儲存在 ~/.nyx/config.json；--size 會覆寫還原的大小。",
+                            ),
+                            |ui| {
+                                let mut remember = self.cfg.remember_window;
+                                if switch(ui, &mut remember, true).changed() {
+                                    self.set_remember_window(remember);
+                                }
+                            },
+                        );
+                    });
+
                     settings_card(ui, &pal, tr(lang, "Conversation", "对话", "對話"), tr(lang, "How the composer sends, queues and renders omp's transcript.", "控制输入框的发送、排队方式以及对话记录的显示。", "控制輸入框的傳送、排隊方式以及對話記錄的顯示。"), |ui| {
                         setting_line(ui, &pal, tr(lang, "Send key", "发送快捷键", "傳送快速鍵"), tr(lang, "Enter sends; Shift+Enter always inserts a newline.", "Enter 发送；Shift+Enter 始终换行。", "Enter 傳送；Shift+Enter 始終換行。"), |ui| {
                             for (id, label) in [("enter", "Enter"), ("mod-enter", "Ctrl+Enter")] {

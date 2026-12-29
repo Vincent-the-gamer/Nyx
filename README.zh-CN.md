@@ -84,7 +84,7 @@ Nyx 是 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生桌�
 | 保存配置文件（编辑器内） | `Ctrl/⌘ + S` |
 | 关闭弹层 / 取消对话框 | `Esc` |
 
-偏好保存在 `~/.nyx/config.json`（例如 `expandTools`、`bgMotion`、`queueMode`、`tempDir`）；omp 设置仍保存在 omp 自己的配置目录中，可在 Nyx 内编辑。语音模型目录可在 **设置 → 通用 → 语音模型** 中自定义（默认 `~/.nyx/models`），修改时会迁移已下载文件并通过缓存链接让 omp 直接使用，无需重启会话。更新临时目录可在 **设置 → 更新** 中自定义（默认 `~/.nyx/temp`）。Git 工作区可点击顶栏分支标签查看当前分支、upstream/ahead/behind、工作区状态与最近提交；**工作进程** 页面也会显示各工作进程的分支、状态与最新提交。
+偏好保存在 `~/.nyx/config.json`（例如 `expandTools`、`bgMotion`、`queueMode`、`tempDir`、`rememberWindow`、`windowPlacement`）；omp 设置仍保存在 omp 自己的配置目录中，可在 Nyx 内编辑。窗口大小、位置与最大化状态默认会在下次启动时恢复；`--size` 会覆盖恢复的大小，关闭 **设置 → 通用 → 记录窗口大小和位置** 会清空已保存的窗口信息。语音模型目录可在 **设置 → 通用 → 语音模型** 中自定义（默认 `~/.nyx/models`），修改时会迁移已下载文件并通过缓存链接让 omp 直接使用，无需重启会话。更新临时目录可在 **设置 → 更新** 中自定义（默认 `~/.nyx/temp`）。Git 工作区可点击顶栏分支标签查看当前分支、upstream/ahead/behind、工作区状态与最近提交；**工作进程** 页面也会显示各工作进程的分支、状态与最新提交。
 
 ### 说明与限制
 

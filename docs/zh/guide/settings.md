@@ -15,6 +15,7 @@ description: 配置 Nyx 偏好、omp 设置、原始配置文件与更新。
 - 强调色（Violet、Orchid、Plasma）与背景（Constellation、Aurora、Plain）
 - 动态背景开关与减少动态效果
 - 字体缩放与紧凑密度
+- 记录并恢复窗口大小、位置与最大化状态（默认开启；`--size` 会覆盖恢复的大小）
 - 发送键与忙碌时排队模式
 - 工具展开、时间戳与欢迎页开关
 - **omp 可执行文件** 覆盖、解析到的二进制/版本/agent 目录

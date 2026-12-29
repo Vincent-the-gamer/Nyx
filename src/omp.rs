@@ -4,13 +4,225 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const EVENT_CAP: usize = 6000;
 const STDERR_CAP: usize = 60;
 const MAX_REASSEMBLED: usize = 68 * 1024 * 1024;
+
+#[cfg(windows)]
+mod win_job {
+    use std::mem::{size_of, zeroed};
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+
+    pub(super) struct Job {
+        handle: usize,
+    }
+
+    impl Job {
+        pub(super) fn create() -> Option<Self> {
+            // SAFETY: null attributes/name create an unnamed job owned by this process.
+            unsafe {
+                let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if raw.is_null() {
+                    return None;
+                }
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let configured = SetInformationJobObject(
+                    raw,
+                    JobObjectExtendedLimitInformation,
+                    &info as *const _ as *const _,
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if configured == 0 {
+                    CloseHandle(raw);
+                    return None;
+                }
+                Some(Self { handle: raw as usize })
+            }
+        }
+
+        fn raw(&self) -> HANDLE {
+            self.handle as HANDLE
+        }
+
+        pub(super) fn attach(&self, child: &Child) -> bool {
+            // SAFETY: both handles are valid for the duration of the call.
+            unsafe { AssignProcessToJobObject(self.raw(), child.as_raw_handle() as HANDLE) != 0 }
+        }
+
+        pub(super) fn terminate(&self) {
+            // SAFETY: this guard owns the job handle.
+            unsafe {
+                TerminateJobObject(self.raw(), 1);
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // Closing the last job handle kills any process still assigned to it.
+            unsafe {
+                CloseHandle(self.raw());
+            }
+        }
+    }
+
+    static AUX_JOB: OnceLock<Option<Job>> = OnceLock::new();
+
+    pub(super) fn attach_aux(child: &Child) {
+        if let Some(job) = AUX_JOB.get_or_init(Job::create).as_ref() {
+            job.attach(child);
+        }
+    }
+
+    pub(super) fn terminate_aux() {
+        if let Some(Some(job)) = AUX_JOB.get() {
+            job.terminate();
+        }
+    }
+
+    pub(super) fn terminate_pid(pid: u32) {
+        // SAFETY: handles are checked and closed before returning.
+        unsafe {
+            let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if !handle.is_null() {
+                TerminateProcess(handle, 1);
+                CloseHandle(handle);
+            }
+        }
+    }
+}
+
+static LIVE_SESSIONS: LazyLock<Mutex<Vec<Weak<OmpSession>>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+static TRACKED_PIDS: LazyLock<Mutex<Vec<u32>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// A helper `omp` child (or other subprocess) tracked for cleanup when Nyx exits.
+pub struct TrackedChild {
+    pid: u32,
+}
+
+impl TrackedChild {
+    pub fn terminate(&self) {
+        terminate_pid(self.pid);
+    }
+}
+
+impl Drop for TrackedChild {
+    fn drop(&mut self) {
+        let mut pids = TRACKED_PIDS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(idx) = pids.iter().position(|p| *p == self.pid) {
+            pids.remove(idx);
+        }
+    }
+}
+
+/// Put a child in its own process group on Unix and hide its console on Windows.
+pub fn prepare_child(cmd: &mut Command) {
+    hide_console(cmd);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+}
+
+/// Attach a helper child to the process-lifetime guard used for child cleanup.
+pub fn track_child(child: &Child) -> Result<TrackedChild, String> {
+    #[cfg(windows)]
+    win_job::attach_aux(child);
+    let pid = child.id();
+    let mut pids = TRACKED_PIDS.lock().map_err(|_| "child registry poisoned".to_string())?;
+    if SHUTTING_DOWN.load(Ordering::SeqCst) {
+        return Err("Nyx is shutting down".into());
+    }
+    pids.push(pid);
+    Ok(TrackedChild { pid })
+}
+
+#[cfg(windows)]
+fn terminate_pid(pid: u32) {
+    win_job::terminate_pid(pid);
+}
+
+#[cfg(unix)]
+fn terminate_pid(pid: u32) {
+    let pid = pid as i32;
+    // SAFETY: kill(2) only signals the tracked child's process group and pid.
+    unsafe {
+        libc::kill(-pid, libc::SIGKILL);
+        libc::kill(pid, libc::SIGKILL);
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn terminate_pid(_pid: u32) {}
+
+#[cfg(unix)]
+extern "C" fn shutdown_at_exit() {
+    shutdown_all();
+}
+
+/// Also clean up on platform `exit()` paths that bypass Rust `Drop` (notably macOS
+/// `NSApplication terminate:`). Windows is covered by the job-object kill-on-close guard.
+pub fn install_exit_cleanup() {
+    #[cfg(unix)]
+    unsafe {
+        libc::atexit(shutdown_at_exit);
+    }
+}
+
+/// Kill every worker and helper process spawned by this Nyx process and prevent new
+/// children from starting while the application exits.
+pub fn shutdown_all() {
+    SHUTTING_DOWN.store(true, Ordering::SeqCst);
+    let sessions: Vec<Arc<OmpSession>> = {
+        let mut live = LIVE_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+        live.drain(..).filter_map(|w| w.upgrade()).collect()
+    };
+    for session in sessions {
+        session.kill();
+    }
+    let pids: Vec<u32> = {
+        let mut pids = TRACKED_PIDS.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *pids)
+    };
+    for pid in pids {
+        terminate_pid(pid);
+    }
+    #[cfg(windows)]
+    win_job::terminate_aux();
+}
+
+#[cfg(test)]
+fn reset_process_registry_for_tests() {
+    SHUTTING_DOWN.store(false, Ordering::SeqCst);
+    LIVE_SESSIONS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    TRACKED_PIDS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+fn register_session(session: &Arc<OmpSession>) -> Result<(), String> {
+    let mut live = LIVE_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+    live.retain(|w| w.strong_count() > 0);
+    if SHUTTING_DOWN.load(Ordering::SeqCst) {
+        return Err("Nyx is shutting down".into());
+    }
+    live.push(Arc::downgrade(session));
+    Ok(())
+}
 
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -41,12 +253,38 @@ pub fn run_command(
     timeout: Duration,
     stdin_data: Option<&str>,
 ) -> Result<RunOutput, String> {
+    run_command_in(program, args, None, timeout, stdin_data)
+}
+
+pub fn run_command_in(
+    program: &str,
+    args: &[String],
+    cwd: Option<&Path>,
+    timeout: Duration,
+    stdin_data: Option<&str>,
+) -> Result<RunOutput, String> {
+    if SHUTTING_DOWN.load(Ordering::SeqCst) {
+        return Err(format!("{program}: Nyx is shutting down"));
+    }
     let mut cmd = Command::new(program);
     cmd.args(args).stdin(if stdin_data.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    hide_console(&mut cmd);
+    if let Some(cwd) = cwd {
+        cmd.current_dir(cwd);
+    }
+    prepare_child(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| format!("spawn {program}: {e}"))?;
+    let pid = child.id();
+    let tracked = match track_child(&child) {
+        Ok(guard) => guard,
+        Err(e) => {
+            terminate_pid(pid);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{program}: {e}"));
+        }
+    };
     if let Some(data) = stdin_data {
         if let Some(mut stdin) = child.stdin.take() {
             let owned = data.to_owned();
@@ -82,6 +320,7 @@ pub fn run_command(
             Ok(Some(st)) => break st,
             Ok(None) => {
                 if start.elapsed() > timeout {
+                    terminate_pid(pid);
                     let _ = child.kill();
                     let _ = child.wait();
                     let stderr = err_thread.join().unwrap_or_default();
@@ -93,9 +332,17 @@ pub fn run_command(
                 }
                 thread::sleep(Duration::from_millis(25));
             }
-            Err(e) => return Err(format!("wait {program}: {e}")),
+            Err(e) => {
+                terminate_pid(pid);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("wait {program}: {e}"));
+            }
         }
     };
+    // The child has been reaped; unregister before joining pipes so its pid can never
+    // be reused and mistaken for a live tracked process during shutdown.
+    drop(tracked);
     let stdout = out_thread.join().unwrap_or_default();
     let stderr = err_thread.join().unwrap_or_default();
     Ok(RunOutput { success: status.success(), stdout, stderr })
@@ -139,12 +386,16 @@ pub type SessionWaker = std::sync::Arc<dyn Fn() + Send + Sync>;
 pub struct OmpSession {
     pub id: String,
     pub cwd: PathBuf,
+    pid: u32,
+    #[cfg(windows)]
+    job: Option<win_job::Job>,
     child: Mutex<Child>,
     stdin: Mutex<ChildStdin>,
     events: Mutex<VecDeque<(u64, Value)>>,
     seq: AtomicU64,
     ready: AtomicBool,
     closed: AtomicBool,
+    reaped: AtomicBool,
     stderr: Mutex<VecDeque<String>>,
     /// Wakes the UI when a new worker frame arrives, so idle polling is not needed.
     waker: Mutex<Option<SessionWaker>>,
@@ -163,6 +414,9 @@ pub struct SpawnOptions {
 
 impl OmpSession {
     pub fn spawn(omp: &str, opts: SpawnOptions) -> Result<Arc<Self>, String> {
+        if SHUTTING_DOWN.load(Ordering::SeqCst) {
+            return Err("Nyx is shutting down".into());
+        }
         let cwd = if opts.cwd.as_os_str().is_empty() {
             std::env::current_dir().map_err(|e| format!("current dir: {e}"))?
         } else {
@@ -198,13 +452,25 @@ impl OmpSession {
             args.push("--advisor".into());
         }
         let mut cmd = Command::new(omp);
-        cmd.args(&args)
-            .current_dir(&cwd)
+        cmd.args(&args);
+        Self::spawn_command(cmd, cwd, omp)
+    }
+
+    fn spawn_command(mut cmd: Command, cwd: PathBuf, label: &str) -> Result<Arc<Self>, String> {
+        if SHUTTING_DOWN.load(Ordering::SeqCst) {
+            return Err("Nyx is shutting down".into());
+        }
+        #[cfg(windows)]
+        let job = win_job::Job::create();
+        prepare_child(&mut cmd);
+        cmd.current_dir(&cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        hide_console(&mut cmd);
-        let mut child = cmd.spawn().map_err(|e| format!("could not start `{omp}`: {e}"))?;
+        let mut child = cmd.spawn().map_err(|e| format!("could not start `{label}`: {e}"))?;
+        #[cfg(windows)]
+        let job = job.filter(|job| job.attach(&child));
+        let pid = child.id();
         let stdin = child.stdin.take().ok_or_else(|| "no stdin pipe".to_string())?;
         let stdout = child.stdout.take().ok_or_else(|| "no stdout pipe".to_string())?;
         let stderr = child.stderr.take().ok_or_else(|| "no stderr pipe".to_string())?;
@@ -212,34 +478,67 @@ impl OmpSession {
         let session = Arc::new(OmpSession {
             id: id.clone(),
             cwd,
+            pid,
+            #[cfg(windows)]
+            job,
             child: Mutex::new(child),
             stdin: Mutex::new(stdin),
             events: Mutex::new(VecDeque::new()),
             seq: AtomicU64::new(0),
             ready: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            reaped: AtomicBool::new(false),
             stderr: Mutex::new(VecDeque::new()),
             waker: Mutex::new(None),
         });
-        let s_err = session.clone();
-        thread::Builder::new()
+        if let Err(e) = register_session(&session) {
+            session.kill();
+            return Err(e);
+        }
+        let s_err = Arc::downgrade(&session);
+        if let Err(e) = thread::Builder::new()
             .name(format!("nyx-stderr-{id}"))
             .spawn(move || {
-                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                    let mut q = s_err.stderr.lock().unwrap();
-                    q.push_back(line);
-                    while q.len() > STDERR_CAP {
-                        q.pop_front();
+                let mut reader = BufReader::new(stderr);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let Some(session) = s_err.upgrade() else { break };
+                            let mut q = session.stderr.lock().unwrap_or_else(|e| e.into_inner());
+                            q.push_back(line.trim_end_matches(['\n', '\r']).to_string());
+                            while q.len() > STDERR_CAP {
+                                q.pop_front();
+                            }
+                        }
                     }
                 }
             })
-            .map_err(|e| format!("stderr thread: {e}"))?;
-        let s_out = session.clone();
-        thread::Builder::new()
+        {
+            session.kill();
+            return Err(format!("stderr thread: {e}"));
+        }
+        let s_out = Arc::downgrade(&session);
+        if let Err(e) = thread::Builder::new()
             .name(format!("nyx-rpc-{id}"))
-            .spawn(move || s_out.read_loop(stdout))
-            .map_err(|e| format!("rpc thread: {e}"))?;
+            .spawn(move || Self::read_loop_weak(s_out, stdout))
+        {
+            session.kill();
+            return Err(format!("rpc thread: {e}"));
+        }
         Ok(session)
+    }
+
+    #[cfg(test)]
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    #[cfg(test)]
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     pub fn set_waker(&self, waker: SessionWaker) {
@@ -260,7 +559,7 @@ impl OmpSession {
         Err(format!("omp did not become ready in {}s{}", timeout.as_secs(), tail_suffix(&self.stderr_tail())))
     }
 
-    fn read_loop(self: Arc<Self>, stdout: std::process::ChildStdout) {
+    fn read_loop_weak(session: Weak<Self>, stdout: std::process::ChildStdout) {
         let mut reader = BufReader::new(stdout);
         let mut line = String::new();
         let mut chunks: HashMap<String, ChunkAcc> = HashMap::new();
@@ -273,32 +572,34 @@ impl OmpSession {
                     if trimmed.is_empty() {
                         continue;
                     }
+                    let Some(session) = session.upgrade() else { return };
                     let frame: Value = match serde_json::from_str(trimmed) {
                         Ok(v) => v,
                         Err(e) => {
-                            self.push(json!({"type":"nyx_parse_error","error": format!("invalid JSON from omp: {e}")}));
+                            session.push(json!({"type":"nyx_parse_error","error": format!("invalid JSON from omp: {e}")}));
                             continue;
                         }
                     };
                     if frame.get("type").and_then(Value::as_str) == Some("rpc_chunk") {
                         if let Some(logical) = reassemble_chunk(&mut chunks, &frame) {
                             match logical {
-                                Ok(v) => self.emit(v),
-                                Err(e) => self.push(json!({"type":"rpc_frame_error","error": e})),
+                                Ok(v) => session.emit(v),
+                                Err(e) => session.push(json!({"type":"rpc_frame_error","error": e})),
                             }
                         }
                         continue;
                     }
-                    self.emit(frame);
+                    session.emit(frame);
                 }
                 Err(_) => break,
             }
         }
-        self.closed.store(true, Ordering::SeqCst);
-        let stderr = self.stderr.lock().unwrap();
+        let Some(session) = session.upgrade() else { return };
+        session.closed.store(true, Ordering::SeqCst);
+        let stderr = session.stderr.lock().unwrap_or_else(|e| e.into_inner());
         let tail: Vec<String> = stderr.iter().rev().take(8).rev().cloned().collect();
         drop(stderr);
-        self.push(json!({
+        session.push(json!({
             "type": "nyx_session_closed",
             "stderr": tail.join("\n"),
         }));
@@ -376,19 +677,35 @@ impl OmpSession {
     }
 
     pub fn kill(&self) {
-        let mut child = self.child.lock().unwrap();
-        let _ = child.kill();
-        let _ = child.wait();
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.reaped.load(Ordering::SeqCst) {
+            #[cfg(windows)]
+            {
+                if let Some(job) = &self.job {
+                    job.terminate();
+                } else {
+                    terminate_pid(self.pid);
+                }
+            }
+            #[cfg(unix)]
+            {
+                let pid = self.pid as i32;
+                // SAFETY: the child has not been reaped yet, so its pid cannot be reused.
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            self.reaped.store(true, Ordering::SeqCst);
+        }
         self.closed.store(true, Ordering::SeqCst);
     }
 }
 
 impl Drop for OmpSession {
     fn drop(&mut self) {
-        let _ = self.child.lock().map(|mut c| {
-            let _ = c.kill();
-            let _ = c.wait();
-        });
+        self.kill();
     }
 }
 
@@ -491,4 +808,118 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
         return Err("truncated base64".into());
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    struct RegistryReset;
+    impl Drop for RegistryReset {
+        fn drop(&mut self) {
+            reset_process_registry_for_tests();
+        }
+    }
+
+    #[test]
+    fn fixture_child() {
+        if std::env::var_os("NYX_OMP_TEST_CHILD").is_none() {
+            return;
+        }
+        loop {
+            thread::sleep(Duration::from_secs(60));
+        }
+    }
+
+    fn fixture_command() -> Command {
+        let exe = std::env::current_exe().unwrap();
+        let mut cmd = Command::new(exe);
+        cmd.args(["--exact", "omp::tests::fixture_child", "--nocapture"])
+            .env("NYX_OMP_TEST_CHILD", "1");
+        cmd
+    }
+
+    fn spawn_fixture_session() -> Arc<OmpSession> {
+        let cmd = fixture_command();
+        OmpSession::spawn_command(cmd, std::env::temp_dir(), "test fixture").unwrap()
+    }
+
+    #[cfg(windows)]
+    fn process_alive(pid: u32) -> bool {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut code = 0u32;
+            let ok = GetExitCodeProcess(handle, &mut code);
+            CloseHandle(handle);
+            ok != 0 && code == 259
+        }
+    }
+
+    #[cfg(unix)]
+    fn process_alive(pid: u32) -> bool {
+        // SAFETY: signal 0 only probes whether the fixture pid still exists.
+        unsafe { libc::kill(pid as i32, 0) == 0 }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn process_alive(_pid: u32) -> bool {
+        false
+    }
+
+    fn wait_dead(pid: u32) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            if !process_alive(pid) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        !process_alive(pid)
+    }
+
+    #[test]
+    fn drop_and_shutdown_kill_spawned_children() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _reset = RegistryReset;
+
+        // Dropping the last handle must kill the worker even though its reader threads
+        // are still blocked on the child's pipes.
+        let session = spawn_fixture_session();
+        let pid = session.pid();
+        assert!(process_alive(pid), "fixture child did not start");
+        drop(session);
+        assert!(wait_dead(pid), "dropping OmpSession left pid {pid} alive");
+
+        // Shutdown must kill workers whose Arc is still held by a startup thread/app field.
+        let session = spawn_fixture_session();
+        let pid = session.pid();
+        assert!(process_alive(pid), "fixture child did not start");
+        shutdown_all();
+        assert!(wait_dead(pid), "shutdown_all left worker pid {pid} alive");
+        assert!(session.is_closed());
+        drop(session);
+        reset_process_registry_for_tests();
+
+        // Helpers such as `omp setup speech` and `omp update` go through track_child.
+        let mut cmd = fixture_command();
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        prepare_child(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id();
+        let tracked = track_child(&child).unwrap();
+        assert!(process_alive(pid), "fixture child did not start");
+        shutdown_all();
+        assert!(wait_dead(pid), "shutdown_all left helper pid {pid} alive");
+        let _ = child.wait();
+        drop(tracked);
+    }
 }

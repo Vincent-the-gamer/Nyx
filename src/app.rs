@@ -943,7 +943,9 @@ impl NyxApp {
         app.sidebar_collapsed = app.cfg.sidebar_collapsed;
         app.update.channel = crate::update::UpdateChannel::parse(&app.cfg.update_channel);
         app.spawn_sessions(ctx);
-        app.start_session(ctx, cwd, None, Some(approval), None, None);
+        // Lazy workers: do not launch omp on startup. Selecting a saved session starts
+        // (or reuses) the worker for that session's workspace and resumes it; the
+        // New session action starts the active workspace worker on demand.
         if app.cfg.auto_update {
             app.spawn_update_check(ctx);
         }
@@ -965,6 +967,7 @@ impl NyxApp {
                 .unwrap_or(false)
             {
                 eprintln!("nyx: screenshot timed out");
+                crate::omp::shutdown_all();
                 std::process::exit(1);
             }
             ctx.request_repaint_after(Duration::from_millis(30));
@@ -4830,6 +4833,19 @@ impl NyxApp {
             self.render_welcome(ui);
             return;
         }
+        if self.chat.messages.is_empty()
+            && !self.chat.initialized
+            && self.session.is_none()
+            && !self.starting
+            && self.last_error.is_none()
+        {
+            if self.cfg.show_welcome {
+                self.render_welcome(ui);
+            } else {
+                self.render_no_worker(ui);
+            }
+            return;
+        }
         if self.chat.messages.is_empty() && !self.chat.initialized {
             let pal = self.pal;
             ui.vertical_centered(|ui| {
@@ -5842,9 +5858,47 @@ impl NyxApp {
         clicked
     }
 
+    fn render_no_worker(&mut self, ui: &mut Ui) {
+        let lang = self.lang;
+        let mut open_sessions = false;
+        let mut new_session = false;
+        ui.vertical_centered(|ui| {
+            ui.add_space(110.0);
+            widgets::empty_state(
+                ui,
+                Icon::Workers,
+                tr(lang, "No worker running", "没有运行中的工作进程", "沒有執行中的工作程序"),
+                tr(
+                    lang,
+                    "Select a saved session to resume its worker, or start a new session in the current workspace.",
+                    "选择历史会话可恢复对应工作进程，或在当前工作区开始新会话。",
+                    "選擇歷史工作階段可恢復對應工作程序，或在目前工作區開始新工作階段。",
+                ),
+            );
+            ui.horizontal(|ui| {
+                if button(ui, tr(lang, "Open sessions", "打开会话", "開啟工作階段"), ButtonKind::Primary, true).clicked() {
+                    open_sessions = true;
+                }
+                ui.add_space(8.0);
+                if button(ui, tr(lang, "New session", "新建会话", "新增工作階段"), ButtonKind::Secondary, true).clicked() {
+                    new_session = true;
+                }
+            });
+        });
+        if open_sessions {
+            self.view = View::Sessions;
+            self.on_view_enter(ui.ctx());
+        } else if new_session {
+            self.new_session(ui.ctx());
+        }
+    }
+
     fn render_welcome(&mut self, ui: &mut Ui) {
         let pal = self.pal;
         let lang = self.lang;
+        let offline = self.session.is_none() && !self.starting;
+        let mut open_sessions = false;
+        let mut new_session = false;
         let mut send_prompt: Option<String> = None;
         let avail_h = ui.available_height();
         let compact = avail_h > 0.0 && avail_h < 560.0;
@@ -5870,21 +5924,34 @@ impl NyxApp {
                     ui.add_space(if compact { 8.0 } else { 18.0 });
                     widgets::paragraph(
                         ui,
-                        tr(
-                            lang,
-                            "Every omp capability, moved out of the terminal. Pick a workspace, choose a model, and let the agent work — approvals, tools, and sessions stay in reach.",
-                            "把 omp 的全部能力从终端里带出来。选择工作区与模型，让智能体开始工作——审批、工具调用与会话始终触手可及。",
-                            "把 omp 的全部能力從終端裡帶出來。選擇工作區與模型，讓智慧體開始工作——核准、工具呼叫與工作階段始終觸手可及。",
-                        ),
+                        if offline {
+                            tr(
+                                lang,
+                                "No omp worker is running yet. Pick a saved session to resume it in its workspace, or start a new session for the current workspace.",
+                                "当前还没有运行中的 omp 工作进程。选择历史会话即可在其工作区恢复对应工作进程，或为当前工作区开始新会话。",
+                                "目前還沒有執行中的 omp 工作程序。選擇歷史工作階段即可在其工作區恢復對應工作程序，或為目前工作區開始新工作階段。",
+                            )
+                        } else {
+                            tr(
+                                lang,
+                                "Every omp capability, moved out of the terminal. Pick a workspace, choose a model, and let the agent work — approvals, tools, and sessions stay in reach.",
+                                "把 omp 的全部能力从终端里带出来。选择工作区与模型，让智能体开始工作——审批、工具调用与会话始终触手可及。",
+                                "把 omp 的全部能力從終端裡帶出來。選擇工作區與模型，讓智慧體開始工作——核准、工具呼叫與工作階段始終觸手可及。",
+                            )
+                        },
                         if compact { 12.4 } else { 14.8 },
                         pal.text2,
                         720.0,
                     );
                     ui.add_space(if compact { 8.0 } else { 14.0 });
                     ui.horizontal_wrapped(|ui| {
-                        let model = self.chat.model.as_ref().map(|m| m.label()).unwrap_or_else(|| tr(lang, "No model", "无模型", "無模型").into());
-                        let provider = self.chat.model.as_ref().map(|m| m.provider.as_str()).unwrap_or("");
-                        hero_chip(ui, &pal, widgets::provider_icon(provider), &model, pal.accent2);
+                        if offline {
+                            hero_chip(ui, &pal, Icon::Workers, tr(lang, "No worker running", "未运行工作进程", "未執行工作程序"), pal.muted);
+                        } else {
+                            let model = self.chat.model.as_ref().map(|m| m.label()).unwrap_or_else(|| tr(lang, "No model", "无模型", "無模型").into());
+                            let provider = self.chat.model.as_ref().map(|m| m.provider.as_str()).unwrap_or("");
+                            hero_chip(ui, &pal, widgets::provider_icon(provider), &model, pal.accent2);
+                        }
                         hero_chip(ui, &pal, Icon::Shield, approval_label(lang, &self.approval_mode), pal.muted);
                         let folder = self.session_cwd.file_name().and_then(|s| s.to_str()).unwrap_or("workspace");
                         hero_chip(ui, &pal, Icon::Folder, folder, pal.muted);
@@ -5898,25 +5965,37 @@ impl NyxApp {
                         (Icon::Search, tr(lang, "Find a failing test", "找出失败的测试", "找出失敗的測試"), "Find failing tests and suggest the smallest safe fix."),
                         (Icon::Shield, tr(lang, "Review my changes", "审查我的改动", "審查我的改動"), "Review my uncommitted changes and flag real risks."),
                     ];
-                    ui.horizontal(|ui| {
-                        if suggestion_card(ui, &pal, card_w, suggestions[0].0, suggestions[0].1).clicked() {
-                            send_prompt = Some(suggestions[0].2.to_string());
-                        }
-                        ui.add_space(gap);
-                        if suggestion_card(ui, &pal, card_w, suggestions[1].0, suggestions[1].1).clicked() {
-                            send_prompt = Some(suggestions[1].2.to_string());
-                        }
-                    });
-                    ui.add_space(if compact { 6.0 } else { 10.0 });
-                    ui.horizontal(|ui| {
-                        if suggestion_card(ui, &pal, card_w, suggestions[2].0, suggestions[2].1).clicked() {
-                            send_prompt = Some(suggestions[2].2.to_string());
-                        }
-                        ui.add_space(gap);
-                        if suggestion_card(ui, &pal, card_w, suggestions[3].0, suggestions[3].1).clicked() {
-                            send_prompt = Some(suggestions[3].2.to_string());
-                        }
-                    });
+                    if offline {
+                        ui.horizontal(|ui| {
+                            if suggestion_card(ui, &pal, card_w, Icon::Sessions, tr(lang, "Resume a saved session", "恢复历史会话", "恢復歷史工作階段")).clicked() {
+                                open_sessions = true;
+                            }
+                            ui.add_space(gap);
+                            if suggestion_card(ui, &pal, card_w, Icon::Plus, tr(lang, "Start a new session", "开始新会话", "開始新工作階段")).clicked() {
+                                new_session = true;
+                            }
+                        });
+                    } else {
+                        ui.horizontal(|ui| {
+                            if suggestion_card(ui, &pal, card_w, suggestions[0].0, suggestions[0].1).clicked() {
+                                send_prompt = Some(suggestions[0].2.to_string());
+                            }
+                            ui.add_space(gap);
+                            if suggestion_card(ui, &pal, card_w, suggestions[1].0, suggestions[1].1).clicked() {
+                                send_prompt = Some(suggestions[1].2.to_string());
+                            }
+                        });
+                        ui.add_space(if compact { 6.0 } else { 10.0 });
+                        ui.horizontal(|ui| {
+                            if suggestion_card(ui, &pal, card_w, suggestions[2].0, suggestions[2].1).clicked() {
+                                send_prompt = Some(suggestions[2].2.to_string());
+                            }
+                            ui.add_space(gap);
+                            if suggestion_card(ui, &pal, card_w, suggestions[3].0, suggestions[3].1).clicked() {
+                                send_prompt = Some(suggestions[3].2.to_string());
+                            }
+                        });
+                    }
                     ui.add_space(if compact { 8.0 } else { 18.0 });
                     ui.horizontal(|ui| {
                         widgets::kbd(ui, &format!("{} K", crate::i18n::mod_symbol()));
@@ -5928,6 +6007,12 @@ impl NyxApp {
                 });
             });
         });
+        if open_sessions {
+            self.view = View::Sessions;
+            self.on_view_enter(ui.ctx());
+        } else if new_session {
+            self.new_session(ui.ctx());
+        }
         if let Some(prompt) = send_prompt {
             self.composer = prompt;
             self.slash_dismissed = false;
@@ -7420,7 +7505,11 @@ fn circle_stop(ui: &mut Ui, pal: &Palette, ctx: &egui::Context) -> egui::Respons
 
 impl Drop for NyxApp {
     fn drop(&mut self) {
-        self.stop_stream();
+        // Tears down every omp worker, stream and helper process before a possible
+        // self-update helper replaces the executable and before the process exits.
+        self.cancel_speech_setup();
+        self.stop_stream_blocking();
+        crate::omp::shutdown_all();
         if self.cfg.auto_update && !self.update.install_started {
             if let Some(staged) = self.update.staged.clone() {
                 let newer = self

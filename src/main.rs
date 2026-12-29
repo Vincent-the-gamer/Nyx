@@ -69,6 +69,7 @@ fn main() -> eframe::Result {
             std::process::exit(1);
         }
     };
+    omp::install_exit_cleanup();
 
     let viewport = egui::ViewportBuilder::default()
         .with_title(app::base_window_title())
@@ -87,11 +88,15 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let result = eframe::run_native(
         "Nyx",
         options,
         Box::new(move |cc| Ok(Box::new(NyxApp::new(cc, startup)))),
-    )
+    );
+    // Drop normally handles this; run it again in case the event loop exited without
+    // unwinding the application object (e.g. platform shutdown paths).
+    crate::omp::shutdown_all();
+    result
 }
 
 fn parse_startup_args(args: &[String]) -> Result<(app::StartupOptions, (f32, f32)), String> {

@@ -143,7 +143,7 @@ fn windows_system_proxy() -> Option<String> {
     parse_windows_proxy_server(&raw)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn registry_last_value(output: &str, name: &str) -> Option<String> {
     output.lines().find_map(|line| {
         let mut tokens = line.split_whitespace();

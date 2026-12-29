@@ -965,6 +965,7 @@ impl NyxApp {
                 .unwrap_or(false)
             {
                 eprintln!("nyx: screenshot timed out");
+                crate::omp::shutdown_all();
                 std::process::exit(1);
             }
             ctx.request_repaint_after(Duration::from_millis(30));
@@ -7420,7 +7421,11 @@ fn circle_stop(ui: &mut Ui, pal: &Palette, ctx: &egui::Context) -> egui::Respons
 
 impl Drop for NyxApp {
     fn drop(&mut self) {
-        self.stop_stream();
+        // Tears down every omp worker, stream and helper process before a possible
+        // self-update helper replaces the executable and before the process exits.
+        self.cancel_speech_setup();
+        self.stop_stream_blocking();
+        crate::omp::shutdown_all();
         if self.cfg.auto_update && !self.update.install_started {
             if let Some(staged) = self.update.staged.clone() {
                 let newer = self

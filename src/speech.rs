@@ -25,17 +25,13 @@ pub struct SpeechProgress {
 
 /// Ask omp whether the configured speech-to-text model is already cached.
 pub fn check_ready(omp_bin: &str, cwd: &Path) -> Result<bool, String> {
-    let mut cmd = Command::new(omp_bin);
-    cmd.args(["setup", "speech", "--check", "--json"])
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    omp::hide_console(&mut cmd);
-    let out = cmd
-        .output()
+    let args: Vec<String> = ["setup", "speech", "--check", "--json"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let out = omp::run_command_in(omp_bin, &args, Some(cwd), Duration::from_secs(25), None)
         .map_err(|e| format!("could not run `{omp_bin} setup speech --check`: {e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = out.stdout;
     if let Ok(value) = serde_json::from_str::<Value>(stdout.trim()) {
         if let Some(ready) = value
             .get("Speech-to-Text model")
@@ -45,9 +41,10 @@ pub fn check_ready(omp_bin: &str, cwd: &Path) -> Result<bool, String> {
             return Ok(ready);
         }
     }
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout_text = stdout;
+    let stderr = out.stderr;
     let detail = if stderr.trim().is_empty() {
-        stdout.trim()
+        stdout_text.trim()
     } else {
         stderr.trim()
     };
@@ -76,10 +73,18 @@ where
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    omp::hide_console(&mut cmd);
+    omp::prepare_child(&mut cmd);
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("could not start `{omp_bin} setup speech`: {e}"))?;
+    let tracked = match omp::track_child(&child) {
+        Ok(guard) => guard,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("omp setup speech: {e}"));
+        }
+    };
     let stdout = child.stdout.take().ok_or_else(|| "no stdout pipe for omp setup speech".to_string())?;
     let stderr = child.stderr.take().ok_or_else(|| "no stderr pipe for omp setup speech".to_string())?;
 
@@ -173,6 +178,7 @@ where
             }
         }
     }
+    drop(tracked);
     let _ = out_thread.join();
     let _ = err_thread.join();
 

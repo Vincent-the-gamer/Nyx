@@ -96,6 +96,7 @@ pub struct StreamState {
     pub log: Arc<Mutex<VecDeque<String>>>,
     pub running: Arc<AtomicBool>,
     pub child: Arc<Mutex<Option<Child>>>,
+    pub tracked: Option<crate::omp::TrackedChild>,
     pub stdin: Option<ChildStdin>,
     pub error: Option<String>,
     pub live_url: Option<String>,
@@ -1412,9 +1413,18 @@ impl NyxApp {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        crate::omp::hide_console(&mut cmd);
+        crate::omp::prepare_child(&mut cmd);
         match cmd.spawn() {
             Ok(mut child) => {
+                let tracked = match crate::omp::track_child(&child) {
+                    Ok(guard) => guard,
+                    Err(e) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        self.agents.stream.error = Some(format!("could not start `omp stream`: {e}"));
+                        return;
+                    }
+                };
                 let stdin = child.stdin.take();
                 let stdout = child.stdout.take();
                 let stderr = child.stderr.take();
@@ -1431,6 +1441,7 @@ impl NyxApp {
                     std::thread::spawn(move || Self::pump_stream_reader(err, log, None));
                 }
                 self.agents.stream.stdin = stdin;
+                self.agents.stream.tracked = Some(tracked);
                 if let Ok(mut slot) = self.agents.stream.child.lock() {
                     *slot = Some(child);
                 }
@@ -1443,17 +1454,43 @@ impl NyxApp {
     }
 
     pub(crate) fn stop_stream(&mut self) {
+        self.stop_stream_inner(false);
+    }
+
+    pub(crate) fn stop_stream_blocking(&mut self) {
+        self.stop_stream_inner(true);
+    }
+
+    fn stop_stream_inner(&mut self, blocking: bool) {
         self.agents.stream.stdin.take();
-        if let Ok(mut slot) = self.agents.stream.child.lock() {
-            if let Some(mut child) = slot.take() {
-                // Kill/wait off the UI thread so a stuck `omp stream` can never freeze Nyx.
-                std::thread::spawn(move || {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                });
-            }
-        }
+        let tracked = self.agents.stream.tracked.take();
         self.agents.stream.running.store(false, Ordering::SeqCst);
+        let Some(mut child) = self
+            .agents
+            .stream
+            .child
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+        else {
+            return;
+        };
+        if blocking {
+            if let Some(guard) = tracked.as_ref() {
+                guard.terminate();
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        } else {
+            // Kill/wait off the UI thread so a stuck `omp stream` can never freeze Nyx.
+            std::thread::spawn(move || {
+                if let Some(guard) = tracked.as_ref() {
+                    guard.terminate();
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+            });
+        }
     }
 
     fn poll_stream(&mut self) {

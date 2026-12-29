@@ -15,8 +15,8 @@ fn inline_job(
 ) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = max_width.max(40.0);
-    let plain = FontId::new(size, FontFamily::Proportional);
-    let bold = FontId::new(size, FontFamily::Name(FONT_DISPLAY.into()));
+    let plain = pal.content(size);
+    let bold = pal.content(size);
     let mono = pal.mono(size - 0.9);
 
     let _push = |job: &mut egui::text::LayoutJob, s: &str, fmt: egui::TextFormat| {
@@ -27,7 +27,7 @@ fn inline_job(
     let base = |font: FontId, color: Color32| egui::TextFormat {
         font_id: font,
         color,
-        line_height: Some((size * 1.45).round()),
+        line_height: Some((size * 1.55).round()),
         ..Default::default()
     };
 
@@ -103,7 +103,7 @@ fn inline_job(
     }
     flush(&mut job, &mut buf, base(plain, base_color));
     if job.sections.is_empty() {
-        job.append("", 0.0, base(FontId::new(size, FontFamily::Proportional), base_color));
+        job.append("", 0.0, base(pal.content(size), base_color));
     }
     job
 }
@@ -145,7 +145,7 @@ fn render_code_block(ui: &mut Ui, lang: &str, code: &str) {
             egui::TextFormat {
                 font_id: pal.mono(12.9),
                 color: Color32::from_rgb(232, 228, 246),
-                line_height: Some(18.5),
+                line_height: Some(20.0),
                 ..Default::default()
             },
         );
@@ -209,7 +209,7 @@ fn render_table_frame(
             ui.set_width(content_total);
             egui::Grid::new(("nyx-table", table_id))
                 .num_columns(header.len().max(1))
-                .spacing(egui::vec2(gap, 8.0))
+                .spacing(egui::vec2(gap, 10.0))
                 .striped(true)
                 .show(ui, |ui| {
                     for (ci, cell) in header.iter().enumerate() {
@@ -295,7 +295,7 @@ pub fn render(ui: &mut Ui, text: &str) {
                 code.push(' ');
             }
             render_code_block(ui, &lang, &code);
-            ui.add_space(3.0);
+            ui.add_space(5.0);
             continue;
         }
 
@@ -432,7 +432,7 @@ pub fn render(ui: &mut Ui, text: &str) {
                     break;
                 }
             }
-            ui.add_space(3.0);
+            ui.add_space(4.0);
             continue;
         }
 
@@ -458,7 +458,7 @@ pub fn render(ui: &mut Ui, text: &str) {
         }
         let job = inline_job(&pal, &para, 14.2, pal.text2, width);
         ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
-        ui.add_space(4.0);
+        ui.add_space(6.0);
     }
 }
 

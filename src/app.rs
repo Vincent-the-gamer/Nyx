@@ -5526,7 +5526,19 @@ impl NyxApp {
                             if open {
                                 ui.add_space(4.0);
                                 let color = if redacted { pal.dim } else { pal.muted };
-                                ui.add(egui::Label::new(egui::RichText::new(&text).size(12.2).color(color)).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
+                                let mut job = egui::text::LayoutJob::default();
+                                job.wrap.max_width = inner_w;
+                                job.append(
+                                    &text,
+                                    0.0,
+                                    egui::TextFormat {
+                                        font_id: pal.content(12.4),
+                                        color,
+                                        line_height: Some(19.5),
+                                        ..Default::default()
+                                    },
+                                );
+                                ui.add(egui::Label::new(job).selectable(true));
                             }
                         });
                     if ui.ctx().input(|i| i.pointer.any_click()) {
@@ -5725,7 +5737,7 @@ impl NyxApp {
                                                     "{}: {reason}",
                                                     tr(lang, "Reason", "原因", "原因")
                                                 ))
-                                                .size(11.4)
+                                                .font(pal.content(11.6))
                                                 .color(pal.text2),
                                             )
                                             .wrap_mode(egui::TextWrapMode::Wrap)
@@ -5758,8 +5770,8 @@ impl NyxApp {
                                                         let mut job = crate::syntax::highlight(
                                                             command,
                                                             crate::syntax::SyntaxLang::Shell,
-                                                            pal.mono(11.5),
-                                                            17.5,
+                                                            pal.content(11.8),
+                                                            19.2,
                                                             &pal,
                                                         );
                                                         job.wrap.max_width = code_w;
@@ -5776,7 +5788,7 @@ impl NyxApp {
                                         ui.add(
                                             egui::Label::new(
                                                 RichText::new(approval.other.trim())
-                                                    .size(11.4)
+                                                    .font(pal.content(11.6))
                                                     .color(pal.text2),
                                             )
                                             .wrap_mode(egui::TextWrapMode::Wrap)
@@ -5806,7 +5818,7 @@ impl NyxApp {
                                                     tr(lang, "Options", "选项", "選項"),
                                                     marks.join("   ")
                                                 ))
-                                                .size(11.0)
+                                                .font(pal.content(11.2))
                                                 .color(pal.muted),
                                             )
                                             .wrap_mode(egui::TextWrapMode::Wrap)
@@ -7935,7 +7947,7 @@ fn render_interaction_record(
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(&option.label)
-                                        .size(11.6)
+                                        .font(pal.content(11.8))
                                         .color(if option.selected { pal.text } else { pal.text2 }),
                                 )
                                 .wrap_mode(egui::TextWrapMode::Wrap)
@@ -7960,11 +7972,7 @@ fn render_interaction_record(
                     .size(10.6)
                     .color(pal.dim),
                 ));
-                let font = if section.answer.lines().count() > 1 {
-                    pal.mono(11.3)
-                } else {
-                    FontId::new(11.8, egui::FontFamily::Proportional)
-                };
+                let font = pal.content(12.0);
                 ui.add(
                     egui::Label::new(
                         RichText::new(&section.answer)
@@ -8087,7 +8095,7 @@ fn render_approval_record(
         return false;
     }
     ui.add(
-        egui::Label::new(RichText::new(header).size(11.8).color(pal.text))
+        egui::Label::new(RichText::new(header).font(pal.content(11.8)).color(pal.text))
             .wrap_mode(egui::TextWrapMode::Wrap)
             .selectable(true),
     );
@@ -8096,7 +8104,7 @@ fn render_approval_record(
         ui.add(
             egui::Label::new(
                 RichText::new(before.join("\n"))
-                    .size(11.3)
+                    .font(pal.content(11.5))
                     .color(pal.text2),
             )
             .wrap_mode(egui::TextWrapMode::Wrap)
@@ -8141,7 +8149,7 @@ fn render_approval_record(
         ui.add(
             egui::Label::new(
                 RichText::new(after.join("\n"))
-                    .font(pal.mono(11.0))
+                    .font(pal.content(11.2))
                     .color(pal.muted),
             )
             .wrap_mode(egui::TextWrapMode::Wrap)
@@ -8218,7 +8226,7 @@ fn tool_log_label(
     } else {
         crate::syntax::SyntaxLang::Plain
     };
-    let mut job = crate::syntax::highlight(text, lang, pal.mono(11.6), 18.0, pal);
+    let mut job = crate::syntax::highlight(text, lang, pal.content(11.8), 19.2, pal);
     if let Some(color) = tint {
         for section in &mut job.sections {
             section.format.color = color;

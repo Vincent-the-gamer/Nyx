@@ -578,6 +578,7 @@ pub enum PickerMode {
 #[derive(Clone)]
 pub enum PaletteAction {
     NewSession,
+    SearchSessions,
     View(View),
     SettingsTab(crate::settings::SettingsTab),
     Send(String),
@@ -606,11 +607,17 @@ pub struct PaletteModal {
     pub index: usize,
 }
 
+pub struct SessionSearchModal {
+    pub query: String,
+    pub index: usize,
+}
+
 pub enum Modal {
     Confirm(ConfirmModal),
     Prompt(PromptModal),
     Ui(Box<UiModal>),
     Palette(PaletteModal),
+    SessionSearch(SessionSearchModal),
     Link(LinkModal),
     CustomProvider(Box<CustomProviderModal>),
 }
@@ -2195,6 +2202,8 @@ impl NyxApp {
                         self.settings.file_doc = Some(doc);
                         self.settings.file_error = None;
                         self.settings.file_rev = self.settings.file_rev.wrapping_add(1);
+                        self.settings.file_search_index = 0;
+                        self.settings.file_search_scroll = true;
                     }
                     Err(e) => self.settings.file_error = Some(e),
                 }
@@ -3391,6 +3400,16 @@ impl NyxApp {
         let _ = ctx;
     }
 
+    pub fn open_session_search(&mut self, ctx: &egui::Context) {
+        if !self.sessions.loading {
+            self.spawn_sessions(ctx);
+        }
+        self.modal = Some(Modal::SessionSearch(SessionSearchModal {
+            query: String::new(),
+            index: 0,
+        }));
+    }
+
     pub fn open_file_picker(&mut self, ctx: &egui::Context, mode: PickerMode, initial: PathBuf) {
         if self.workspace_dialog_open {
             return;
@@ -3508,6 +3527,12 @@ impl NyxApp {
                 hint: "Start a fresh omp conversation".into(),
                 icon: Icon::Plus,
                 action: PaletteAction::NewSession,
+            },
+            PaletteItem {
+                label: tr(l, "Search sessions", "搜索会话", "搜尋工作階段").into(),
+                hint: "Find conversations grouped by worker".into(),
+                icon: Icon::Search,
+                action: PaletteAction::SearchSessions,
             },
             PaletteItem {
                 label: tr(l, "Open chat", "打开对话", "開啟對話").into(),
@@ -3665,6 +3690,7 @@ impl NyxApp {
     pub fn run_palette_action(&mut self, ctx: &egui::Context, action: PaletteAction) {
         match action {
             PaletteAction::NewSession => self.new_session(ctx),
+            PaletteAction::SearchSessions => self.open_session_search(ctx),
             PaletteAction::View(view) => {
                 self.view = view;
                 self.on_view_enter(ctx);
@@ -4238,6 +4264,9 @@ impl NyxApp {
         if ctx.input(|i| i.key_pressed(Key::K) && cmd && !shift) {
             self.open_palette(ctx);
         }
+        if ctx.input(|i| i.key_pressed(Key::F) && cmd && shift) {
+            self.open_session_search(ctx);
+        }
         if ctx.input(|i| i.key_pressed(Key::Comma) && cmd) {
             self.view = View::Settings;
             self.settings.tab = crate::settings::SettingsTab::General;
@@ -4259,6 +4288,14 @@ impl NyxApp {
             && self.settings.file_content != self.settings.file_original {
                 self.spawn_file_write(ctx);
             }
+        if self.view == View::Settings
+            && self.settings.tab == crate::settings::SettingsTab::Files
+            && ctx.input(|i| i.key_pressed(Key::F) && cmd && !shift)
+        {
+            self.settings.file_search_open = true;
+            self.settings.file_search_focus = true;
+            self.settings.file_search_scroll = true;
+        }
         if ctx.input(|i| i.key_pressed(Key::Num1) && alt) {
             self.view = View::Chat;
         }
@@ -4570,6 +4607,9 @@ impl NyxApp {
                 if icon_button(ui, Icon::Refresh, false, !self.sessions.loading, tr(lang, "Refresh sessions", "刷新会话", "重新整理工作階段")).clicked() {
                     self.spawn_sessions(ctx);
                 }
+                if icon_button(ui, Icon::Search, false, true, tr(lang, "Search all sessions", "搜索全部会话", "搜尋全部工作階段")).clicked() {
+                    self.open_session_search(ctx);
+                }
             });
         });
         ui.add_space(4.0);
@@ -4705,6 +4745,17 @@ impl NyxApp {
                 }
                 if icon_button(ui, Icon::Command, false, true, tr(lang, "Command palette", "命令面板", "命令面板")).clicked() {
                     self.open_palette(ctx);
+                }
+                if icon_button(
+                    ui,
+                    Icon::Search,
+                    matches!(self.modal, Some(Modal::SessionSearch(_))),
+                    true,
+                    tr(lang, "Search sessions (Ctrl+Shift+F)", "搜索会话（Ctrl+Shift+F）", "搜尋工作階段（Ctrl+Shift+F）"),
+                )
+                .clicked()
+                {
+                    self.open_session_search(ctx);
                 }
                 let motion_active = self.cfg.bg_motion && !self.cfg.reduce_motion;
                 if icon_button(ui, Icon::Bolt, motion_active, true, tr(lang, "Toggle background motion", "切换背景动效", "切換背景動效")).clicked() {

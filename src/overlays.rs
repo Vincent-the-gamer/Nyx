@@ -22,10 +22,28 @@ use eframe::egui::{
 };
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use std::time::{Duration, Instant};
 
 type ModelPick = (String, String, String, Option<String>, Option<String>);
+
+struct SessionSearchGroup {
+    name: String,
+    cwd: String,
+    current: bool,
+    sessions: Vec<usize>,
+}
+
+fn search_workspace_key(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    let trimmed = normalized.trim_end_matches('/');
+    if cfg!(windows) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_string()
+    }
+}
 
 impl NyxApp {
     pub fn open_ui_modal(&mut self, _ctx: &egui::Context, req: Value) {
@@ -1063,6 +1081,7 @@ impl NyxApp {
         let mut ui_close: Option<String> = None;
         let mut ui_stop_session = false;
         let mut run_palette: Option<PaletteAction> = None;
+        let mut open_session: Option<(String, String)> = None;
         let mut open_url: Option<String> = None;
         let supports_custom_video = self.omp_caps.custom_model_video_input();
 
@@ -1073,6 +1092,7 @@ impl NyxApp {
             Modal::Ui(u) if u.method == "ask" || u.method == "form" => (680.0, 20.0),
             Modal::Ui(_) => (540.0, 20.0),
             Modal::Palette(_) => (620.0, 12.0),
+            Modal::SessionSearch(_) => (780.0, 12.0),
             Modal::Link(_) => (540.0, 20.0),
             Modal::CustomProvider(_) => (620.0, 20.0),
         };
@@ -1186,6 +1206,18 @@ impl NyxApp {
                     }
                     Modal::Palette(m) => {
                         self.render_palette_modal(ui, ctx, &pal, lang, m, modal_w, &mut run_palette, &mut keep);
+                    }
+                    Modal::SessionSearch(m) => {
+                        self.render_session_search_modal(
+                            ui,
+                            ctx,
+                            &pal,
+                            lang,
+                            m,
+                            modal_w,
+                            &mut open_session,
+                            &mut keep,
+                        );
                     }
                     Modal::Link(m) => {
                         modal_header(ui, &pal, Icon::External, &m.title, "");
@@ -1584,6 +1616,9 @@ impl NyxApp {
         if let Some(action) = run_palette {
             self.run_palette_action(ctx, action);
         }
+        if let Some((path, cwd)) = open_session {
+            self.resume_session(ctx, path, cwd);
+        }
         if let Some(url) = open_url {
             let _ = webbrowser::open(&url);
         }
@@ -1706,6 +1741,284 @@ impl NyxApp {
             ui.add(egui::Label::new(RichText::new(tr(lang, "Navigate", "选择", "選擇")).size(10.2).color(pal.dim)));
             widgets::kbd(ui, "Enter");
             ui.add(egui::Label::new(RichText::new(tr(lang, "Run", "执行", "執行")).size(10.2).color(pal.dim)));
+            widgets::kbd(ui, "Esc");
+            ui.add(egui::Label::new(RichText::new(tr(lang, "Close", "关闭", "關閉")).size(10.2).color(pal.dim)));
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_session_search_modal(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        pal: &Palette,
+        lang: Lang,
+        m: &mut crate::app::SessionSearchModal,
+        modal_w: f32,
+        open_session: &mut Option<(String, String)>,
+        keep: &mut bool,
+    ) {
+        egui::Frame::new().inner_margin(Margin { left: 4, right: 4, top: 6, bottom: 2 }).show(ui, |ui| {
+            ui.set_width(modal_w - 8.0);
+            ui.horizontal(|ui| {
+                paint_icon(
+                    ui.painter(),
+                    Rect::from_min_size(ui.cursor().min, Vec2::splat(16.0)),
+                    Icon::Search,
+                    pal.accent2,
+                );
+                ui.add_space(22.0);
+                let resp = ui.add(
+                    TextEdit::singleline(&mut m.query)
+                        .id(Id::unique("nyx-session-search-input"))
+                        .frame(egui::Frame::NONE)
+                        .desired_width(modal_w - 70.0)
+                        .font(FontId::new(16.0, egui::FontFamily::Proportional))
+                        .hint_text(
+                            RichText::new(tr(
+                                lang,
+                                "Search sessions, workers or directories…",
+                                "搜索会话、Worker 或目录…",
+                                "搜尋工作階段、Worker 或目錄…",
+                            ))
+                            .color(pal.dim),
+                        )
+                        .text_color(pal.text),
+                );
+                if resp.changed() {
+                    m.index = 0;
+                }
+                if m.query.is_empty() {
+                    ui.memory_mut(|mem| mem.request_focus(Id::unique("nyx-session-search-input")));
+                }
+            });
+        });
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(4.0);
+
+        let query = m.query.trim().to_ascii_lowercase();
+        let items = &self.sessions.items;
+        let mut used = vec![false; items.len()];
+        let mut groups: Vec<SessionSearchGroup> = Vec::new();
+        for worker in &self.workers {
+            let cwd = worker.cwd.to_string_lossy().to_string();
+            let worker_key = search_workspace_key(&cwd);
+            let name_lower = worker.name.to_ascii_lowercase();
+            let cwd_lower = cwd.to_ascii_lowercase();
+            let worker_hit = query.is_empty() || name_lower.contains(&query) || cwd_lower.contains(&query);
+            let mut sessions = Vec::new();
+            for (index, s) in items.iter().enumerate() {
+                if !s.cwd.is_empty() && search_workspace_key(&s.cwd) == worker_key {
+                    used[index] = true;
+                    if worker_hit || crate::pages::session_matches(s, &query) {
+                        sessions.push(index);
+                    }
+                }
+            }
+            if query.is_empty() || !sessions.is_empty() {
+                groups.push(SessionSearchGroup {
+                    name: worker.name.clone(),
+                    cwd,
+                    current: worker.id == self.active_worker,
+                    sessions,
+                });
+            }
+        }
+        let mut unmatched: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, s) in items.iter().enumerate() {
+            if used[index] || !crate::pages::session_matches(s, &query) {
+                continue;
+            }
+            unmatched.entry(s.cwd.clone()).or_default().push(index);
+        }
+        let mut extra: Vec<SessionSearchGroup> = unmatched
+            .into_iter()
+            .map(|(cwd, sessions)| SessionSearchGroup {
+                name: if cwd.is_empty() {
+                    tr(lang, "Other sessions", "其他会话", "其他工作階段").to_string()
+                } else {
+                    crate::app::worker_name(Path::new(&cwd))
+                },
+                cwd,
+                current: false,
+                sessions,
+            })
+            .collect();
+        extra.sort_by(|a, b| {
+            let a_time = a.sessions.iter().map(|i| items[*i].updated).max().unwrap_or(0);
+            let b_time = b.sessions.iter().map(|i| items[*i].updated).max().unwrap_or(0);
+            b_time.cmp(&a_time)
+        });
+        groups.extend(extra);
+        let visible: Vec<usize> = groups.iter().flat_map(|g| g.sessions.iter().copied()).collect();
+        if m.index >= visible.len() {
+            m.index = 0;
+        }
+        let down = ctx.input(|i| i.key_pressed(Key::ArrowDown));
+        let up = ctx.input(|i| i.key_pressed(Key::ArrowUp));
+        let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+        if !visible.is_empty() {
+            if down {
+                m.index = (m.index + 1) % visible.len();
+            }
+            if up {
+                m.index = (m.index + visible.len() - 1) % visible.len();
+            }
+            if enter {
+                let s = &items[visible[m.index]];
+                *open_session = Some((s.path.clone(), s.cwd.clone()));
+                *keep = false;
+            }
+        }
+
+        ScrollArea::vertical()
+            .id_salt("session-search-list")
+            .max_height(540.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                if self.sessions.loading && items.is_empty() {
+                    ui.add_space(28.0);
+                    ui.vertical_centered(|ui| {
+                        widgets::spinner(ui, 26.0);
+                        ui.add_space(8.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(tr(lang, "Scanning saved sessions…", "正在扫描已保存的会话…", "正在掃描已儲存的工作階段…"))
+                                    .size(12.5)
+                                    .color(pal.muted),
+                            ),
+                        );
+                    });
+                    ui.add_space(28.0);
+                    return;
+                }
+                if groups.is_empty() {
+                    ui.add_space(22.0);
+                    ui.vertical_centered(|ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(if items.is_empty() {
+                                    tr(lang, "No saved sessions yet", "还没有保存的会话", "還沒有儲存的工作階段")
+                                } else {
+                                    tr(lang, "No matching sessions", "没有匹配的会话", "沒有符合的工作階段")
+                                })
+                                .size(12.5)
+                                .color(pal.muted),
+                            ),
+                        );
+                    });
+                    ui.add_space(22.0);
+                    return;
+                }
+                let mut flat = 0usize;
+                for group in &groups {
+                    egui::Frame::new()
+                        .fill(alpha(pal.surface2, 150))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                paint_icon(
+                                    ui.painter(),
+                                    Rect::from_min_size(ui.cursor().min, Vec2::splat(14.0)),
+                                    Icon::Folder,
+                                    pal.accent2,
+                                );
+                                ui.add_space(20.0);
+                                ui.add(egui::Label::new(RichText::new(&group.name).size(13.4).color(pal.text)));
+                                if group.current {
+                                    badge(ui, tr(lang, "CURRENT", "当前", "目前"), pal.accent2);
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let count = format!(
+                                        "{} {}",
+                                        group.sessions.len(),
+                                        tr(lang, "sessions", "个会话", "個工作階段")
+                                    );
+                                    ui.add(egui::Label::new(RichText::new(count).font(pal.mono(10.4)).color(pal.dim)));
+                                });
+                            });
+                            ui.horizontal(|ui| {
+                                ui.add_space(20.0);
+                                let path = if group.cwd.is_empty() { "—".to_string() } else { group.cwd.clone() };
+                                ui.add(
+                                    egui::Label::new(RichText::new(path).font(pal.mono(10.5)).color(pal.muted))
+                                        .wrap_mode(egui::TextWrapMode::Wrap),
+                                );
+                            });
+                        });
+                    ui.add_space(4.0);
+                    if group.sessions.is_empty() {
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(tr(lang, "No saved sessions in this worker", "该 Worker 下还没有已保存的会话", "此 Worker 下還沒有已儲存的工作階段"))
+                                    .size(11.6)
+                                    .color(pal.dim),
+                            ),
+                        );
+                        ui.add_space(6.0);
+                        continue;
+                    }
+                    for index in &group.sessions {
+                        let s = &items[*index];
+                        let selected = flat == m.index;
+                        flat += 1;
+                        let inner = egui::Frame::new()
+                            .fill(if selected { alpha(pal.accent, 28) } else { Color32::TRANSPARENT })
+                            .stroke(if selected {
+                                Stroke::new(1.0, alpha(pal.accent, 90))
+                            } else {
+                                Stroke::NONE
+                            })
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(12, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.vertical(|ui| {
+                                    ui.add(
+                                        egui::Label::new(RichText::new(&s.title).size(13.2).color(if selected { pal.text } else { pal.text2 }))
+                                            .truncate(),
+                                    );
+                                    if !s.preview.is_empty() {
+                                        ui.add_space(2.0);
+                                        ui.add(
+                                            egui::Label::new(RichText::new(&s.preview).size(11.2).color(pal.muted))
+                                                .truncate(),
+                                        );
+                                    }
+                                    ui.add_space(3.0);
+                                    let meta = format!(
+                                        "{} · {} · {}",
+                                        if s.model.is_empty() { tr(lang, "unknown model", "未知模型", "未知模型") } else { &s.model },
+                                        backend::rel_time(s.updated, lang),
+                                        backend::format_size(s.size)
+                                    );
+                                    ui.add(egui::Label::new(RichText::new(meta).size(10.4).color(pal.dim)).truncate());
+                                });
+                            });
+                        let row_id = Id::unique(("nyx-session-search-row", s.path.as_str()));
+                        let resp = ui.interact(inner.response.rect, row_id, Sense::click());
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if resp.clicked() {
+                            *open_session = Some((s.path.clone(), s.cwd.clone()));
+                            *keep = false;
+                        }
+                        ui.add_space(3.0);
+                    }
+                    ui.add_space(5.0);
+                }
+            });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            widgets::kbd(ui, "↑↓");
+            ui.add(egui::Label::new(RichText::new(tr(lang, "Navigate", "选择", "選擇")).size(10.2).color(pal.dim)));
+            widgets::kbd(ui, "Enter");
+            ui.add(egui::Label::new(RichText::new(tr(lang, "Open", "打开", "開啟")).size(10.2).color(pal.dim)));
             widgets::kbd(ui, "Esc");
             ui.add(egui::Label::new(RichText::new(tr(lang, "Close", "关闭", "關閉")).size(10.2).color(pal.dim)));
         });

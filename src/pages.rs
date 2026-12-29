@@ -903,7 +903,7 @@ fn parse_reset_accounts(text: &str) -> Vec<(String, String, String, bool)> {
     out
 }
 
-fn session_matches(s: &SessionInfo, query: &str) -> bool {
+pub(crate) fn session_matches(s: &SessionInfo, query: &str) -> bool {
     let q = query.trim().to_ascii_lowercase();
     q.is_empty()
         || s.title.to_ascii_lowercase().contains(&q)

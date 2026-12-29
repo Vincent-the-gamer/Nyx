@@ -73,6 +73,8 @@ Nyx 是 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生桌�
 | 设置 | `Ctrl/⌘ + ,` |
 | 展开/收起侧栏 | `Ctrl/⌘ + B` |
 | 对话 / 会话 / 模型 / 用量 | `Alt + 1 / 2 / 3 / 4` |
+| 全局搜索会话 | `Ctrl/⌘ + Shift + F` |
+| 配置文件编辑器内查找 | `Ctrl/⌘ + F` |
 | 智能体 / 工作进程 / 集成 | `Alt + 5 / 6 / 7` |
 | 发送（发送键 = Enter） | `Enter`（`Shift+Enter` 换行） |
 | 发送（发送键 = Ctrl+Enter） | `Ctrl/⌘ + Enter` |

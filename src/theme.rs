@@ -6,6 +6,7 @@ use eframe::egui::{
 use std::sync::Arc;
 
 pub const FONT_DISPLAY: &str = "display";
+pub const FONT_CONTENT: &str = "content";
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -85,6 +86,12 @@ impl Palette {
         FontId::new(size, FontFamily::Monospace)
     }
 
+    /// Monospaced transcript/content family: JetBrains Mono for Latin glyphs with Chinese
+    /// kept on Noto Sans SC. Use this for reasoning, markdown bodies and tool I/O.
+    pub fn content(&self, size: f32) -> FontId {
+        FontId::new(size, FontFamily::Name(FONT_CONTENT.into()))
+    }
+
     pub fn body(&self, size: f32) -> FontId {
         FontId::new(size, FontFamily::Proportional)
     }
@@ -99,7 +106,8 @@ const NOTO_SANS_SC_MEDIUM: &[u8] = include_bytes!("../assets/fonts/NotoSansSC-Me
 const NOTO_SANS_SC_BOLD: &[u8] = include_bytes!("../assets/fonts/NotoSansSC-Bold.ttf");
 
 /// Register bundled faces: Plus Jakarta Sans Medium + Noto Sans SC Medium for interface text,
-/// Space Grotesk Bold + Noto Sans SC Bold for display type, and JetBrains Mono for code.
+/// Space Grotesk Bold + Noto Sans SC Bold for display type, and JetBrains Mono for content/code
+/// (with Chinese fallback pinned to Noto Sans SC).
 /// Chinese fallbacks are present in every family, so mixed-language text looks deliberate
 /// even when the interface is English. Egui's own families stay at the tail for emoji/rare glyphs.
 pub fn setup_fonts(ctx: &egui::Context) {
@@ -122,10 +130,11 @@ pub fn setup_fonts(ctx: &egui::Context) {
     stack.append(prop);
     *prop = stack;
 
-    let mono_family = families.entry(FontFamily::Monospace).or_default();
-    let mut stack = vec![mono, sans_cjk.clone()];
-    stack.append(mono_family);
-    *mono_family = stack;
+    let mono_defaults = families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
+    let mut mono_stack = vec![mono.clone(), sans_cjk.clone()];
+    mono_stack.extend(mono_defaults);
+    *families.entry(FontFamily::Monospace).or_default() = mono_stack.clone();
+    families.insert(FontFamily::Name(FONT_CONTENT.into()), mono_stack);
 
     let mut display_stack = vec![display, cjk_bold, sans_cjk];
     if let Some(default_display) = families.get(&FontFamily::Name(FONT_DISPLAY.into())) {

@@ -8,9 +8,6 @@
 
 Nyx 是 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生桌面客户端。一个窗口管理真实的 `omp --mode rpc-ui` 工作进程——每个工作进程绑定一个工作区，内部可以开多个会话——没有本地服务、WebView 或浏览器。
 
-> [!WARNING]
-> Nyx 目前处于 **Alpha 测试**阶段，功能和配置可能发生变化，也可能存在缺陷；请备份重要工作，并可在更新设置中选择 **测试通道** 体验预发布版。
-
 ## 下载与安装
 
 从 [GitHub Releases](https://github.com/Vincent-the-gamer/Nyx/releases) 下载最新版本：

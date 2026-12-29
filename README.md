@@ -8,9 +8,6 @@
 
 Nyx is a native desktop GUI for [oh-my-pi](https://github.com/can1357/oh-my-pi) (`omp`). One window manages real `omp --mode rpc-ui` workers — one workspace-bound process per worker, many sessions per worker — with no local server, WebView, or browser.
 
-> [!WARNING]
-> Nyx is currently in **alpha** testing. Features and configuration may change, and you may encounter bugs; back up important work and use the **Testing** update channel to try pre-releases.
-
 ## Download and install
 
 Download the latest build from [GitHub Releases](https://github.com/Vincent-the-gamer/Nyx/releases):

@@ -127,8 +127,8 @@ nyx --screenshot out.png --view settings --settings-tab updates --size 1440x900 
 ### CI and releases
 
 - `.github/workflows/build.yml` builds `nyx-windows-x64.exe`, `nyx-macos-universal.zip` (containing `Nyx.app`), and `nyx-linux-x64` on pushes to the `release` branch and uploads them as workflow artifacts.
-- `.github/workflows/prerelease.yml` runs for tags matching `*-alpha*` or `*-beta*`: it verifies the tag against `Cargo.toml` and publishes a GitHub pre-release with the three platform assets.
-- Nyx's Stable channel accepts only stable releases; Testing also accepts pre-releases.
+- `.github/workflows/release.yml` runs for version tags (`v*` or `*.*.*`): it verifies the tag against `Cargo.toml`, builds the three platform assets, and publishes a GitHub release. Stable and beta tags publish normal releases; alpha tags publish as pre-releases.
+- Nyx's Stable channel accepts only stable releases; Testing also accepts alpha and beta releases.
 
 ### Project structure
 

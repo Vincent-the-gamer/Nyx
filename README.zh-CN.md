@@ -127,8 +127,8 @@ nyx --screenshot out.png --view settings --settings-tab updates --size 1440x900 
 ### CI 与发布
 
 - `.github/workflows/build.yml`：向 `release` 分支推送时构建 `nyx-windows-x64.exe`、`nyx-macos-universal.zip`（内含 `Nyx.app`）、`nyx-linux-x64` 并上传为 workflow artifact。
-- `.github/workflows/prerelease.yml`：推送匹配 `*-alpha*` 或 `*-beta*` 的标签时校验 `Cargo.toml` 版本，并发布包含三个平台文件的 GitHub 预发布版。
-- Nyx 的稳定通道只接收正式版；测试通道额外接收预发布版。
+- `.github/workflows/release.yml`：推送版本标签（`v*` 或 `*.*.*`）时校验 `Cargo.toml` 版本、构建三个平台文件并发布 GitHub Release。正式版与 beta 标签发布为普通 release，alpha 标签归档为 pre-release。
+- Nyx 的稳定通道只接收正式版；测试通道额外接收 alpha 与 beta 版本。
 
 ### 项目结构
 

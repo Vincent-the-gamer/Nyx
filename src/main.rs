@@ -45,13 +45,22 @@ fn main() -> eframe::Result {
         println!("Nyx {APP_VERSION}");
         return Ok(());
     }
-    let (startup, size) = match parse_startup_args(&args) {
+    let (startup, size_override) = match parse_startup_args(&args) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("nyx: {e} (try --help)");
             std::process::exit(2);
         }
     };
+    let cfg = config::load_nyx_config();
+    let saved_placement = if startup.screenshot.is_none() && cfg.remember_window {
+        cfg.window_placement
+    } else {
+        None
+    };
+    let (width, height) = size_override
+        .or_else(|| saved_placement.map(|p| (p.width, p.height)))
+        .unwrap_or((config::DEFAULT_WINDOW_WIDTH, config::DEFAULT_WINDOW_HEIGHT));
 
     // One Nyx instance per profile: additional launches activate the existing window. The
     // guard lives until `run_native` returns so the lock covers the whole process lifetime.
@@ -72,17 +81,25 @@ fn main() -> eframe::Result {
     };
     omp::install_exit_cleanup();
 
-    let viewport = egui::ViewportBuilder::default()
+    let mut viewport = egui::ViewportBuilder::default()
         .with_title(app::base_window_title())
         .with_app_id("Nyx")
         .with_decorations(false)
-        .with_inner_size([size.0, size.1])
-        .with_min_inner_size([1024.0, 700.0])
+        .with_inner_size([width, height])
+        .with_min_inner_size([config::MIN_WINDOW_WIDTH, config::MIN_WINDOW_HEIGHT])
         .with_icon(Arc::new(make_icon()));
+    let mut centered = true;
+    if let Some(placement) = saved_placement {
+        viewport = viewport.with_position([placement.x, placement.y]);
+        if placement.maximized {
+            viewport = viewport.with_maximized(true);
+        }
+        centered = false;
+    }
 
     let options = eframe::NativeOptions {
         viewport,
-        centered: true,
+        centered,
         // Nyx translates clipboard shortcuts itself so copied files (not just text/images)
         // can be pasted into the composer as attachments or @mentions.
         clipboard_shortcuts: false,
@@ -100,9 +117,9 @@ fn main() -> eframe::Result {
     result
 }
 
-fn parse_startup_args(args: &[String]) -> Result<(app::StartupOptions, (f32, f32)), String> {
+fn parse_startup_args(args: &[String]) -> Result<(app::StartupOptions, Option<(f32, f32)>), String> {
     let mut startup = app::StartupOptions { screenshot_delay_ms: 2500, ..Default::default() };
-    let mut size = (1440.0_f32, 900.0_f32);
+    let mut size = None;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -141,10 +158,10 @@ fn parse_startup_args(args: &[String]) -> Result<(app::StartupOptions, (f32, f32
             "--size" => {
                 let raw = next("--size")?;
                 let (w, h) = raw.split_once('x').ok_or_else(|| format!("invalid --size `{raw}` (expected WIDTHxHEIGHT)"))?;
-                size = (
+                size = Some((
                     w.parse().map_err(|_| format!("invalid width in --size `{raw}`"))?,
                     h.parse().map_err(|_| format!("invalid height in --size `{raw}`"))?,
-                );
+                ));
             }
             other => return Err(format!("unknown argument `{other}`")),
         }
@@ -173,7 +190,7 @@ OPTIONS:
     --settings-tab <TAB>     Settings tab: general|omp|files|shortcuts|updates
     --lang <CODE>            Override UI language: en|zh-CN|zh-TW
     --delay-ms <N>           Delay before --screenshot capture (default 2500)
-    --size <WxH>             Initial inner window size (default 1440x900)
+    --size <WxH>             Initial inner window size (default 1440x900; overrides remembered size)
 "
     );
 }

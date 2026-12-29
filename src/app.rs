@@ -744,6 +744,8 @@ pub struct NyxApp {
     pub recording: crate::recording::RecordingController,
     pub quitting: bool,
     pub last_ctx: Option<egui::Context>,
+    /// Debounced write deadline for the remembered window placement.
+    pub window_save_at: Option<Instant>,
     pub startup_view_pending: bool,
     pub screenshot_path: Option<PathBuf>,
     pub screenshot_delay_ms: u64,
@@ -935,6 +937,7 @@ impl NyxApp {
             },
             quitting: false,
             last_ctx: None,
+            window_save_at: None,
             startup_view_pending: startup.view.is_some(),
             screenshot_path: startup.screenshot,
             screenshot_delay_ms: startup.screenshot_delay_ms,
@@ -1040,9 +1043,89 @@ impl NyxApp {
     }
 
     pub fn save_cfg(&mut self) {
-        if let Err(e) = save_nyx_config(&self.cfg) {
+        let result = save_nyx_config(&self.cfg);
+        self.window_save_at = None;
+        if let Err(e) = result {
             self.toast(format!("Could not save preferences: {e}"), ToastKind::Error);
         }
+    }
+
+    pub fn set_remember_window(&mut self, remember: bool) {
+        if self.cfg.remember_window == remember {
+            return;
+        }
+        self.cfg.remember_window = remember;
+        if !remember {
+            self.cfg.window_placement = None;
+        }
+        self.save_cfg();
+    }
+
+    fn schedule_window_save(&mut self, ctx: &egui::Context) {
+        let delay = Duration::from_millis(400);
+        self.window_save_at = Some(Instant::now() + delay);
+        ctx.request_repaint_after(delay);
+    }
+
+    fn flush_window_save(&mut self, ctx: &egui::Context) {
+        let Some(deadline) = self.window_save_at else { return; };
+        let now = Instant::now();
+        if now >= deadline {
+            self.save_cfg();
+        } else {
+            ctx.request_repaint_after(deadline - now);
+        }
+    }
+
+    fn track_window_placement(&mut self, ctx: &egui::Context) {
+        if !self.cfg.remember_window || self.screenshot_path.is_some() {
+            return;
+        }
+        let (inner, outer, minimized, maximized, fullscreen) = ctx.input(|i| {
+            let viewport = i.viewport();
+            (
+                viewport.inner_rect,
+                viewport.outer_rect,
+                viewport.minimized,
+                viewport.maximized,
+                viewport.fullscreen,
+            )
+        });
+        if minimized == Some(true) || fullscreen == Some(true) {
+            return;
+        }
+        if maximized == Some(true) {
+            if let Some(placement) = self.cfg.window_placement.as_mut() {
+                if !placement.maximized {
+                    placement.maximized = true;
+                    self.schedule_window_save(ctx);
+                }
+            }
+            self.flush_window_save(ctx);
+            return;
+        }
+        if maximized != Some(false) {
+            self.flush_window_save(ctx);
+            return;
+        }
+        let (Some(outer), Some(inner)) = (outer, inner) else {
+            self.flush_window_save(ctx);
+            return;
+        };
+        let placement = config::WindowPlacement {
+            x: outer.min.x,
+            y: outer.min.y,
+            width: inner.width(),
+            height: inner.height(),
+            maximized: false,
+        };
+        if let Some(placement) = placement.sanitized() {
+            if self.cfg.window_placement != Some(placement) {
+                self.cfg.window_placement = Some(placement);
+                self.schedule_window_save(ctx);
+            }
+        }
+        self.flush_window_save(ctx);
     }
 
     fn refresh_theme_if_changed(&mut self, ctx: &egui::Context) {
@@ -7324,6 +7407,13 @@ pub(crate) fn ellipsize_width(painter: &egui::Painter, text: &str, font: FontId,
     out
 }
 
+/// Tool-card summaries are painted with `layout_no_wrap`, so embedded newlines must be
+/// flattened before they reach the 44px header. Otherwise a multi-line shell command
+/// overflows the card and overlaps adjacent transcript content.
+fn collapse_whitespace(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn truncate_chars(s: &str, max: usize) -> String {
     let count = s.chars().count();
     if count <= max {
@@ -7377,8 +7467,9 @@ pub fn tool_summary(_name: &str, args_text: &str) -> String {
         if let Some(o) = v.as_object() {
             for key in ["command", "file_path", "filePath", "path", "pattern", "query", "description", "prompt", "objective", "skill"] {
                 if let Some(s) = o.get(key).and_then(Value::as_str) {
-                    if !s.trim().is_empty() {
-                        return truncate_chars(s.trim(), 84);
+                    let collapsed = collapse_whitespace(s);
+                    if !collapsed.is_empty() {
+                        return truncate_chars(&collapsed, 84);
                     }
                 }
             }
@@ -7634,6 +7725,9 @@ fn circle_stop(ui: &mut Ui, pal: &Palette, ctx: &egui::Context) -> egui::Respons
 
 impl Drop for NyxApp {
     fn drop(&mut self) {
+        if self.window_save_at.is_some() && self.cfg.remember_window && self.screenshot_path.is_none() {
+            let _ = save_nyx_config(&self.cfg);
+        }
         // Tears down every omp worker, stream and helper process before a possible
         // self-update helper replaces the executable and before the process exits.
         self.cancel_speech_setup();
@@ -7727,6 +7821,7 @@ impl eframe::App for NyxApp {
         // actions, second-instance signals and macOS Dock reopens must be handled here or
         // the hidden window can never ask eframe to show itself again.
         self.last_ctx = Some(ctx.clone());
+        self.flush_window_save(ctx);
         if crate::window_chrome::take_show_request() || crate::single_instance::take_show_request() {
             self.show_main_window(ctx);
         }
@@ -7738,6 +7833,7 @@ impl eframe::App for NyxApp {
         self.last_ctx = Some(ctx.clone());
         crate::window_chrome::install_dock_reopen_hook(&ctx);
         self.frame_no += 1;
+        self.track_window_placement(&ctx);
         if crate::single_instance::take_show_request() {
             self.show_main_window(&ctx);
         }
@@ -8343,6 +8439,17 @@ impl UiPalette for NyxApp {
 #[cfg(test)]
 mod window_title_tests {
     use super::*;
+
+    #[test]
+    fn tool_summary_collapses_multiline_commands() {
+        let args = r#"{"command":"cd ~/Library\nlaunchctl list | grep -i netdisk || true\npaths=(\n\"Application Scripts\"\n)"}"#;
+        let summary = tool_summary("bash", args);
+        assert_eq!(
+            summary,
+            "cd ~/Library launchctl list | grep -i netdisk || true paths=( \"Application Scripts\"…"
+        );
+        assert!(!summary.contains('\n'));
+    }
 
     #[test]
     fn nested_tool_log_scroll_area_honors_its_max_height() {

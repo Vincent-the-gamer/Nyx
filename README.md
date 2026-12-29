@@ -73,6 +73,8 @@ Chinese interface:
 | Settings | `Ctrl/⌘ + ,` |
 | Toggle sidebar | `Ctrl/⌘ + B` |
 | Chat / Sessions / Models / Usage | `Alt + 1 / 2 / 3 / 4` |
+| Search sessions | `Ctrl/⌘ + Shift + F` |
+| Find in config file editor | `Ctrl/⌘ + F` |
 | Agents / Workers / Integrations | `Alt + 5 / 6 / 7` |
 | Send (send key = Enter) | `Enter` (`Shift+Enter` newline) |
 | Send (send key = Ctrl+Enter) | `Ctrl/⌘ + Enter` |

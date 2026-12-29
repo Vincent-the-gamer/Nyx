@@ -76,6 +76,12 @@ pub struct SettingsState {
     pub file_loading: bool,
     pub file_error: Option<String>,
     pub file_saving: bool,
+    /// In-file search state for the raw omp config editor.
+    pub file_search_open: bool,
+    pub file_search_query: String,
+    pub file_search_index: usize,
+    pub file_search_focus: bool,
+    pub file_search_scroll: bool,
     pub omp_update_busy: bool,
     pub omp_update_status: Option<String>,
     pub omp_update_error: bool,
@@ -1919,6 +1925,22 @@ impl NyxApp {
                             self.settings.file_doc = None;
                             self.spawn_file_read(ctx, self.settings.file_name.clone());
                         }
+                        if icon_button(
+                            ui,
+                            Icon::Search,
+                            self.settings.file_search_open,
+                            true,
+                            tr(lang, "Search in file (Ctrl+F)", "在文件中搜索（Ctrl+F）", "在檔案中搜尋（Ctrl+F）"),
+                        )
+                        .clicked()
+                        {
+                            self.settings.file_search_open = !self.settings.file_search_open;
+                            self.settings.file_search_focus = self.settings.file_search_open;
+                            self.settings.file_search_scroll = true;
+                            if !self.settings.file_search_open {
+                                self.settings.file_search_index = 0;
+                            }
+                        }
                     });
                 });
                 ui.add_space(8.0);
@@ -1944,20 +1966,131 @@ impl NyxApp {
                     });
                     return;
                 }
+                let mut content = std::mem::take(&mut self.settings.file_content);
+                if self.settings.file_search_open {
+                    let mut query = self.settings.file_search_query.clone();
+                    let matches_before = find_search_matches(&content, &query);
+                    let mut changed = false;
+                    let mut nav = 0i32;
+                    let mut close = false;
+                    let search_id = egui::Id::unique("nyx-file-search-input");
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(11, 10, 18))
+                        .stroke(Stroke::new(1.0, pal.line))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin { left: 10, right: 8, top: 6, bottom: 4 })
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                widgets::icon(ui, Icon::Search, 14.0, pal.muted);
+                                let resp = ui.add(
+                                    TextEdit::singleline(&mut query)
+                                        .id(search_id)
+                                        .frame(egui::Frame::NONE)
+                                        .desired_width((ui.available_width() - 168.0).max(120.0))
+                                        .font(pal.body(12.8))
+                                        .hint_text(
+                                            RichText::new(tr(lang, "Find in file…", "在文件中查找…", "在檔案中尋找…"))
+                                                .size(12.6)
+                                                .color(pal.dim),
+                                        )
+                                        .text_color(pal.text),
+                                );
+                                if self.settings.file_search_focus {
+                                    resp.request_focus();
+                                    self.settings.file_search_focus = false;
+                                }
+                                if resp.changed() {
+                                    changed = true;
+                                }
+                                let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
+                                if enter_pressed && (resp.has_focus() || resp.lost_focus()) {
+                                    nav = if ui.input(|i| i.modifiers.shift) { -1 } else { 1 };
+                                    if resp.lost_focus() {
+                                        ui.memory_mut(|mem| mem.request_focus(search_id));
+                                    }
+                                }
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    if icon_button(ui, Icon::X, false, true, tr(lang, "Close search", "关闭搜索", "關閉搜尋")).clicked() {
+                                        close = true;
+                                    }
+                                    if icon_button(ui, Icon::ArrowDown, false, !matches_before.is_empty(), tr(lang, "Next match", "下一个匹配", "下一個符合")).clicked() {
+                                        nav = 1;
+                                    }
+                                    if icon_button(ui, Icon::ArrowUp, false, !matches_before.is_empty(), tr(lang, "Previous match", "上一个匹配", "上一個符合")).clicked() {
+                                        nav = -1;
+                                    }
+                                    let count_label = if query.trim().is_empty() {
+                                        tr(lang, "Find in file", "在文件中查找", "在檔案中尋找").to_string()
+                                    } else if matches_before.is_empty() {
+                                        tr(lang, "No matches", "无匹配", "沒有符合").to_string()
+                                    } else {
+                                        let idx = self.settings.file_search_index.min(matches_before.len() - 1) + 1;
+                                        format!("{idx} / {}", matches_before.len())
+                                    };
+                                    let count_color = if !query.trim().is_empty() && matches_before.is_empty() {
+                                        pal.amber
+                                    } else {
+                                        pal.muted
+                                    };
+                                    ui.add(egui::Label::new(RichText::new(count_label).font(pal.mono(10.8)).color(count_color)));
+                                });
+                            });
+                        });
+                    if close {
+                        self.settings.file_search_open = false;
+                        self.settings.file_search_focus = false;
+                        self.settings.file_search_index = 0;
+                    }
+                    if changed {
+                        self.settings.file_search_query = query;
+                        self.settings.file_search_index = 0;
+                        self.settings.file_search_scroll = true;
+                    }
+                    let matches_after = find_search_matches(&content, &self.settings.file_search_query);
+                    if nav != 0 && !matches_after.is_empty() {
+                        let len = matches_after.len();
+                        let cur = self.settings.file_search_index.min(len - 1);
+                        self.settings.file_search_index = if nav > 0 { (cur + 1) % len } else { (cur + len - 1) % len };
+                        self.settings.file_search_scroll = true;
+                    } else if matches_after.is_empty() {
+                        self.settings.file_search_index = 0;
+                    } else if self.settings.file_search_index >= matches_after.len() {
+                        self.settings.file_search_index = matches_after.len() - 1;
+                    }
+                    if self.modal.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)) {
+                        self.settings.file_search_open = false;
+                        self.settings.file_search_focus = false;
+                        self.settings.file_search_index = 0;
+                    }
+                    ui.add_space(6.0);
+                }
                 ui.add_space(2.0);
                 let max_h = (ui.available_height() - 12.0).max(120.0);
-                let mut content = std::mem::take(&mut self.settings.file_content);
                 let line_h = 19.0;
                 let syntax = crate::syntax::from_filename(&self.settings.file_name);
                 let gutter_w = 56.0;
                 let text_pad = 14.0;
                 let file_salt = self.settings.file_name.clone();
                 let file_rev = self.settings.file_rev;
+                let search_query = self.settings.file_search_query.clone();
+                let search_index = self.settings.file_search_index;
+                let search_active = self.settings.file_search_open && !search_query.trim().is_empty();
+                let scroll_to_match = self.settings.file_search_scroll && search_active;
+                self.settings.file_search_scroll = false;
                 // Soft-wrap long lines to the available width. Wrapping is per visual row, while
                 // the gutter still numbers logical lines using the laid-out galley below.
                 let mut editor_galley: Option<(std::sync::Arc<egui::Galley>, Pos2)> = None;
                 let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
-                    let mut job = crate::syntax::highlight(buf.as_str(), syntax, pal.mono(12.8), line_h, &pal);
+                    let text = buf.as_str();
+                    let mut job = crate::syntax::highlight(text, syntax, pal.mono(12.8), line_h, &pal);
+                    if search_active {
+                        let matches = find_search_matches(text, &search_query);
+                        if !matches.is_empty() {
+                            let current = search_index.min(matches.len() - 1);
+                            apply_search_highlights(&mut job, text, &matches, Some(current), &pal);
+                        }
+                    }
                     job.wrap.max_width = wrap_width.max(120.0);
                     job.wrap.break_anywhere = true;
                     ui.fonts_mut(|f| f.layout_job(job))
@@ -1994,6 +2127,21 @@ impl NyxApp {
                                                 .desired_width(text_w)
                                                 .layouter(&mut layouter)
                                                 .show(ui);
+                                            if scroll_to_match {
+                                                let live_matches = find_search_matches(&content, &search_query);
+                                                if !live_matches.is_empty() {
+                                                    let current = search_index.min(live_matches.len() - 1);
+                                                    let (start, _) = live_matches[current];
+                                                    let char_pos = content[..start.min(content.len())].chars().count();
+                                                    let caret = edit.galley.pos_from_cursor(egui::text::CCursor::new(char_pos));
+                                                    let target = egui::Rect::from_min_size(
+                                                        edit.galley_pos + caret.min.to_vec2(),
+                                                        caret.size(),
+                                                    )
+                                                    .expand2(egui::vec2(0.0, 24.0));
+                                                    ui.scroll_to_rect(target, Some(Align::Center));
+                                                }
+                                            }
                                             editor_galley = Some((edit.galley.clone(), edit.galley_pos));
                                         },
                                     );
@@ -2373,6 +2521,65 @@ fn json_field_button(ui: &mut Ui, pal: &Palette, label: &str, open: bool, enable
     resp
 }
 
+fn find_search_matches(text: &str, query: &str) -> Vec<(usize, usize)> {
+    let needle = query.trim();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let haystack = text.to_ascii_lowercase();
+    let needle = needle.to_ascii_lowercase();
+    haystack
+        .match_indices(&needle)
+        .map(|(start, matched)| (start, start + matched.len()))
+        .collect()
+}
+
+fn apply_search_highlights(
+    job: &mut egui::text::LayoutJob,
+    text: &str,
+    matches: &[(usize, usize)],
+    current: Option<usize>,
+    pal: &Palette,
+) {
+    if matches.is_empty() {
+        return;
+    }
+    let wrap = job.wrap;
+    let mut out = egui::text::LayoutJob { wrap, ..Default::default() };
+    for section in &job.sections {
+        let start = section.byte_range.start.0.min(text.len());
+        let end = section.byte_range.end.0.min(text.len());
+        if start >= end {
+            continue;
+        }
+        let mut pos = start;
+        for (match_index, &(match_start, match_end)) in matches.iter().enumerate() {
+            let (match_start, match_end) = (match_start.min(text.len()), match_end.min(text.len()));
+            if match_end <= pos || match_start >= end {
+                continue;
+            }
+            let from = match_start.max(pos);
+            let to = match_end.min(end);
+            if from > pos {
+                out.append(&text[pos..from], 0.0, section.format.clone());
+            }
+            let mut format = section.format.clone();
+            if current == Some(match_index) {
+                format.background = pal.amber;
+                format.color = Color32::from_rgb(20, 18, 28);
+            } else {
+                format.background = alpha(pal.amber, 70);
+            }
+            out.append(&text[from..to], 0.0, format);
+            pos = to;
+        }
+        if pos < end {
+            out.append(&text[pos..end], 0.0, section.format.clone());
+        }
+    }
+    *job = out;
+}
+
 fn truncate_str(s: &str, max: usize) -> String {
     let count = s.chars().count();
     if count <= max {
@@ -2386,7 +2593,9 @@ fn truncate_str(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::split_cli_args;
+    use super::{apply_search_highlights, find_search_matches, split_cli_args};
+    use crate::theme::Palette;
+    use eframe::egui::text::{LayoutJob, TextFormat};
 
     #[test]
     fn cli_args_preserve_quotes_and_escapes() {
@@ -2398,5 +2607,31 @@ mod tests {
         assert_eq!(split_cli_args("share 'hello world'").unwrap(), vec!["share", "hello world"]);
         assert!(split_cli_args("share 'unclosed").is_err());
         assert!(split_cli_args("   ").is_err());
+    }
+
+    #[test]
+    fn finds_search_matches_case_insensitively() {
+        let text = "model: Foo\nmodel: foo\nother: model";
+        let matches = find_search_matches(text, "MODEL");
+        assert_eq!(matches.len(), 3);
+        assert_eq!(&text[matches[0].0..matches[0].1], "model");
+        assert_eq!(&text[matches[1].0..matches[1].1], "model");
+        assert!(find_search_matches(text, "  ").is_empty());
+    }
+
+    #[test]
+    fn search_highlight_splits_existing_syntax_sections() {
+        let pal = Palette::new("violet", "plain");
+        let text = "model: Foo\nmodel: foo";
+        let mut job = LayoutJob::default();
+        job.append(text, 0.0, TextFormat::default());
+        let matches = find_search_matches(text, "model");
+        apply_search_highlights(&mut job, text, &matches, Some(1), &pal);
+        assert_eq!(job.text, text);
+        assert!(job.sections.iter().any(|s| s.format.background == pal.amber));
+        assert!(job
+            .sections
+            .iter()
+            .any(|s| s.format.background == crate::theme::alpha(pal.amber, 70)));
     }
 }

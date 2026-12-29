@@ -3,7 +3,7 @@ use crate::i18n::{tr, Lang};
 use crate::omp::{self, run_command, RunOutput};
 use crate::protocol::now_ms;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -43,6 +43,9 @@ pub struct BootstrapDefaults {
     pub cache_warming: String,
     pub plan_on_startup: bool,
     pub predictions: bool,
+    /// Config keys reported by `omp config list --json` for the active omp version.
+    pub config_keys: HashSet<String>,
+    pub config_known: bool,
 }
 
 impl Default for BootstrapDefaults {
@@ -60,6 +63,8 @@ impl Default for BootstrapDefaults {
             cache_warming: "off".into(),
             plan_on_startup: false,
             predictions: true,
+            config_keys: HashSet::new(),
+            config_known: false,
         }
     }
 }
@@ -87,6 +92,8 @@ pub fn apply_omp_display_usage(parsed: &Value, out: &mut BootstrapDefaults) {
 
 /// Copy omp bootstrap-relevant settings from a `config list --json` document.
 pub fn apply_omp_bootstrap_fields(parsed: &Value, out: &mut BootstrapDefaults) {
+    out.config_keys = crate::omp_caps::config_keys_from_value(parsed);
+    out.config_known = true;
     apply_omp_display_usage(parsed, out);
     if let Some(mode) = parsed
         .get("tools.approvalMode")
@@ -262,6 +269,8 @@ pub struct CustomProviderModel {
     pub max_tokens: u64,
     pub reasoning: bool,
     pub vision: bool,
+    pub audio: bool,
+    pub video: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -320,7 +329,17 @@ fn custom_provider_yaml(cfg: &CustomProviderConfig) -> Vec<String> {
         out.push(format!("      - id: {}", quote(m.id.trim())));
         out.push(format!("        name: {}", quote(m.id.trim())));
         out.push(format!("        reasoning: {}", m.reasoning));
-        out.push(format!("        input: [{}]", if m.vision { "text, image" } else { "text" }));
+        let mut inputs = vec!["text"];
+        if m.vision {
+            inputs.push("image");
+        }
+        if m.audio {
+            inputs.push("audio");
+        }
+        if m.video {
+            inputs.push("video");
+        }
+        out.push(format!("        input: [{}]", inputs.join(", ")));
         out.push("        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }".into());
         out.push(format!("        contextWindow: {}", m.context_window));
         out.push(format!("        maxTokens: {}", m.max_tokens));
@@ -451,6 +470,8 @@ pub struct ModelInfo {
     pub reasoning: bool,
     pub context_window: Option<u64>,
     pub image: bool,
+    pub audio: bool,
+    pub video: bool,
     pub thinking_levels: Vec<String>,
 }
 
@@ -500,18 +521,21 @@ pub fn load_models(omp: &str) -> Result<Catalog, String> {
                             .collect()
                     })
                     .unwrap_or_default();
-                let image = m
-                    .get("input")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().any(|x| x.as_str() == Some("image")))
-                    .unwrap_or(false);
+                let inputs = m.get("input").and_then(Value::as_array);
+                let has_input = |wanted: &str| {
+                    inputs
+                        .map(|a| a.iter().any(|x| x.as_str() == Some(wanted)))
+                        .unwrap_or(false)
+                };
                 models.push(ModelInfo {
                     provider,
                     id: m.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
                     name: m.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
                     reasoning: m.get("reasoning").and_then(Value::as_bool).unwrap_or(false),
                     context_window: m.get("contextWindow").and_then(Value::as_u64),
-                    image,
+                    image: has_input("image"),
+                    audio: has_input("audio"),
+                    video: has_input("video"),
                     thinking_levels,
                 });
             }
@@ -672,6 +696,8 @@ pub struct ApprovalRecord {
     pub request_reason: Option<String>,
     pub approved: Option<bool>,
     pub resolve_reason: Option<String>,
+    /// omp 19.8.16+: `"extension"` when resolved through an extension, `"local"` otherwise.
+    pub resolved_by: Option<String>,
 }
 
 /// Read omp's persisted tool-approval audit entries (`tool_approval_requested` /
@@ -706,6 +732,7 @@ pub fn read_session_approvals(path: &Path) -> Vec<ApprovalRecord> {
                     request_reason: None,
                     approved: None,
                     resolve_reason: None,
+                    resolved_by: None,
                 },
             );
         }
@@ -730,6 +757,11 @@ pub fn read_session_approvals(path: &Path) -> Vec<ApprovalRecord> {
                 .get("reason")
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
+                .map(str::to_string);
+            rec.resolved_by = data
+                .get("by")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
                 .map(str::to_string);
         }
     }
@@ -1142,7 +1174,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("nyx-approvals-{}.jsonl", std::process::id()));
         let body = [
             r#"{"type":"custom","id":"r1","customType":"tool_approval_requested","data":{"toolCallId":"call_1","toolName":"bash","approvalMode":"always-ask","reason":"needs shell access","requestedAt":"2026-01-01T00:00:00.000Z"}}"#,
-            r#"{"type":"custom","id":"r2","customType":"tool_approval_resolved","data":{"toolCallId":"call_1","toolName":"bash","approved":true,"reason":"Approved once","resolvedAt":"2026-01-01T00:00:02.000Z"}}"#,
+            r#"{"type":"custom","id":"r2","customType":"tool_approval_resolved","data":{"toolCallId":"call_1","toolName":"bash","approved":true,"reason":"Approved once","by":"extension","resolvedAt":"2026-01-01T00:00:02.000Z"}}"#,
             r#"{"type":"custom","id":"r3","customType":"tool_approval_requested","data":{"toolCallId":"call_2","toolName":"edit","approvalMode":"write"}}"#,
         ]
         .join("\n");
@@ -1156,6 +1188,7 @@ mod tests {
         assert_eq!(records[0].request_reason.as_deref(), Some("needs shell access"));
         assert_eq!(records[0].approved, Some(true));
         assert_eq!(records[0].resolve_reason.as_deref(), Some("Approved once"));
+        assert_eq!(records[0].resolved_by.as_deref(), Some("extension"));
         assert_eq!(records[1].tool_call_id, "call_2");
         assert_eq!(records[1].approved, None);
     }
@@ -1182,6 +1215,9 @@ mod tests {
         assert!(defaults.stt_enabled);
         assert_eq!(defaults.approval_mode.as_deref(), Some("always-ask"));
         assert!(!defaults.predictions);
+        assert!(defaults.config_known);
+        assert!(defaults.config_keys.contains("stt.enabled"));
+        assert!(!defaults.config_keys.contains("btw.ternActions"));
     }
 
     #[test]
@@ -1245,12 +1281,14 @@ mod tests {
                 max_tokens: 8192,
                 reasoning: true,
                 vision: true,
+                audio: true,
+                video: true,
             }],
         };
         let updated = insert_custom_provider_yaml(existing, &cfg).unwrap();
         assert!(updated.starts_with("# keep me\nproviders:\n  existing:\n"));
         assert!(updated.contains("  my-gateway:\n    baseUrl: \"https://gateway.example/v1\"\n    api: openai-completions\n    apiKey: \"secret\\\"key\"\n"));
-        assert!(updated.contains("      - id: \"demo-model\"\n        name: \"demo-model\"\n        reasoning: true\n        input: [text, image]\n"));
+        assert!(updated.contains("      - id: \"demo-model\"\n        name: \"demo-model\"\n        reasoning: true\n        input: [text, image, audio, video]\n"));
         assert!(updated.contains("        contextWindow: 128000\n        maxTokens: 8192\n\n# trailing comment\nother:\n"));
         assert!(insert_custom_provider_yaml(&updated, &cfg).unwrap_err().contains("already exists"));
     }
@@ -1269,6 +1307,8 @@ mod tests {
                 max_tokens: 16384,
                 reasoning: false,
                 vision: false,
+                audio: false,
+                video: false,
             }],
         };
         let updated = insert_custom_provider_yaml("models:\n  x: 1\n", &cfg).unwrap();

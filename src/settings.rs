@@ -513,7 +513,7 @@ impl NyxApp {
                         );
                     });
 
-                    {
+                    if self.omp_supports_config("stt.enabled") {
                         if !self.settings.model_dir_has_focus
                             && self.settings.model_dir_draft != self.cfg.model_dir
                         {

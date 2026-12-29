@@ -77,6 +77,8 @@ pub struct Usage {
     pub output: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    /// omp 19.8.16+: the provider omitted the cache-read count; zero is not a miss.
+    pub cache_read_missing: bool,
     pub cost: f64,
     pub total: u64,
 }
@@ -95,6 +97,7 @@ impl Usage {
             output: num("output"),
             cache_read: num("cacheRead"),
             cache_write: num("cacheWrite"),
+            cache_read_missing: obj.get("cacheReadMissing").and_then(Value::as_bool).unwrap_or(false),
             cost,
             total: num("totalTokens"),
         })
@@ -913,6 +916,9 @@ impl ChatState {
     /// Session-wide prompt-cache hit rate using omp's cache_hit formula.
     pub fn session_cache_rate(&self) -> Option<f32> {
         let t = self.session_stats.as_ref()?.get("tokens")?;
+        if t.get("cacheReadMissing").and_then(Value::as_bool).unwrap_or(false) {
+            return None;
+        }
         let input = t.get("input").and_then(Value::as_u64).unwrap_or(0);
         let cache_read = t.get("cacheRead").and_then(Value::as_u64).unwrap_or(0);
         let cache_write = t.get("cacheWrite").and_then(Value::as_u64).unwrap_or(0);
@@ -932,6 +938,9 @@ impl ChatState {
                 continue;
             }
             let Some(u) = &msg.usage else { continue };
+            if u.cache_read_missing {
+                return None;
+            }
             let denom = u.cache_read + u.cache_write + u.input;
             if denom > 0 {
                 return Some((u.cache_read as f32 / denom as f32) * 100.0);
@@ -1896,7 +1905,7 @@ mod tests {
     fn cache_rate_matches_omp_cache_hit_formula() {
         let mut chat = ChatState::default();
         let mut msg = Message::assistant("a1".into(), 0);
-        msg.usage = Some(Usage { input: 0, output: 120, cache_read: 1000, cache_write: 0, cost: 0.01, total: 1120 });
+        msg.usage = Some(Usage { input: 0, output: 120, cache_read: 1000, cache_write: 0, cache_read_missing: false, cost: 0.01, total: 1120 });
         chat.messages.push(msg);
         assert_eq!(chat.last_reply_cache_rate(), Some(100.0));
     }
@@ -2013,6 +2022,39 @@ mod tests {
             _ => panic!("expected tool block"),
         }
         assert!(chat.pending_tool_approvals.is_empty());
+    }
+
+    #[test]
+    fn missing_cache_read_is_not_treated_as_zero() {
+        let usage = Usage::from_value(&json!({
+            "input": 100,
+            "output": 20,
+            "cacheRead": 0,
+            "cacheWrite": 10,
+            "cacheReadMissing": true,
+            "cost": 0.01,
+            "totalTokens": 130
+        }))
+        .expect("usage");
+        assert!(usage.cache_read_missing);
+        let mut chat = ChatState::default();
+        let mut msg = Message::assistant("a1".into(), 0);
+        msg.usage = Some(usage);
+        chat.messages.push(msg);
+        assert_eq!(chat.last_reply_cache_rate(), None);
+
+        let known = Usage::from_value(&json!({
+            "input": 100,
+            "output": 20,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": 0.01,
+            "totalTokens": 120
+        }))
+        .expect("usage");
+        assert!(!known.cache_read_missing);
+        chat.messages[0].usage = Some(known);
+        assert_eq!(chat.last_reply_cache_rate(), Some(0.0));
     }
 
     #[test]

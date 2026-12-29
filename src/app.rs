@@ -6,6 +6,7 @@ use crate::config::{self, git_branch, load_nyx_config, save_nyx_config, NyxConfi
 use crate::i18n::{approval_label, tr, thinking_label, Lang};
 use crate::markdown;
 use crate::omp::{OmpSession, SpawnOptions};
+use crate::omp_caps::OmpCapabilities;
 use crate::protocol::{
     self, build_history, goal_objective, now_ms, parse_model, ChatState, Message, ModelRef,
     Role, ToolBlock, ToolStatus,
@@ -453,6 +454,8 @@ pub struct CustomProviderModal {
     pub max_tokens: String,
     pub reasoning: bool,
     pub vision: bool,
+    pub audio: bool,
+    pub video: bool,
     pub error: Option<String>,
 }
 
@@ -469,6 +472,8 @@ impl Default for CustomProviderModal {
             max_tokens: "8192".into(),
             reasoning: false,
             vision: false,
+            audio: false,
+            video: false,
             error: None,
         }
     }
@@ -636,6 +641,7 @@ pub struct NyxApp {
     pub omp: String,
     pub agent_dir: PathBuf,
     pub omp_version: Option<String>,
+    pub omp_caps: OmpCapabilities,
     pub defaults: BootstrapDefaults,
     pub session: Option<Arc<OmpSession>>,
     pub session_id: Option<String>,
@@ -833,6 +839,7 @@ impl NyxApp {
             omp: omp_bin.clone(),
             agent_dir,
             omp_version: version,
+            omp_caps: OmpCapabilities::default(),
             defaults,
             session: None,
             session_id: None,
@@ -1817,6 +1824,20 @@ impl NyxApp {
         })
     }
 
+    /// Recompute version/config-gated omp capabilities after bootstrap or an omp path change.
+    pub fn refresh_omp_caps(&mut self) {
+        self.omp_caps = OmpCapabilities::from_parts(
+            self.omp_version.as_deref(),
+            &self.defaults.config_keys,
+            self.defaults.config_known,
+        );
+    }
+
+    /// True when the active omp config schema contains `key` (or is not loaded yet).
+    pub fn omp_supports_config(&self, key: &str) -> bool {
+        self.omp_caps.supports_config(key)
+    }
+
     fn handle_bg_event(&mut self, ctx: &egui::Context, ev: BgEvent) {
         match ev {
             BgEvent::Bootstrap { omp, agent_dir, version, defaults } => {
@@ -1825,6 +1846,7 @@ impl NyxApp {
                 self.agent_dir = agent_dir;
                 self.omp_version = version;
                 self.defaults = defaults;
+                self.refresh_omp_caps();
                 if agent_dir_changed {
                     // The startup scan may have used `~/.omp/agent` before `omp config path`
                     // resolved a custom agent directory (or before NYX_HOME overrides).
@@ -2067,8 +2089,18 @@ impl NyxApp {
                 self.settings.omp_enums = enums;
                 match (all, global) {
                     (Ok(all), Ok(global)) => {
-                        crate::backend::apply_omp_bootstrap_fields(&all, &mut self.defaults);
+                        // Rebuild from defaults so switching to an older omp drops settings
+                        // whose config keys do not exist in that version.
+                        let mut fresh = BootstrapDefaults::default();
+                        crate::backend::apply_omp_bootstrap_fields(&all, &mut fresh);
+                        self.defaults = fresh;
+                        self.refresh_omp_caps();
                         self.chat.dictation_available = self.defaults.stt_enabled;
+                        self.chat.computer_active = self.defaults.computer_enabled;
+                        self.chat.extended_context = self.defaults.extended_context;
+                        self.chat.auto_retry = self.defaults.auto_retry;
+                        self.chat.cache_warming = self.defaults.cache_warming.clone();
+                        self.chat.plan_mode = self.defaults.plan_on_startup;
                         self.settings.omp_all = all
                             .as_object()
                             .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
@@ -2192,7 +2224,13 @@ impl NyxApp {
                 self.recording.set_omp(omp);
                 self.agent_dir = agent_dir;
                 self.omp_version = version;
+                // A different omp binary may expose a different config schema and feature set.
+                self.defaults = BootstrapDefaults::default();
+                self.refresh_omp_caps();
                 self.settings.omp_loaded = false;
+                self.settings.omp_all.clear();
+                self.settings.omp_global.clear();
+                self.settings.omp_rows.clear();
                 self.models.catalog = None;
                 // A Files-tab read may have raced ahead of `omp config path` on cold start;
                 // drop that doc and re-read against the now-known agent directory.
@@ -2207,6 +2245,7 @@ impl NyxApp {
                     }
                 }
                 self.spawn_sessions(ctx);
+                self.spawn_omp_config(ctx);
             }
             BgEvent::UpdateCheck { channel, result } => {
                 if channel != self.update.channel {
@@ -5422,7 +5461,7 @@ impl NyxApp {
                                 if u.total > 0 || u.input > 0 || u.output > 0 {
                                     parts.push(format!("↑ {} · ↓ {}", format_compact(u.input), format_compact(u.output)));
                                 }
-                                if u.cache_read > 0 || u.cache_write > 0 {
+                                if !u.cache_read_missing && (u.cache_read > 0 || u.cache_write > 0) {
                                     parts.push(format!(
                                         "cache {}{}",
                                         format_compact(u.cache_read),
@@ -6387,7 +6426,8 @@ impl NyxApp {
                             if icon_button(ui, Icon::Paperclip, self.file_dialog_open, can_attach && !self.file_dialog_open, attach_tip).clicked() {
                                 self.open_attachment_picker(ctx);
                             }
-                            let dictation_available = self.stt_enabled();
+                            let dictation_supported = self.omp_supports_config("stt.enabled");
+                            let dictation_available = dictation_supported && self.stt_enabled();
                             let dict_tip = if self.dictation.transcribing {
                                 tr(lang, "Transcribing dictation…", "正在转写听写内容…", "正在轉寫聽寫內容…")
                             } else if self.dictation.model_setup_active {
@@ -6404,7 +6444,9 @@ impl NyxApp {
                                 tr(lang, "Enable speech-to-text and start dictation", "启用语音输入并开始听写", "啟用語音輸入並開始聽寫")
                             };
                             let mic_busy = self.dictation.active || self.dictation.starting || self.dictation.transcribing || self.pending_voice_start;
-                            if icon_button(ui, Icon::Mic, mic_busy, can_attach && !self.live.active && !self.dictation.transcribing, dict_tip).clicked() {
+                            if dictation_supported
+                                && icon_button(ui, Icon::Mic, mic_busy, can_attach && !self.live.active && !self.dictation.transcribing, dict_tip).clicked()
+                            {
                                 self.start_voice_input(ctx);
                             }
                             let live_on = self.live.active || self.live.starting;
@@ -6920,6 +6962,7 @@ impl NyxApp {
 
     fn maybe_request_prediction(&mut self, ctx: &egui::Context) {
         if !self.defaults.predictions
+            || !self.omp_supports_config("composer.predictions")
             || self.session.is_none()
             || self.chat.closed
             || self.chat.streaming
@@ -8185,10 +8228,12 @@ fn attach_session_approvals(messages: &mut [Message], session_file: Option<&str>
             let Some(record) = records.iter().find(|r| r.tool_call_id == tool.id) else { continue };
             let Some(approved) = record.approved else { continue };
             let outcome = if approved { protocol::ApprovalOutcome::Approved } else { protocol::ApprovalOutcome::Denied };
-            let result = if approved {
-                tr(lang, "Approved", "已批准", "已核准")
-            } else {
-                tr(lang, "Denied", "已拒绝", "已拒絕")
+            let by_extension = record.resolved_by.as_deref() == Some("extension");
+            let result = match (approved, by_extension) {
+                (true, true) => tr(lang, "Approved by extension", "已由扩展批准", "已由擴充核准"),
+                (false, true) => tr(lang, "Denied by extension", "已由扩展拒绝", "已由擴充拒絕"),
+                (true, false) => tr(lang, "Approved", "已批准", "已核准"),
+                (false, false) => tr(lang, "Denied", "已拒绝", "已拒絕"),
             };
             tool.approval = Some(Box::new(protocol::ToolApproval {
                 tool_name: record.tool_name.clone(),

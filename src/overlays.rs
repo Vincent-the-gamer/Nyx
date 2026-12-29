@@ -395,16 +395,17 @@ impl NyxApp {
                                 {
                                     pick_menu = Some(MenuAction::AbortRestoreQueue);
                                 }
-                                if pop_option(
-                                    ui,
-                                    &pal,
-                                    if self.chat.extended_context { Icon::Check } else { Icon::Plan },
-                                    tr(lang, "Extended context", "扩展上下文", "擴展上下文"),
-                                    if self.chat.extended_context { tr(lang, "On", "开", "開") } else { tr(lang, "Off", "关", "關") },
-                                    self.chat.extended_context,
-                                    w,
-                                )
-                                .clicked()
+                                if self.omp_supports_config("extendedContext")
+                                    && pop_option(
+                                        ui,
+                                        &pal,
+                                        if self.chat.extended_context { Icon::Check } else { Icon::Plan },
+                                        tr(lang, "Extended context", "扩展上下文", "擴展上下文"),
+                                        if self.chat.extended_context { tr(lang, "On", "开", "開") } else { tr(lang, "Off", "关", "關") },
+                                        self.chat.extended_context,
+                                        w,
+                                    )
+                                    .clicked()
                                 {
                                     pick_menu = Some(MenuAction::ExtendedContextToggle);
                                 }
@@ -421,16 +422,17 @@ impl NyxApp {
                                 {
                                     pick_menu = Some(MenuAction::AutoCompactionToggle);
                                 }
-                                if pop_option(
-                                    ui,
-                                    &pal,
-                                    if self.chat.auto_retry { Icon::Check } else { Icon::Refresh },
-                                    tr(lang, "Auto-retry", "自动重试", "自動重試"),
-                                    if self.chat.auto_retry { tr(lang, "On", "开", "開") } else { tr(lang, "Off", "关", "關") },
-                                    self.chat.auto_retry,
-                                    w,
-                                )
-                                .clicked()
+                                if self.omp_supports_config("retry.enabled")
+                                    && pop_option(
+                                        ui,
+                                        &pal,
+                                        if self.chat.auto_retry { Icon::Check } else { Icon::Refresh },
+                                        tr(lang, "Auto-retry", "自动重试", "自動重試"),
+                                        if self.chat.auto_retry { tr(lang, "On", "开", "開") } else { tr(lang, "Off", "关", "關") },
+                                        self.chat.auto_retry,
+                                        w,
+                                    )
+                                    .clicked()
                                 {
                                     pick_menu = Some(MenuAction::AutoRetryToggle);
                                 }
@@ -453,20 +455,21 @@ impl NyxApp {
                                     pick_menu = Some(MenuAction::SlowToggle);
                                 }
                                 let cw = self.chat.cache_warming.as_str();
-                                if pop_option(
-                                    ui,
-                                    &pal,
-                                    Icon::Bolt,
-                                    tr(lang, "Cache warming", "缓存预热", "快取預熱"),
-                                    match cw {
-                                        "streaming" => tr(lang, "Streaming · press to cycle", "流式 · 点击切换", "串流 · 點擊切換"),
-                                        "idle" => tr(lang, "Idle · press to cycle", "空闲 · 点击切换", "閒置 · 點擊切換"),
-                                        _ => tr(lang, "Off · press to cycle", "关 · 点击切换", "關 · 點擊切換"),
-                                    },
-                                    cw != "off",
-                                    w,
-                                )
-                                .clicked()
+                                if self.omp_supports_config("providers.cacheWarming")
+                                    && pop_option(
+                                        ui,
+                                        &pal,
+                                        Icon::Bolt,
+                                        tr(lang, "Cache warming", "缓存预热", "快取預熱"),
+                                        match cw {
+                                            "streaming" => tr(lang, "Streaming · press to cycle", "流式 · 点击切换", "串流 · 點擊切換"),
+                                            "idle" => tr(lang, "Idle · press to cycle", "空闲 · 点击切换", "閒置 · 點擊切換"),
+                                            _ => tr(lang, "Off · press to cycle", "关 · 点击切换", "關 · 點擊切換"),
+                                        },
+                                        cw != "off",
+                                        w,
+                                    )
+                                    .clicked()
                                 {
                                     pick_menu = Some(MenuAction::CacheWarmingCycle);
                                 }
@@ -1061,6 +1064,7 @@ impl NyxApp {
         let mut ui_stop_session = false;
         let mut run_palette: Option<PaletteAction> = None;
         let mut open_url: Option<String> = None;
+        let supports_custom_video = self.omp_caps.custom_model_video_input();
 
         // Width and title by variant.
         let (modal_w, pad): (f32, f32) = match &modal {
@@ -1372,6 +1376,20 @@ impl NyxApp {
                                         let _ = switch(ui, &mut m.vision, true);
                                     });
                                 });
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::Label::new(RichText::new(tr(lang, "Audio input", "支持音频输入", "支援音訊輸入")).size(11.5).color(pal.muted)));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let _ = switch(ui, &mut m.audio, true);
+                                    });
+                                });
+                                if supports_custom_video {
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::Label::new(RichText::new(tr(lang, "Video input", "支持视频输入", "支援影片輸入")).size(11.5).color(pal.muted)));
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            let _ = switch(ui, &mut m.video, true);
+                                        });
+                                    });
+                                }
                             });
                         if let Some(e) = &m.error {
                             ui.add_space(6.0);
@@ -1405,6 +1423,8 @@ impl NyxApp {
                                             max_tokens: m.max_tokens.trim().parse().unwrap_or(0),
                                             reasoning: m.reasoning,
                                             vision: m.vision,
+                                            audio: m.audio,
+                                            video: supports_custom_video && m.video,
                                         })
                                         .collect();
                                     let err = if id.is_empty() {

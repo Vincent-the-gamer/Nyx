@@ -757,7 +757,7 @@ impl NyxApp {
                     ui.available_width(),
                 );
                 ui.add_space(10.0);
-                report_section(ui, &pal, lang, usage.as_ref());
+                report_section(ui, &pal, lang, usage.as_ref(), self.omp_caps.usage_credits());
 
                 ui.add_space(18.0);
                 ui.horizontal(|ui| {
@@ -1034,9 +1034,19 @@ fn model_row(ui: &mut Ui, pal: &Palette, lang: Lang, m: &ModelInfo, selected: bo
             pal.accent2,
         ));
     }
+    let mut media: Vec<&str> = Vec::new();
     if m.image {
+        media.push("image");
+    }
+    if m.audio {
+        media.push("audio");
+    }
+    if m.video {
+        media.push("video");
+    }
+    if !media.is_empty() {
         badges.push((
-            ui.painter().layout_no_wrap("image".to_string(), FontId::new(10.0, egui::FontFamily::Proportional), pal.blue),
+            ui.painter().layout_no_wrap(media.join("+"), FontId::new(10.0, egui::FontFamily::Proportional), pal.blue),
             pal.blue,
         ));
     }
@@ -1333,7 +1343,66 @@ fn model_stats_section(ui: &mut Ui, pal: &Palette, lang: Lang, by_model: &[Value
         });
 }
 
-fn report_section(ui: &mut Ui, pal: &Palette, lang: Lang, usage: Option<&Value>) {
+/// Purchased credit balance/funding introduced by omp 19.8.16 (`UsageReport.credits`).
+fn render_credits_row(ui: &mut Ui, pal: &Palette, lang: Lang, credits: &Value) {
+    let Some(obj) = credits.as_object() else { return };
+    let unlimited = obj.get("unlimited").and_then(Value::as_bool).unwrap_or(false);
+    let has_credits = obj.get("hasCredits").and_then(Value::as_bool);
+    let balance = obj.get("balance").and_then(|v| {
+        v.as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .or_else(|| v.as_f64().map(|n| format!("{n}")))
+    });
+    let funding = obj.get("funding").and_then(Value::as_str).unwrap_or("");
+    let spend_cap = obj.get("spendCapReached").and_then(Value::as_bool).unwrap_or(false);
+    let overage_cap = obj.get("overageLimitReached").and_then(Value::as_bool).unwrap_or(false);
+
+    let value = if unlimited {
+        tr(lang, "Unlimited", "无限", "無限").to_string()
+    } else if let Some(balance) = balance {
+        format!("{balance} credits")
+    } else if has_credits == Some(false) {
+        tr(lang, "None available", "无可用额度", "無可用額度").to_string()
+    } else {
+        tr(lang, "Balance unavailable", "余额未知", "餘額未知").to_string()
+    };
+    let (status, color) = if spend_cap {
+        (tr(lang, "Spend cap reached — credits cannot fund requests", "已达支出上限——额度无法抵扣请求", "已達支出上限——額度無法抵扣請求").to_string(), pal.amber)
+    } else if overage_cap {
+        (tr(lang, "Overage cap reached — credits cannot fund requests", "已达超额上限——额度无法抵扣请求", "已達超額上限——額度無法抵扣請求").to_string(), pal.amber)
+    } else if funding == "blocked" {
+        (tr(lang, "Credits cannot fund requests", "额度无法抵扣请求", "額度無法抵扣請求").to_string(), pal.red)
+    } else if funding == "credits" {
+        (tr(lang, "Paying requests with purchased credits", "正在使用已购额度抵扣请求", "正在使用已購額度抵扣請求").to_string(), pal.accent2)
+    } else if funding == "included" {
+        (tr(lang, "Included plan allowance active", "当前由套餐额度覆盖", "目前由方案額度涵蓋").to_string(), pal.muted)
+    } else {
+        (String::new(), pal.muted)
+    };
+
+    ui.add_space(7.0);
+    egui::Frame::new()
+        .fill(alpha(color, 10))
+        .stroke(Stroke::new(1.0, alpha(color, 55)))
+        .corner_radius(CornerRadius::same(9))
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(RichText::new(tr(lang, "Purchased credits", "已购额度", "已購額度")).size(11.4).color(pal.muted)));
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(value).font(pal.mono(11.4)).color(if funding == "blocked" { pal.red } else { pal.text2 })));
+                });
+            });
+            if !status.is_empty() {
+                ui.add_space(2.0);
+                ui.add(egui::Label::new(RichText::new(status).size(10.6).color(color)).wrap());
+            }
+        });
+}
+
+fn report_section(ui: &mut Ui, pal: &Palette, lang: Lang, usage: Option<&Value>, show_credits: bool) {
     let reports: Vec<Value> = usage
         .and_then(|u| u.get("reports"))
         .and_then(Value::as_array)
@@ -1391,6 +1460,11 @@ fn report_section(ui: &mut Ui, pal: &Palette, lang: Lang, usage: Option<&Value>)
                         badge(ui, account, pal.muted);
                     }
                 });
+                if show_credits {
+                    if let Some(credits) = rep.get("credits") {
+                        render_credits_row(ui, pal, lang, credits);
+                    }
+                }
                 let mut items: Vec<Value> = Vec::new();
                 for key in ["windows", "limits", "usage", "buckets", "windowsUsage", "quotas"] {
                     if let Some(arr) = rep.get(key).and_then(Value::as_array) {

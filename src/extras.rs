@@ -1661,6 +1661,9 @@ impl NyxApp {
     // -------------------------------------------------------------------------
 
     pub(crate) fn stt_enabled(&self) -> bool {
+        if !self.omp_supports_config("stt.enabled") {
+            return false;
+        }
         self.settings
             .omp_all
             .get("stt.enabled")
@@ -1670,6 +1673,18 @@ impl NyxApp {
     }
 
     pub(crate) fn start_voice_input(&mut self, ctx: &egui::Context) {
+        if !self.omp_supports_config("stt.enabled") {
+            self.toast(
+                tr(
+                    self.lang,
+                    "This omp version does not expose speech-to-text settings",
+                    "当前 omp 版本不提供语音输入设置",
+                    "目前 omp 版本不提供語音輸入設定",
+                ),
+                ToastKind::Warning,
+            );
+            return;
+        }
         if self.dictation.transcribing || self.pending_voice_start {
             return;
         }

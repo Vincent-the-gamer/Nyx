@@ -54,15 +54,11 @@ Nyx 是 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生桌�
 
 | 首页 | omp 设置 |
 | --- | --- |
-| ![首页](shots/home.png) | ![omp 设置](shots/settings-omp.png) |
+| ![首页](shots/zh-cn.png) | ![omp 设置](shots/zh-cn-settings-omp.png) |
 
 | 客户端设置 | 更新（Nyx 与 omp） |
 | --- | --- |
-| ![客户端设置](shots/settings.png) | ![更新](shots/updates.png) |
-
-中文界面：
-
-![中文首页](shots/zh-cn.png)
+| ![客户端设置](shots/zh-cn-settings.png) | ![更新](shots/zh-cn-updates.png) |
 
 ### 快捷键
 

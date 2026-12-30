@@ -163,6 +163,23 @@ body {
   max-width: 1440px;
 }
 
+@media (min-width: 960px) {
+  .VPNavBar.has-sidebar .container > .title {
+    position: static;
+    width: auto;
+    padding: 0 0 0 32px;
+  }
+
+  .VPNavBar.has-sidebar .container > .content {
+    padding-left: 0;
+    padding-right: 32px;
+  }
+
+  .VPNavBar.has-sidebar .VPNavBarSearch {
+    padding-left: 20px;
+  }
+}
+
 .VPNav .VPNavBarSearch .DocSearch-Button,
 .VPNavBarSearch .DocSearch-Button {
   background: #11101a;

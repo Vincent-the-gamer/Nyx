@@ -48,13 +48,13 @@ description: 配置 Nyx 偏好、omp 设置、原始配置文件与更新。
 - 保持焦点，连续按 Enter 可逐个跳转
 - 使用 `Esc` 或 `X` 按钮关闭
 
-![omp 设置标签](/screenshots/settings-omp.png)
+![omp 设置标签](/screenshots/zh-cn-settings-omp.png)
 
 ## 更新
 
 **设置 → 更新** 会检查 GitHub Releases 并安装匹配当前平台的资源。可选择 **稳定版** 或 **测试版** 通道，配置可选更新代理，以及设置下载临时目录（默认 `~/.nyx/temp`）。同一页面还会通过 `omp update --check` / `omp update` 检查和安装 omp 更新。更新 omp 后请重启 Worker 以使用新二进制。
 
-![更新](/screenshots/updates.png)
+![更新](/screenshots/zh-cn-updates.png)
 
 ## 相关页面
 

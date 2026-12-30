@@ -54,7 +54,7 @@ Nyx 会启动（或复用）绑定该工作区的 `omp --mode rpc-ui` Worker，�
 - 下载和解压默认使用 `~/.nyx/temp`，可在 **下载临时目录** 中修改（对应 `~/.nyx/config.json` 的 `tempDir`）。
 - 同一页面还可以通过已配置的 omp CLI 执行 `omp update --check` 与 `omp update`。更新 omp 后，请重启正在运行的 Worker 以使用新二进制。
 
-![设置与更新](/screenshots/updates.png)
+![设置与更新](/screenshots/zh-cn-updates.png)
 
 ## 下一步
 

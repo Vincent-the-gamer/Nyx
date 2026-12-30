@@ -90,11 +90,11 @@ The docs are built with VitePress and live in `docs/`:
 
 ```bash
 cd docs
-npm install
-npm run dev
+bun install
+bun run dev
 ```
 
-Build the static site with `npm run build` and preview it with `npm run preview`. English lives at the root and Simplified Chinese under `/zh/`.
+Build the static site with `bun run build` and preview it with `bun run preview`. English lives at the root and Simplified Chinese under `/zh/`.
 
 ## Fonts and licenses
 

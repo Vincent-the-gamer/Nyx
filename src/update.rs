@@ -596,11 +596,12 @@ pub fn launch_install(staged: &Path) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let script = format!(
-            "$ErrorActionPreference='Stop'; Wait-Process -Id {pid} -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 600; try {{ Copy-Item -LiteralPath {} -Destination {} -Force; Start-Process -FilePath {} }} catch {{ $_ | Out-File -FilePath {} -Append }}",
+            "$ErrorActionPreference='Stop'; Wait-Process -Id {pid} -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 600; $installed=$false; try {{ Copy-Item -LiteralPath {} -Destination {} -Force; $installed=$true; Start-Process -FilePath {} }} catch {{ $_ | Out-File -FilePath {} -Append }}; if ($installed) {{ Remove-Item -LiteralPath {} -Force -ErrorAction SilentlyContinue }}",
             ps_quote(&staged.to_string_lossy()),
             ps_quote(&exe.to_string_lossy()),
             ps_quote(&exe.to_string_lossy()),
             ps_quote(&log.to_string_lossy()),
+            ps_quote(&staged.to_string_lossy()),
         );
         let mut cmd = Command::new("powershell");
         cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
@@ -622,7 +623,7 @@ pub fn launch_install(staged: &Path) -> Result<(), String> {
             let target = macos_app_target(&exe);
             let extract = updates_dir().join(format!("extract-{pid}"));
             let script = format!(
-                "{{ while kill -0 {pid} 2>/dev/null; do sleep 0.2; done; rm -rf {extract}; mkdir -p {extract}; ditto -x -k {staged} {extract} && NEW=$(find {extract} -maxdepth 2 -name 'Nyx.app' -print -quit) && [ -n \"$NEW\" ] && mkdir -p $(dirname {target}) && rm -rf {target} && ditto \"$NEW\" {target} && rm -rf {extract} && open {target}; }} >>{log} 2>&1 &",
+                "{{ while kill -0 {pid} 2>/dev/null; do sleep 0.2; done; rm -rf {extract}; mkdir -p {extract}; if ditto -x -k {staged} {extract} && NEW=$(find {extract} -maxdepth 2 -name 'Nyx.app' -print -quit) && [ -n \"$NEW\" ] && mkdir -p $(dirname {target}) && rm -rf {target} && ditto \"$NEW\" {target}; then rm -rf {extract}; rm -f {staged}; open {target}; fi; }} >>{log} 2>&1 &",
                 staged = sh_quote(&staged.to_string_lossy()),
                 extract = sh_quote(&extract.to_string_lossy()),
                 target = sh_quote(&target.to_string_lossy()),
@@ -642,10 +643,11 @@ pub fn launch_install(staged: &Path) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let script = format!(
-            "{{ while kill -0 {pid} 2>/dev/null; do sleep 0.2; done; cp -f {} {} && chmod +x {} && ( {} >/dev/null 2>&1 & ); }} >>{} 2>&1 &",
+            "{{ while kill -0 {pid} 2>/dev/null; do sleep 0.2; done; if cp -f {} {} && chmod +x {}; then rm -f {}; ( {} >/dev/null 2>&1 & ); fi; }} >>{} 2>&1 &",
             sh_quote(&staged.to_string_lossy()),
             sh_quote(&exe.to_string_lossy()),
             sh_quote(&exe.to_string_lossy()),
+            sh_quote(&staged.to_string_lossy()),
             sh_quote(&exe.to_string_lossy()),
             sh_quote(&log.to_string_lossy()),
         );

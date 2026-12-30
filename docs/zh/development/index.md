@@ -90,11 +90,11 @@ build.rs, Info.plist    嵌入 macOS 麦克风用途描述
 
 ```bash
 cd docs
-npm install
-npm run dev
+bun install
+bun run dev
 ```
 
-使用 `npm run build` 构建静态站点，`npm run preview` 预览。英文位于根路径，简体中文位于 `/zh/`。
+使用 `bun run build` 构建静态站点，`bun run preview` 预览。英文位于根路径，简体中文位于 `/zh/`。
 
 ## 字体与许可证
 

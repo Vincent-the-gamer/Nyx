@@ -1514,8 +1514,20 @@ impl NyxApp {
                 }
             });
 
-        // Keep modal open while drawing; Esc is handled at frame start and clicks outside Modal are blocked.
-        let _ = modal_resp;
+        // Standard pickers and dialogs dismiss when clicking the backdrop. Extension UI modals
+        // stay explicit because closing them must send a cancellation response to omp.
+        let backdrop_dismissible = matches!(
+            &modal,
+            Modal::Confirm(_)
+                | Modal::Prompt(_)
+                | Modal::Palette(_)
+                | Modal::SessionSearch(_)
+                | Modal::Link(_)
+                | Modal::CustomProvider(_)
+        );
+        if keep && backdrop_dismissible && modal_resp.should_close() {
+            keep = false;
+        }
         if ui_stop_session {
             keep = false;
             ui_submit_payload = Some(json!({"cancelled": true, "stopped": true}));
@@ -1760,13 +1772,8 @@ impl NyxApp {
     ) {
         egui::Frame::new().inner_margin(Margin { left: 4, right: 4, top: 6, bottom: 2 }).show(ui, |ui| {
             ui.set_width(modal_w - 8.0);
-            ui.horizontal(|ui| {
-                paint_icon(
-                    ui.painter(),
-                    Rect::from_min_size(ui.cursor().min, Vec2::splat(16.0)),
-                    Icon::Search,
-                    pal.accent2,
-                );
+            let mut search_rect = None;
+            let row = ui.horizontal(|ui| {
                 ui.add_space(22.0);
                 let resp = ui.add(
                     TextEdit::singleline(&mut m.query)
@@ -1785,6 +1792,7 @@ impl NyxApp {
                         )
                         .text_color(pal.text),
                 );
+                search_rect = Some(resp.rect);
                 if resp.changed() {
                     m.index = 0;
                 }
@@ -1792,6 +1800,13 @@ impl NyxApp {
                     ui.memory_mut(|mem| mem.request_focus(Id::unique("nyx-session-search-input")));
                 }
             });
+            if let Some(rect) = search_rect {
+                let icon_rect = Rect::from_center_size(
+                    Pos2::new(row.response.rect.left() + 8.0, rect.center().y),
+                    Vec2::splat(16.0),
+                );
+                paint_icon(ui.painter(), icon_rect, Icon::Search, pal.accent2);
+            }
         });
         ui.add_space(4.0);
         ui.separator();
@@ -1919,15 +1934,9 @@ impl NyxApp {
                         .inner_margin(Margin::symmetric(10, 7))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                paint_icon(
-                                    ui.painter(),
-                                    Rect::from_min_size(ui.cursor().min, Vec2::splat(14.0)),
-                                    Icon::Folder,
-                                    pal.accent2,
-                                );
-                                ui.add_space(20.0);
-                                ui.add(egui::Label::new(RichText::new(&group.name).size(13.4).color(pal.text)));
+                            let row = ui.horizontal(|ui| {
+                                ui.add_space(22.0);
+                                let name = ui.add(egui::Label::new(RichText::new(&group.name).size(13.4).color(pal.text)));
                                 if group.current {
                                     badge(ui, tr(lang, "CURRENT", "当前", "目前"), pal.accent2);
                                 }
@@ -1939,9 +1948,15 @@ impl NyxApp {
                                     );
                                     ui.add(egui::Label::new(RichText::new(count).font(pal.mono(10.4)).color(pal.dim)));
                                 });
+                                name.rect
                             });
+                            let icon_rect = Rect::from_center_size(
+                                Pos2::new(row.response.rect.left() + 7.0, row.inner.center().y),
+                                Vec2::splat(14.0),
+                            );
+                            paint_icon(ui.painter(), icon_rect, Icon::Folder, pal.accent2);
                             ui.horizontal(|ui| {
-                                ui.add_space(20.0);
+                                ui.add_space(22.0);
                                 let path = if group.cwd.is_empty() { "—".to_string() } else { group.cwd.clone() };
                                 ui.add(
                                     egui::Label::new(RichText::new(path).font(pal.mono(10.5)).color(pal.muted))

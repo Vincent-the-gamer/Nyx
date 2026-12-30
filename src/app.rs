@@ -697,6 +697,8 @@ pub struct NyxApp {
     pub bg_rx: Receiver<BgEvent>,
     pub sessions: crate::pages::SessionsState,
     pub sessions_epoch: u64,
+    /// Debounced refresh after omp persists a new user turn or session metadata.
+    pub sessions_refresh_at: Option<Instant>,
     pub models: crate::pages::ModelsState,
     pub usage: crate::pages::UsageState,
     pub settings: SettingsState,
@@ -897,6 +899,7 @@ impl NyxApp {
             bg_rx: rx,
             sessions: crate::pages::SessionsState::default(),
             sessions_epoch: 0,
+            sessions_refresh_at: None,
             models: crate::pages::ModelsState::default(),
             usage: crate::pages::UsageState::default(),
             settings: SettingsState::default(),
@@ -1169,6 +1172,106 @@ impl NyxApp {
             let _ = tx.send(BgEvent::Sessions { epoch, result: res });
             ctx.request_repaint();
         });
+    }
+
+    fn schedule_sessions_refresh(&mut self, ctx: &egui::Context, delay: Duration) {
+        self.sessions_refresh_at = Some(Instant::now() + delay);
+        ctx.request_repaint_after(delay);
+    }
+
+    fn process_sessions_refresh(&mut self, ctx: &egui::Context) {
+        let Some(at) = self.sessions_refresh_at else { return };
+        if Instant::now() < at {
+            return;
+        }
+        self.sessions_refresh_at = None;
+        self.spawn_sessions_force(ctx);
+    }
+
+    /// The active session's display name: omp's session name when present, otherwise the
+    /// same title the saved-session scanner derives from the first user prompt.
+    pub fn active_session_title(&self) -> Option<String> {
+        if let Some(name) = self
+            .chat
+            .session_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(name.to_string());
+        }
+        let path = self.chat.session_file.as_deref().or(self.active_resume.as_deref());
+        if let Some(path) = path {
+            if let Some(session) = self.sessions.items.iter().find(|s| s.path == path) {
+                let title = session.title.trim();
+                if !title.is_empty() {
+                    return Some(title.to_string());
+                }
+            }
+        }
+        let first = self.chat.messages.iter().find(|m| m.role == Role::User)?.text();
+        let cleaned = collapse_whitespace(&first);
+        if cleaned.is_empty() {
+            None
+        } else {
+            Some(cleaned.chars().take(64).collect())
+        }
+    }
+
+    /// Mirror omp's immediate session persistence in the sidebar as soon as the first prompt
+    /// is accepted, then reconcile with the real JSONL scan when omp flushes it.
+    fn note_active_session_prompt(&mut self, ctx: &egui::Context, text: &str) {
+        self.schedule_sessions_refresh(ctx, Duration::from_millis(120));
+        let Some(path) = self.chat.session_file.clone().or_else(|| self.active_resume.clone()) else {
+            return;
+        };
+        let first_text = self
+            .chat
+            .messages
+            .iter()
+            .find(|m| m.role == Role::User)
+            .map(Message::text)
+            .unwrap_or_else(|| text.to_string());
+        let cleaned = collapse_whitespace(&first_text);
+        let preview: String = cleaned.chars().take(180).collect();
+        let fallback_title = if cleaned.is_empty() {
+            tr(self.lang, "New session", "新会话", "新工作階段").to_string()
+        } else {
+            cleaned.chars().take(64).collect()
+        };
+        let title = self
+            .chat
+            .session_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or(fallback_title);
+        let model = self.chat.model.as_ref().map(ModelRef::selector).unwrap_or_default();
+        let cwd = self.session_cwd.to_string_lossy().to_string();
+        let now = now_ms();
+        if let Some(session) = self.sessions.items.iter_mut().find(|s| s.path == path) {
+            session.updated = now;
+            if session.model.is_empty() {
+                session.model = model;
+            }
+            if session.cwd.is_empty() {
+                session.cwd = cwd;
+            }
+            if session.preview.is_empty() && !preview.is_empty() {
+                session.preview = preview;
+            }
+            if session.title.trim().is_empty() {
+                session.title = title;
+            }
+        } else {
+            self.sessions.items.insert(
+                0,
+                SessionInfo { path, title, preview, cwd, model, updated: now, size: 0 },
+            );
+        }
+        self.sessions.items.sort_by_key(|s| std::cmp::Reverse(s.updated));
+        self.sessions.items.truncate(300);
     }
 
     pub fn spawn_models(&mut self, ctx: &egui::Context) {
@@ -2124,7 +2227,23 @@ impl NyxApp {
                                 self.recent_ws.push(s.cwd.clone());
                             }
                         }
+                        // omp may not have flushed the new session JSONL yet while the first
+                        // turn is starting. Keep the optimistic active row until a scan sees it.
+                        let active_path = self.chat.session_file.clone().or_else(|| self.active_resume.clone());
+                        let optimistic = active_path.as_deref().and_then(|path| {
+                            if rows.iter().any(|s| s.path == path) {
+                                return None;
+                            }
+                            if !self.chat.messages.iter().any(|m| m.role == Role::User) {
+                                return None;
+                            }
+                            self.sessions.items.iter().find(|s| s.path == path).cloned()
+                        });
                         self.sessions.items = rows;
+                        if let Some(session) = optimistic {
+                            self.sessions.items.insert(0, session);
+                            self.sessions.items.sort_by_key(|s| std::cmp::Reverse(s.updated));
+                        }
                     }
                     Err(e) => self.sessions.error = Some(e),
                 }
@@ -2580,6 +2699,7 @@ impl NyxApp {
     }
 
     fn process_bg(&mut self, ctx: &egui::Context) {
+        self.process_sessions_refresh(ctx);
         while let Ok(ev) = self.bg_rx.try_recv() {
             self.handle_bg_event(ctx, ev);
         }
@@ -2615,8 +2735,20 @@ impl NyxApp {
             self.bootstrap_started = true;
             self.bootstrap_session(ctx);
         }
+        let mut session_list_dirty = false;
         for frame in frames {
             let kind = frame.get("type").and_then(Value::as_str).unwrap_or("");
+            if matches!(
+                kind,
+                "session_info_update"
+                    | "prompt_result"
+                    | "agent_end"
+                    | "session_settled"
+                    | "message_start"
+                    | "model_changed"
+            ) {
+                session_list_dirty = true;
+            }
             if kind == "response" {
                 self.handle_response(ctx, &frame);
                 continue;
@@ -2631,6 +2763,9 @@ impl NyxApp {
                 continue;
             }
             self.chat.handle_frame(&frame);
+        }
+        if session_list_dirty {
+            self.schedule_sessions_refresh(ctx, Duration::from_millis(120));
         }
         self.drain_chat_effects(ctx);
         if closed {
@@ -4311,12 +4446,12 @@ impl NyxApp {
                 .collect();
             cmd["images"] = json!(images);
         }
-        if !self.send_rpc(ctx, cmd, RpcKind::Prompt { optimistic_id }, 45000) {
-            if let Some(last) = self.chat.messages.last_mut() {
-                if last.pending {
-                    last.pending = false;
-                    last.error = Some("omp worker unavailable".into());
-                }
+        if self.send_rpc(ctx, cmd, RpcKind::Prompt { optimistic_id }, 45000) {
+            self.note_active_session_prompt(ctx, &text);
+        } else if let Some(last) = self.chat.messages.last_mut() {
+            if last.pending {
+                last.pending = false;
+                last.error = Some("omp worker unavailable".into());
             }
         }
     }
@@ -4814,6 +4949,13 @@ impl NyxApp {
                 let resp = chip(ui, Icon::Edit, &branch, git_open, true, true, tip);
                 if resp.clicked() {
                     self.open_popover_from_response(PopoverKind::Git, resp.rect, ctx);
+                }
+            }
+            if let Some(title) = self.active_session_title() {
+                let title_w = (ui.available_width() - 340.0).clamp(0.0, 420.0);
+                if title_w >= 96.0 {
+                    ui.add_space(6.0);
+                    session_title_chip(ui, &pal, &title, title_w);
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -7382,6 +7524,26 @@ fn context_tooltip_ui(ui: &mut Ui, pal: &Palette, lang: Lang, data: &ContextTool
     }
 }
 
+fn session_title_chip(ui: &mut Ui, pal: &Palette, title: &str, max_w: f32) -> egui::Response {
+    let font = FontId::new(12.6, egui::FontFamily::Proportional);
+    let text_w = (max_w - 44.0).max(24.0);
+    let shown = ellipsize_width(ui.painter(), title, font.clone(), pal.text2, text_w);
+    let response = egui::Frame::new()
+        .fill(alpha(pal.surface2, 120))
+        .stroke(Stroke::new(1.0, alpha(pal.line, 160)))
+        .corner_radius(CornerRadius::same(9))
+        .inner_margin(Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                widgets::icon(ui, Icon::Chat, 14.0, pal.muted);
+                ui.add(egui::Label::new(RichText::new(shown).font(font).color(pal.text2)).truncate());
+            });
+        })
+        .response;
+    response.on_hover_text(title)
+}
+
 pub(crate) fn ellipsize_width(painter: &egui::Painter, text: &str, font: FontId, color: Color32, max_w: f32) -> String {
     if max_w <= 0.0 || text.is_empty() {
         return String::new();
@@ -8026,7 +8188,12 @@ impl eframe::App for NyxApp {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
         // Deadlines for modal timeouts, pending RPCs and delayed voice starts still need a wakeup.
-        let mut next_deadline: Option<Instant> = self.ui_deadline.into_iter().chain(self.pending_voice_after).min();
+        let mut next_deadline: Option<Instant> = self
+            .ui_deadline
+            .into_iter()
+            .chain(self.pending_voice_after)
+            .chain(self.sessions_refresh_at)
+            .min();
         for pending in self.pending.values() {
             if let Some(deadline) = pending.deadline {
                 next_deadline = Some(next_deadline.map_or(deadline, |cur| cur.min(deadline)));

@@ -52,7 +52,7 @@ Press `Ctrl/⌘ + F` or click the search button in the editor toolbar. The searc
 
 ## Updates
 
-**Settings → Updates** checks GitHub Releases and installs the matching platform asset. Choose the **Stable** or **Testing** channel, configure an optional update proxy, and set the download temp directory (default `~/.nyx/temp`). The same page checks and installs omp updates through `omp update --check` / `omp update`. Restart a worker after updating omp so it picks up the new binary.
+**Settings → Updates** checks GitHub Releases and installs the matching platform asset. Choose the **Stable** or **Testing** channel, configure an optional update proxy, and set the download temp directory (default `~/.nyx/temp`). The same page checks and installs omp updates through `omp update --check` / `omp update`; `omp update` detects how omp was installed and updates through the matching mechanism (binary delta patches, Homebrew, mise, bun, or npm). Restart a worker after updating omp so it picks up the new binary.
 
 ![Updates](/screenshots/updates.png)
 

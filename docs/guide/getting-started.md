@@ -52,7 +52,7 @@ Open **Settings → Updates** to check GitHub Releases and install the matching 
 - **Testing** also accepts alpha and beta pre-releases.
 - Automatic updates can download, install and restart Nyx when enabled.
 - Downloads and extraction use `~/.nyx/temp` by default; change this under **Download temp directory** (`tempDir` in `~/.nyx/config.json`).
-- The same page can run `omp update --check` and `omp update` through the configured omp CLI. Restart a running worker after updating omp so it uses the new binary.
+- The same page can run `omp update --check` and `omp update` through the configured omp CLI; `omp update` detects how omp was installed and updates through the matching mechanism (binary delta patches, Homebrew, mise, bun, or npm). Restart a running worker after updating omp so it uses the new binary.
 
 ![Settings and updates](/screenshots/updates.png)
 

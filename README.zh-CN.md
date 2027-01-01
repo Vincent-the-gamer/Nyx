@@ -36,7 +36,7 @@ Nyx 是 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生桌�
 
 手动检查与自动更新都使用当前选择的通道。更新代理默认关闭，可启用系统代理检测或手动填写地址与端口。更新下载与解压默认使用 `~/.nyx/temp`，可在 **设置 → 更新 → 下载临时目录** 修改（保存在 `~/.nyx/config.json` 的 `tempDir` 中）。
 
-同一页面也通过已配置的 `omp` CLI 检查并安装 `omp` 更新（`omp update --check` / `omp update`）。更新正在运行的工作进程前，请重启它以便使用新的 `omp` 可执行文件。
+同一页面也通过已配置的 `omp` CLI 检查并安装 `omp` 更新（`omp update --check` / `omp update`）。`omp update` 会自动检测 omp 的安装方式，并通过对应机制更新（二进制增量补丁、Homebrew、mise、bun 或 npm）。更新正在运行的工作进程前，请重启它以便使用新的 `omp` 可执行文件。
 
 ## 使用方式
 

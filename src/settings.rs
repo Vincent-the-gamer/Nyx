@@ -180,31 +180,6 @@ fn display_omp_version(version: Option<&str>) -> String {
         .unwrap_or_else(|| "—".into())
 }
 
-/// Warning shown instead of omp's self-updater when Homebrew owns the omp binary.
-fn homebrew_omp_notice(ui: &mut Ui, pal: &Palette, lang: Lang) {
-    egui::Frame::new()
-        .fill(alpha(pal.amber, 20))
-        .stroke(Stroke::new(1.0, alpha(pal.amber, 110)))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(11, 9))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.add(
-                egui::Label::new(
-                    RichText::new(tr(
-                        lang,
-                        "This omp was installed with Homebrew. Run `brew update` to refresh sources, then `brew upgrade omp`; do not run `omp update`.",
-                        "检测到通过 Homebrew 安装的 omp。请使用 `brew update` 更新源，然后用 `brew upgrade omp` 更新 omp，切勿使用 `omp update`。",
-                        "偵測到透過 Homebrew 安裝的 omp。請使用 `brew update` 更新來源，然後用 `brew upgrade omp` 更新 omp，切勿使用 `omp update`。",
-                    ))
-                    .size(11.6)
-                    .color(pal.amber),
-                )
-                .wrap(),
-            );
-        });
-}
-
 pub fn value_to_input(v: &Value, ty: &str) -> String {
     match v {
         Value::Null => String::new(),
@@ -644,7 +619,6 @@ impl NyxApp {
                         }
                     }
 
-                    let homebrew_omp = crate::config::is_homebrew_omp(&self.omp);
                     settings_card(ui, &pal, tr(lang, "omp integration", "omp 集成", "omp 整合"), tr(lang, "Nyx launches the real omp RPC worker found here. Leave empty to auto-detect.", "Nyx 会启动此处解析到的真实 omp RPC 工作进程。留空则自动检测。", "Nyx 會啟動此處解析到的真實 omp RPC 工作程序。留空則自動偵測。"), |ui| {
                         let mut path_input = self.cfg.omp_path.clone();
                         ui.horizontal(|ui| {
@@ -704,7 +678,7 @@ impl NyxApp {
                                         ui,
                                         tr(lang, "Check omp update", "检查 omp 更新", "檢查 omp 更新"),
                                         ButtonKind::Secondary,
-                                        !self.settings.omp_update_busy && !homebrew_omp,
+                                        !self.settings.omp_update_busy,
                                     )
                                     .clicked()
                                     {
@@ -717,7 +691,7 @@ impl NyxApp {
                                         ui,
                                         tr(lang, "Update omp", "更新 omp", "更新 omp"),
                                         ButtonKind::Primary,
-                                        !self.settings.omp_update_busy && !homebrew_omp,
+                                        !self.settings.omp_update_busy,
                                     )
                                     .clicked()
                                     {
@@ -730,10 +704,7 @@ impl NyxApp {
                                         widgets::spinner(ui, 14.0);
                                     }
                                 });
-                                if homebrew_omp {
-                                    ui.add_space(8.0);
-                                    homebrew_omp_notice(ui, &pal, lang);
-                                } else if let Some(status) = self.settings.omp_update_status.clone() {
+                                if let Some(status) = self.settings.omp_update_status.clone() {
                                     ui.add_space(4.0);
                                     let color = if self.settings.omp_update_error { pal.red } else { pal.text2 };
                                     ui.add(egui::Label::new(RichText::new(status).size(11.0).color(color)).wrap());
@@ -853,7 +824,6 @@ impl NyxApp {
         let pal = self.pal;
         let lang = self.lang;
         let avail = (ui.available_width() - 48.0).max(320.0);
-        let homebrew_omp = crate::config::is_homebrew_omp(&self.omp);
         let mut check = false;
         let mut download = false;
         let mut install = false;
@@ -1328,7 +1298,7 @@ impl NyxApp {
                                         ui,
                                         tr(lang, "Update omp", "更新 omp", "更新 omp"),
                                         ButtonKind::Primary,
-                                        !self.settings.omp_update_busy && !homebrew_omp,
+                                        !self.settings.omp_update_busy,
                                     )
                                     .clicked()
                                     {
@@ -1338,7 +1308,7 @@ impl NyxApp {
                                         ui,
                                         tr(lang, "Check omp update", "检查 omp 更新", "檢查 omp 更新"),
                                         ButtonKind::Secondary,
-                                        !self.settings.omp_update_busy && !homebrew_omp,
+                                        !self.settings.omp_update_busy,
                                     )
                                     .clicked()
                                     {
@@ -1349,10 +1319,7 @@ impl NyxApp {
                                     }
                                 });
                             });
-                            if homebrew_omp {
-                                ui.add_space(8.0);
-                                homebrew_omp_notice(ui, &pal, lang);
-                            } else if let Some(status) = self.settings.omp_update_status.clone() {
+                            if let Some(status) = self.settings.omp_update_status.clone() {
                                 ui.add_space(8.0);
                                 let color = if self.settings.omp_update_error { pal.red } else { pal.text2 };
                                 ui.add(egui::Label::new(RichText::new(status).size(11.6).color(color)).wrap());
@@ -1389,7 +1356,7 @@ impl NyxApp {
         if install {
             self.install_staged_update(ctx);
         }
-        if !homebrew_omp && (omp_check || omp_update) {
+        if omp_check || omp_update {
             self.settings.omp_update_busy = true;
             self.settings.omp_update_status = None;
             self.settings.omp_update_error = false;

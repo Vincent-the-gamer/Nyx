@@ -628,8 +628,8 @@ impl NyxApp {
             if self.models.login_pending.is_some() {
                 self.toast(tr(lang, "A sign-in is already in progress", "已有登录正在进行", "已有登入正在進行"), ToastKind::Info);
             } else {
+                self.begin_login_ui();
                 self.models.login_pending = Some(name.clone());
-                self.models.login_error = None;
                 self.pending_login = Some((id, name.clone()));
                 if self.session.is_none() || self.chat.closed {
                     if !self.starting {

@@ -499,6 +499,30 @@ pub struct UiModal {
     pub questions: Vec<AskDraft>,
     pub fields: Vec<FormField>,
     pub error: Option<String>,
+    /// OAuth sign-in prompt (`omp login` input). Cancelling it must abort the OAuth
+    /// flow rather than replying with an empty authorization code.
+    pub login_prompt: bool,
+    pub login_oauth_state: Option<String>,
+}
+
+/// Payload that makes omp abort an OAuth sign-in with a state mismatch/denial.
+/// A plain `{"cancelled": true}` makes omp's manual-code loop immediately prompt again.
+pub fn login_cancel_payload(oauth_state: Option<&str>) -> Value {
+    match oauth_state.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(state) => json!({"value": format!("error=access_denied&state={state}")}),
+        None => json!({"cancelled": true}),
+    }
+}
+
+fn oauth_state_from_url(url: &str) -> Option<String> {
+    let query = url.split_once('?')?.1.split('#').next()?;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if key == "state" && !value.is_empty() {
+            return Some(value.to_string());
+        }
+    }
+    None
 }
 
 pub struct AskOption {
@@ -729,6 +753,12 @@ pub struct NyxApp {
     pub workspace_dialog_open: bool,
     /// Provider selected on the Models page while omp finishes connecting for sign-in.
     pub pending_login: Option<(String, String)>,
+    /// UI request ids belonging to the in-flight `omp login` prompt, while queued.
+    pub login_prompt_ids: HashSet<String>,
+    /// OAuth `state` from the sign-in `open_url` request, used to abort the flow cleanly.
+    pub login_oauth_state: Option<String>,
+    /// The user cancelled the sign-in prompt; suppress the resulting omp error toast.
+    pub login_cancelled: bool,
     pub host: crate::extras::HostState,
     pub integrations: crate::integrations::IntegrationsState,
     pub image_cache: HashMap<String, egui::TextureHandle>,
@@ -923,6 +953,9 @@ impl NyxApp {
             file_dialog_open: false,
             workspace_dialog_open: false,
             pending_login: None,
+            login_prompt_ids: HashSet::new(),
+            login_oauth_state: None,
+            login_cancelled: false,
             host: crate::extras::HostState::default(),
             integrations: crate::integrations::IntegrationsState::default(),
             image_cache: HashMap::new(),
@@ -1607,6 +1640,10 @@ impl NyxApp {
         self.put_active_runtime(rt);
         self.popover = None;
         self.pending_login = None;
+        self.close_login_prompts();
+        self.login_oauth_state = None;
+        self.login_prompt_ids.clear();
+        self.login_cancelled = false;
         self.models.login_pending = None;
         self.composer_focused = false;
         self.focus_composer = true;
@@ -2206,6 +2243,10 @@ impl NyxApp {
                     Err(e) => {
                         self.pending_voice_start = false;
                         self.pending_login = None;
+                        self.close_login_prompts();
+                        self.login_oauth_state = None;
+                        self.login_prompt_ids.clear();
+                        self.login_cancelled = false;
                         self.models.login_pending = None;
                         self.last_error = Some(e.clone());
                         self.chat.closed = true;
@@ -2880,6 +2921,10 @@ impl NyxApp {
         self.chat.closed = true;
         self.chat.streaming = false;
         self.pending_login = None;
+        self.close_login_prompts();
+        self.login_oauth_state = None;
+        self.login_prompt_ids.clear();
+        self.login_cancelled = false;
         self.models.login_pending = None;
         for p in self.pending.drain() {
             match p.1.kind {
@@ -2977,9 +3022,18 @@ impl NyxApp {
                     self.picker.error = Some(err.clone());
                 }
                 RpcKind::Login { .. } => {
+                    self.close_login_prompts();
+                    self.login_oauth_state = None;
+                    self.login_prompt_ids.clear();
+                    let user_cancelled = std::mem::take(&mut self.login_cancelled);
                     self.models.login_pending = None;
-                    self.models.login_error = Some(err.clone());
-                    if !err.to_ascii_lowercase().contains("cancel") {
+                    if user_cancelled {
+                        self.models.login_error = None;
+                        self.toast(tr(self.lang, "Sign-in cancelled", "已取消登录", "已取消登入"), ToastKind::Info);
+                    } else if err.to_ascii_lowercase().contains("cancel") {
+                        self.models.login_error = None;
+                    } else {
+                        self.models.login_error = Some(err.clone());
                         self.toast(format!("{}: {err}", tr(self.lang, "Sign-in failed", "登录失败", "登入失敗")), ToastKind::Error);
                     }
                 }
@@ -3215,12 +3269,21 @@ impl NyxApp {
                 }
             }
             RpcKind::Login { provider_name } => {
+                self.close_login_prompts();
+                self.login_oauth_state = None;
+                self.login_prompt_ids.clear();
+                let cancelled = std::mem::take(&mut self.login_cancelled);
                 self.models.login_pending = None;
-                self.toast(
-                    format!("{} · {provider_name}", tr(self.lang, "Signed in", "已完成登录", "已完成登入")),
-                    ToastKind::Success,
-                );
-                self.load_login_providers(ctx);
+                self.models.login_error = None;
+                if cancelled {
+                    self.toast(tr(self.lang, "Sign-in cancelled", "已取消登录", "已取消登入"), ToastKind::Info);
+                } else {
+                    self.toast(
+                        format!("{} · {provider_name}", tr(self.lang, "Signed in", "已完成登录", "已完成登入")),
+                        ToastKind::Success,
+                    );
+                    self.load_login_providers(ctx);
+                }
             }
             RpcKind::Logout => {
                 self.toast(tr(self.lang, "Signed out", "已退出登录", "已登出"), ToastKind::Success);
@@ -3417,6 +3480,33 @@ impl NyxApp {
         }
     }
 
+    /// Drop queued/active OAuth sign-in prompts belonging to a finished or cancelled login.
+    pub fn close_login_prompts(&mut self) {
+        let ids = std::mem::take(&mut self.login_prompt_ids);
+        if !ids.is_empty() {
+            self.ui_queue.retain(|q| {
+                q.get("id")
+                    .and_then(Value::as_str)
+                    .map(|id| !ids.contains(id))
+                    .unwrap_or(true)
+            });
+        }
+        if matches!(&self.modal, Some(Modal::Ui(m)) if m.login_prompt) {
+            self.modal = None;
+            self.ui_active_id = None;
+            self.ui_deadline = None;
+        }
+    }
+
+    /// Reset provider sign-in UI state before starting a new attempt.
+    pub fn begin_login_ui(&mut self) {
+        self.close_login_prompts();
+        self.login_prompt_ids.clear();
+        self.login_oauth_state = None;
+        self.login_cancelled = false;
+        self.models.login_error = None;
+    }
+
     pub fn load_login_providers(&mut self, ctx: &egui::Context) {
         if self.models.login_loading {
             return;
@@ -3456,7 +3546,13 @@ impl NyxApp {
                         self.picker.loading = false;
                         self.picker.error = Some(tr(self.lang, "omp did not reply in time", "omp 未在规定时间内回复", "omp 未在時間內回覆").into());
                     }
-                    RpcKind::Login { .. } => self.models.login_pending = None,
+                    RpcKind::Login { .. } => {
+                        self.close_login_prompts();
+                        self.login_oauth_state = None;
+                        self.login_prompt_ids.clear();
+                        self.login_cancelled = false;
+                        self.models.login_pending = None;
+                    }
                     RpcKind::Bash { .. } => self.chat.bash_running = false,
                     RpcKind::Prediction { .. } => self.prediction.in_flight = false,
                     _ => {}
@@ -3470,7 +3566,13 @@ impl NyxApp {
         if let Some(deadline) = self.ui_deadline {
             if now >= deadline {
                 if let Some(Modal::Ui(ui_modal)) = self.modal.take() {
-                    self.send_ui_response(&ui_modal.id, json!({"cancelled": true, "timedOut": true}));
+                    let payload = if ui_modal.login_prompt {
+                        self.login_cancelled = true;
+                        login_cancel_payload(ui_modal.login_oauth_state.as_deref())
+                    } else {
+                        json!({"cancelled": true, "timedOut": true})
+                    };
+                    self.send_ui_response(&ui_modal.id, payload);
                     self.ui_active_id = None;
                     self.ui_deadline = None;
                 }
@@ -3580,6 +3682,11 @@ impl NyxApp {
                 }
             }
             "open_url" => {
+                if self.models.login_pending.is_some() {
+                    if let Some(state) = req.get("url").and_then(Value::as_str).and_then(oauth_state_from_url) {
+                        self.login_oauth_state = Some(state);
+                    }
+                }
                 let url = req
                     .get("launchUrl")
                     .or_else(|| req.get("url"))
@@ -3596,6 +3703,7 @@ impl NyxApp {
             }
             "cancel" => {
                 if let Some(target) = req.get("targetId").and_then(Value::as_str) {
+                    self.login_prompt_ids.remove(target);
                     self.ui_queue.retain(|q| q.get("id").and_then(Value::as_str) != Some(target));
                     if self.ui_active_id.as_deref() == Some(target) {
                         self.modal = None;
@@ -3605,11 +3713,18 @@ impl NyxApp {
                 }
             }
             "confirm" | "select" | "input" | "editor" | "ask" | "form" => {
-                if self.ui_active_id.as_deref() == Some(req.get("id").and_then(Value::as_str).unwrap_or("")) {
+                let req_id = req.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                if self.ui_active_id.as_deref() == Some(req_id.as_str()) {
                     return;
                 }
                 if self.ui_queue.iter().any(|q| q.get("id") == req.get("id")) {
                     return;
+                }
+                if !req_id.is_empty()
+                    && self.models.login_pending.is_some()
+                    && matches!(method.as_str(), "input" | "editor")
+                {
+                    self.login_prompt_ids.insert(req_id);
                 }
                 if self.modal.is_none() {
                     self.open_ui_modal(ctx, req);
@@ -8781,6 +8896,19 @@ mod window_title_tests {
             split_leading_slash_command("regular message /compact"),
             None
         );
+    }
+
+    #[test]
+    fn oauth_cancel_uses_matching_state() {
+        let url = "https://claude.ai/oauth/authorize?client_id=x&state=abc123&redirect_uri=http%3A%2F%2Flocalhost%3A1%2Fcallback";
+        let state = oauth_state_from_url(url);
+        assert_eq!(state.as_deref(), Some("abc123"));
+        assert_eq!(
+            login_cancel_payload(state.as_deref()),
+            json!({"value": "error=access_denied&state=abc123"})
+        );
+        assert_eq!(login_cancel_payload(None), json!({"cancelled": true}));
+        assert_eq!(oauth_state_from_url("https://example.com/oauth"), None);
     }
 
     #[test]

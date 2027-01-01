@@ -47,7 +47,11 @@ fn search_workspace_key(path: &str) -> String {
 
 impl NyxApp {
     pub fn open_ui_modal(&mut self, _ctx: &egui::Context, req: Value) {
-        let modal = parse_ui_modal(req);
+        let mut modal = parse_ui_modal(req);
+        if self.login_prompt_ids.remove(&modal.id) {
+            modal.login_prompt = true;
+            modal.login_oauth_state = self.login_oauth_state.clone();
+        }
         self.ui_active_id = Some(modal.id.clone());
         self.ui_deadline = modal
             .req
@@ -61,7 +65,13 @@ impl NyxApp {
     pub fn cancel_modal(&mut self, _ctx: &egui::Context) {
         let Some(modal) = self.modal.take() else { return };
         if let Modal::Ui(ui_modal) = modal {
-            self.send_ui_response(&ui_modal.id, json!({"cancelled": true}));
+            let payload = if ui_modal.login_prompt {
+                self.login_cancelled = true;
+                crate::app::login_cancel_payload(ui_modal.login_oauth_state.as_deref())
+            } else {
+                json!({"cancelled": true})
+            };
+            self.send_ui_response(&ui_modal.id, payload);
             self.ui_active_id = None;
             self.ui_deadline = None;
         }
@@ -1084,6 +1094,11 @@ impl NyxApp {
         let mut open_session: Option<(String, String)> = None;
         let mut open_url: Option<String> = None;
         let supports_custom_video = self.omp_caps.custom_model_video_input();
+        let is_login_prompt = matches!(&modal, Modal::Ui(m) if m.login_prompt);
+        let login_oauth_state = match &modal {
+            Modal::Ui(m) if m.login_prompt => m.login_oauth_state.clone(),
+            _ => None,
+        };
 
         // Width and title by variant.
         let (modal_w, pad): (f32, f32) = match &modal {
@@ -1512,17 +1527,24 @@ impl NyxApp {
 
         // Standard pickers and dialogs dismiss when clicking the backdrop. Extension UI modals
         // stay explicit because closing them must send a cancellation response to omp.
-        let backdrop_dismissible = matches!(
-            &modal,
-            Modal::Confirm(_)
-                | Modal::Prompt(_)
-                | Modal::Palette(_)
-                | Modal::SessionSearch(_)
-                | Modal::Link(_)
-                | Modal::CustomProvider(_)
-        );
+        let backdrop_dismissible = is_login_prompt
+            || matches!(
+                &modal,
+                Modal::Confirm(_)
+                    | Modal::Prompt(_)
+                    | Modal::Palette(_)
+                    | Modal::SessionSearch(_)
+                    | Modal::Link(_)
+                    | Modal::CustomProvider(_)
+            );
         if keep && backdrop_dismissible && modal_resp.should_close() {
             keep = false;
+            if is_login_prompt {
+                if let Modal::Ui(m) = &modal {
+                    ui_submit_payload = Some(json!({"cancelled": true}));
+                    ui_close = Some(m.id.clone());
+                }
+            }
         }
         if ui_stop_session {
             keep = false;
@@ -1531,26 +1553,51 @@ impl NyxApp {
                 ui_close = Some(m.id.clone());
             }
         }
-        let ui_payload = ui_submit_payload
+        let mut ui_payload = ui_submit_payload
             .clone()
             .unwrap_or_else(|| json!({"cancelled": true}));
-        let ui_record = match &modal {
-            Modal::Ui(m) if !keep && (ui_submit_payload.is_some() || ui_close.is_some()) => {
-                build_ui_record(m, &ui_payload, lang)
+        if !keep
+            && is_login_prompt
+            && ui_payload.get("cancelled").and_then(Value::as_bool).unwrap_or(false)
+        {
+            self.login_cancelled = true;
+            ui_payload = crate::app::login_cancel_payload(login_oauth_state.as_deref());
+            if ui_close.is_none() {
+                if let Modal::Ui(m) = &modal {
+                    ui_close = Some(m.id.clone());
+                }
             }
-            _ => None,
+            ui_submit_payload = Some(ui_payload.clone());
+        }
+        let ui_record = if is_login_prompt {
+            None
+        } else {
+            match &modal {
+                Modal::Ui(m) if !keep && (ui_submit_payload.is_some() || ui_close.is_some()) => {
+                    build_ui_record(m, &ui_payload, lang)
+                }
+                _ => None,
+            }
         };
-        let ui_approval = match &modal {
-            Modal::Ui(m) if !keep && (ui_submit_payload.is_some() || ui_close.is_some()) => {
-                build_tool_approval(m, &ui_payload, lang)
+        let ui_approval = if is_login_prompt {
+            None
+        } else {
+            match &modal {
+                Modal::Ui(m) if !keep && (ui_submit_payload.is_some() || ui_close.is_some()) => {
+                    build_tool_approval(m, &ui_payload, lang)
+                }
+                _ => None,
             }
-            _ => None,
         };
-        let ui_interaction = match &modal {
-            Modal::Ui(m) if !keep && (ui_submit_payload.is_some() || ui_close.is_some()) => {
-                build_interaction_record(m, &ui_payload, lang)
+        let ui_interaction = if is_login_prompt {
+            None
+        } else {
+            match &modal {
+                Modal::Ui(m) if !keep && (ui_submit_payload.is_some() || ui_close.is_some()) => {
+                    build_interaction_record(m, &ui_payload, lang)
+                }
+                _ => None,
             }
-            _ => None,
         };
         let has_tool_approval = ui_approval.is_some();
         let stop_session_now = ui_stop_session;
@@ -2957,7 +3004,9 @@ fn render_ui_modal(
     ui.add_space(10.0);
     let approval_select = m.method == "select" && m.approval && !m.multi;
     let can_stop = matches!(m.method.as_str(), "select" | "ask");
+    let can_cancel = matches!(m.method.as_str(), "input" | "editor");
     let confirm_label = tr(lang, "Confirm", "确认", "確認");
+    let mut cancel_clicked = false;
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let confirm_clicked = if approval_select {
@@ -2965,6 +3014,17 @@ fn render_ui_modal(
             } else {
                 button(ui, confirm_label, ButtonKind::Primary, true).clicked()
             };
+            if can_cancel
+                && button(
+                    ui,
+                    tr(lang, "Cancel", "取消", "取消"),
+                    ButtonKind::Ghost,
+                    true,
+                )
+                .clicked()
+            {
+                cancel_clicked = true;
+            }
             let stop_clicked = can_stop
                 && button(
                     ui,
@@ -2984,9 +3044,21 @@ fn render_ui_modal(
                         *keep = false;
                     }
                     "input" | "editor" => {
-                        *submit = Some(json!({"value": m.value.clone()}));
-                        *close_id = Some(m.id.clone());
-                        *keep = false;
+                        if m.login_prompt && m.value.trim().is_empty() {
+                            m.error = Some(
+                                tr(
+                                    lang,
+                                    "Enter the authorization code or select Cancel.",
+                                    "请输入授权码，或选择取消。",
+                                    "請輸入授權碼，或選擇取消。",
+                                )
+                                .into(),
+                            );
+                        } else {
+                            *submit = Some(json!({"value": m.value.clone()}));
+                            *close_id = Some(m.id.clone());
+                            *keep = false;
+                        }
                     }
                     "select" => {
                         let custom = m.custom.trim().to_string();
@@ -3120,6 +3192,11 @@ fn render_ui_modal(
             }
         });
     });
+    if cancel_clicked {
+        *submit = Some(json!({"cancelled": true}));
+        *close_id = Some(m.id.clone());
+        *keep = false;
+    }
 }
 
 // ----------------------------------------------------------------------
@@ -3804,6 +3881,8 @@ fn parse_ui_modal(req: Value) -> UiModal {
         questions,
         fields,
         error: None,
+        login_prompt: false,
+        login_oauth_state: None,
     }
 }
 
@@ -4373,6 +4452,8 @@ mod tests {
             questions: Vec::new(),
             fields: Vec::new(),
             error: None,
+            login_prompt: false,
+            login_oauth_state: None,
         };
         let (text, kind) = build_ui_record(&modal, &json!({"value": "Allow once"}), Lang::En).expect("record");
         assert_eq!(kind, "approval");
@@ -4417,6 +4498,8 @@ mod tests {
             questions: Vec::new(),
             fields: Vec::new(),
             error: None,
+            login_prompt: false,
+            login_oauth_state: None,
         };
         let record = build_interaction_record(&modal, &json!({"value": "CHANGELOG.md"}), Lang::En)
             .expect("interaction record");

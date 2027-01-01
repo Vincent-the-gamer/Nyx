@@ -661,44 +661,42 @@ impl NyxApp {
         if skills.is_empty() && !self.integrations.skills_loading {
             ui.add(egui::Label::new(RichText::new(tr(lang, "No skills installed.", "没有已安装的技能。", "沒有已安裝的技能。")).size(12.2).color(pal.muted)));
         }
-        ScrollArea::vertical().id_salt("skills-installed").max_height(240.0).auto_shrink([false, false]).show(ui, |ui| {
-            for s in &skills {
-                let name = s.get("name").and_then(Value::as_str).unwrap_or("skill").to_string();
-                let desc = s.get("description").and_then(Value::as_str).unwrap_or("").to_string();
-                let source = s.get("source").and_then(Value::as_str).unwrap_or("").to_string();
-                egui::Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 225))
-                    .stroke(Stroke::new(1.0, pal.line))
-                    .corner_radius(CornerRadius::same(11))
-                    .inner_margin(Margin::symmetric(12, 9))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.add(egui::Label::new(RichText::new(&name).size(12.8).color(pal.text)));
-                                    if !source.is_empty() {
-                                        badge(ui, &source, pal.dim);
-                                    }
-                                });
-                                if !desc.is_empty() {
-                                    ui.add(egui::Label::new(RichText::new(truncate(&desc, 180)).size(11.2).color(pal.muted)).truncate());
+        for s in &skills {
+            let name = s.get("name").and_then(Value::as_str).unwrap_or("skill").to_string();
+            let desc = s.get("description").and_then(Value::as_str).unwrap_or("").to_string();
+            let source = s.get("source").and_then(Value::as_str).unwrap_or("").to_string();
+            egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(14, 13, 22, 225))
+                .stroke(Stroke::new(1.0, pal.line))
+                .corner_radius(CornerRadius::same(11))
+                .inner_margin(Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Label::new(RichText::new(&name).size(12.8).color(pal.text)));
+                                if !source.is_empty() {
+                                    badge(ui, &source, pal.dim);
                                 }
                             });
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                if button(ui, tr(lang, "Uninstall", "卸载", "解除安裝"), ButtonKind::Danger, true).clicked() {
-                                    self.spawn_cli_action(
-                                        ctx,
-                                        "skill_action",
-                                        vec!["skill".into(), "uninstall".into(), "-g".into(), name.clone()],
-                                    );
-                                }
-                            });
+                            if !desc.is_empty() {
+                                ui.add(egui::Label::new(RichText::new(truncate(&desc, 180)).size(11.2).color(pal.muted)).truncate());
+                            }
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if button(ui, tr(lang, "Uninstall", "卸载", "解除安裝"), ButtonKind::Danger, true).clicked() {
+                                self.spawn_cli_action(
+                                    ctx,
+                                    "skill_action",
+                                    vec!["skill".into(), "uninstall".into(), "-g".into(), name.clone()],
+                                );
+                            }
                         });
                     });
-                ui.add_space(5.0);
-            }
-        });
+                });
+            ui.add_space(5.0);
+        }
         ui.add_space(10.0);
         ui.add(egui::Label::new(RichText::new(tr(lang, "Search Skillshare", "搜索 Skillshare", "搜尋 Skillshare")).font(pal.display(16.0)).color(pal.text)));
         ui.add_space(6.0);

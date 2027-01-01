@@ -5,6 +5,7 @@ use crate::backend::{
 use crate::config::{self, git_branch, load_nyx_config, save_nyx_config, NyxConfig};
 use crate::i18n::{approval_label, tr, thinking_label, Lang};
 use crate::markdown;
+use crate::notifications::{self, NotificationEvent, NotificationKind};
 use crate::omp::{OmpSession, SpawnOptions};
 use crate::omp_caps::OmpCapabilities;
 use crate::protocol::{
@@ -1053,6 +1054,62 @@ impl NyxApp {
             ctx2.request_repaint();
         });
         ctx.request_repaint();
+    }
+
+    pub(crate) fn dispatch_notification(
+        &mut self,
+        event: NotificationEvent,
+        session_title: Option<String>,
+        assistant_preview: Option<String>,
+        worker_name: Option<String>,
+    ) {
+        if self.screenshot_path.is_some() || !notifications::enabled(&self.cfg, event.kind) {
+            return;
+        }
+        let lang = self.lang;
+        let session = session_title
+            .or(worker_name)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| tr(lang, "Nyx session", "Nyx 会话", "Nyx 工作階段").to_string());
+        let detail = if event.kind == NotificationKind::Complete && event.detail.trim().is_empty() {
+            assistant_preview.unwrap_or_default()
+        } else {
+            event.detail.clone()
+        };
+        let detail = detail.trim();
+        let (title, fallback) = match event.kind {
+            NotificationKind::Approval => (
+                tr(lang, "Approval needed", "需要批准", "需要核准"),
+                tr(lang, "omp needs your approval to continue.", "omp 需要你的批准才能继续。", "omp 需要你的核准才能繼續。"),
+            ),
+            NotificationKind::Input => (
+                tr(lang, "Input needed", "等待输入", "等待輸入"),
+                tr(lang, "omp is waiting for your input.", "omp 正在等待你的输入。", "omp 正在等待你的輸入。"),
+            ),
+            NotificationKind::Complete => (
+                tr(lang, "Task completed", "任务已完成", "任務已完成"),
+                tr(lang, "omp finished the turn.", "omp 已完成本回合。", "omp 已完成本回合。"),
+            ),
+            NotificationKind::Error => (
+                tr(lang, "Task failed", "任务出错", "任務出錯"),
+                tr(lang, "omp stopped with an error.", "omp 因错误停止。", "omp 因錯誤停止。"),
+            ),
+            NotificationKind::Extension => (
+                tr(lang, "Notification", "扩展通知", "擴展通知"),
+                "",
+            ),
+        };
+        let body = if detail.is_empty() {
+            if event.kind == NotificationKind::Extension {
+                session
+            } else {
+                format!("{session} · {fallback}")
+            }
+        } else {
+            format!("{session} · {detail}")
+        };
+        notifications::show(title, &body);
     }
 
     pub fn toast(&mut self, text: impl Into<String>, kind: ToastKind) {
@@ -2676,9 +2733,13 @@ impl NyxApp {
                 .cloned()
                 .unwrap_or_default();
             let mut send_after: Vec<(String, Value, RpcKind)> = Vec::new();
+            let mut notification_events: Vec<NotificationEvent> = Vec::new();
             {
                 let rt = &mut self.workers[idx].runtime;
                 for frame in frames {
+                    if let Some(event) = notifications::event_from_frame(&frame, false) {
+                        notification_events.push(event);
+                    }
                     let kind = frame.get("type").and_then(Value::as_str).unwrap_or("");
                     if kind != "response" {
                         rt.chat.handle_frame(&frame);
@@ -2770,6 +2831,19 @@ impl NyxApp {
                 rt.chat.streaming = false;
                 rt.chat.ready = false;
             }
+            if !notification_events.is_empty() {
+                let (session_title, preview, worker_name) = {
+                    let w = &self.workers[idx];
+                    (
+                        w.runtime.chat.session_name.clone(),
+                        notifications::last_assistant_preview(&w.runtime.chat.messages),
+                        Some(w.name.clone()),
+                    )
+                };
+                for event in notification_events {
+                    self.dispatch_notification(event, session_title.clone(), preview.clone(), worker_name.clone());
+                }
+            }
         }
     }
 
@@ -2811,7 +2885,12 @@ impl NyxApp {
             self.bootstrap_session(ctx);
         }
         let mut session_list_dirty = false;
+        let mut notification_events: Vec<NotificationEvent> = Vec::new();
+        let suppress_login_notifications = self.models.login_pending.is_some();
         for frame in frames {
+            if let Some(event) = notifications::event_from_frame(&frame, suppress_login_notifications) {
+                notification_events.push(event);
+            }
             let kind = frame.get("type").and_then(Value::as_str).unwrap_or("");
             if matches!(
                 kind,
@@ -2843,6 +2922,13 @@ impl NyxApp {
             self.schedule_sessions_refresh(ctx, Duration::from_millis(120));
         }
         self.drain_chat_effects(ctx);
+        if !notification_events.is_empty() {
+            let session_title = self.active_session_title();
+            let preview = notifications::last_assistant_preview(&self.chat.messages);
+            for event in notification_events {
+                self.dispatch_notification(event, session_title.clone(), preview.clone(), None);
+            }
+        }
         if closed {
             self.on_closed();
         }

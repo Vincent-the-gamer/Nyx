@@ -4,6 +4,7 @@
 use crate::app::{NyxApp, RpcKind, ToastKind};
 use crate::backend;
 use crate::i18n::tr;
+use crate::notifications::{NotificationEvent, NotificationKind};
 use crate::theme::{self, alpha, Palette};
 use crate::widgets::{self, badge, button, button_icon, icon_button, ButtonKind, Icon};
 use crate::smooth_text::SmoothTextEdit as TextEdit;
@@ -2310,8 +2311,8 @@ impl NyxApp {
             },
             {
                 "name": "nyx_notify",
-                "label": "Nyx toast",
-                "description": "Show a short desktop notification (toast) inside the Nyx window for the user.",
+                "label": "Nyx notification",
+                "description": "Show a short desktop notification for the user (inside Nyx and as a native system notification when enabled).",
                 "parameters": {
                     "type": "object",
                     "properties": { "message": { "type": "string" } },
@@ -2364,6 +2365,16 @@ impl NyxApp {
                     ("nyx_notify needs a non-empty message".into(), true)
                 } else {
                     self.toast(msg.clone(), ToastKind::Info);
+                    let title = self.active_session_title();
+                    self.dispatch_notification(
+                        NotificationEvent {
+                            kind: NotificationKind::Extension,
+                            detail: msg.clone(),
+                        },
+                        title,
+                        None,
+                        None,
+                    );
                     (format!("Notified: {msg}"), false)
                 }
             }

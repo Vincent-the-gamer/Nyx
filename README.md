@@ -50,6 +50,10 @@ The same page also checks and installs `omp` updates through the configured `omp
 
 Click the microphone in the composer. If `stt.enabled` is off, Nyx enables it in omp config and starts dictation on the same worker without restarting the session. Nyx checks the speech model first: the first use downloads it (about 800 MB for the default `local/fluid-speech-pro`) with a percentage progress bar in the composer strip. Models and the speech runtime live under `~/.nyx/models` by default, and the download folder is shown in the strip. Click the microphone again to cancel a download or stop recording; while listening, an animated waveform indicates the microphone is open and the transcript is inserted into the composer. Voice language and model follow omp's `stt.*` and `modelRoles.dictation` settings. On macOS, grant microphone access when prompted.
 
+### Desktop notifications
+
+Nyx sends native system notifications for agent events: approval requests, input prompts, completed turns, errors, and omp extension notifications. Use **Settings → Notifications** to toggle the master switch and each event independently; the preferences are stored as `notificationsEnabled`, `notifyApproval`, `notifyInput`, `notifyComplete`, `notifyError`, and `notifyExtension` in `~/.nyx/config.json`. Windows uses native toasts, macOS uses Notification Center, and Linux uses `notify-send` with a `gdbus` fallback. The tab includes **Send test notification**.
+
 ### Screenshots
 
 | Home | omp settings |

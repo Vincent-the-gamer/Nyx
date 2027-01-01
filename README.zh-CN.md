@@ -50,6 +50,10 @@ Nyx 是 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生桌�
 
 点击输入框里的麦克风。如果 `stt.enabled` 尚未开启，Nyx 会通过 omp 配置启用它，并在同一个工作进程上直接开始听写，不会重启当前会话。Nyx 会先检查语音模型：首次使用会在输入框上方的状态条中用进度条显示模型下载百分比（默认 `local/fluid-speech-pro` 约 800 MB）。模型与语音运行时默认保存在 `~/.nyx/models`，状态条会显示当前下载目录。再次点击麦克风即可取消下载或停止收音；收音/转写时输入框上方会显示动态音频波形，转写文字会插入输入框。语音语言与模型遵循 omp 的 `stt.*` 与 `modelRoles.dictation` 设置。macOS 首次使用时请允许麦克风权限。
 
+### 系统通知
+
+Nyx 会为 Agent 事件发送原生系统通知：需要批准、等待输入、回合完成、任务出错以及 omp 扩展通知。可在 **设置 → 通知** 中分别开关总开关与各事件类型；偏好保存在 `~/.nyx/config.json` 的 `notificationsEnabled`、`notifyApproval`、`notifyInput`、`notifyComplete`、`notifyError` 与 `notifyExtension` 中。Windows 使用系统 Toast，macOS 使用通知中心，Linux 使用 `notify-send`（并以 `gdbus` 作为回退）。页面内提供 **发送测试通知** 按钮。
+
 ### 界面截图
 
 | 首页 | omp 设置 |

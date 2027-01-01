@@ -92,6 +92,13 @@ pub struct NyxConfig {
     pub update_proxy_host: String,
     pub update_proxy_port: String,
     pub tray: bool,
+    /// Master switch for native Windows/macOS/Linux notifications.
+    pub notifications_enabled: bool,
+    pub notify_approval: bool,
+    pub notify_input: bool,
+    pub notify_complete: bool,
+    pub notify_error: bool,
+    pub notify_extension: bool,
 }
 
 impl Default for NyxConfig {
@@ -127,6 +134,12 @@ impl Default for NyxConfig {
             update_proxy_host: String::new(),
             update_proxy_port: String::new(),
             tray: true,
+            notifications_enabled: true,
+            notify_approval: true,
+            notify_input: true,
+            notify_complete: true,
+            notify_error: true,
+            notify_extension: true,
         }
     }
 }

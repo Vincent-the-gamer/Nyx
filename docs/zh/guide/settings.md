@@ -1,11 +1,11 @@
 ---
 title: 设置与配置文件
-description: 配置 Nyx 偏好、omp 设置、原始配置文件与更新。
+description: 配置 Nyx 偏好、系统通知、omp 设置、原始配置文件与更新。
 ---
 
 # 设置与配置文件
 
-打开 **设置**（`Ctrl/⌘ + ,`）。页面包含五个标签：**通用**、**omp 设置**、**配置文件**、**快捷键** 与 **更新**。
+打开 **设置**（`Ctrl/⌘ + ,`）。页面包含六个标签：**通用**、**通知**、**omp 设置**、**配置文件**、**快捷键** 与 **更新**。
 
 ## 通用
 
@@ -20,6 +20,20 @@ description: 配置 Nyx 偏好、omp 设置、原始配置文件与更新。
 - 工具展开、时间戳与欢迎页开关
 - **omp 可执行文件** 覆盖、解析到的二进制/版本/agent 目录
 - **语音模型** 目录（默认 `~/.nyx/models`）
+
+## 通知
+
+在 **设置 → 通知** 中控制系统原生通知：
+
+- **启用通知**：总开关（`notificationsEnabled`）。
+- **智能体需要批准**：工具、计划与权限审批（`notifyApproval`）。
+- **智能体等待输入**：等待回复的确认、提问与表单（`notifyInput`）。
+- **智能体已完成**：回合完成，并附带可选的助手回复预览（`notifyComplete`）。
+- **智能体出错**：回合失败或工作进程连接断开（`notifyError`）。
+- **扩展通知**：`extension_ui_request` 通知消息与 `nyx_notify` 宿主工具（`notifyExtension`）。
+- **发送测试通知**：通过当前平台后端发送一条示例通知。
+
+Windows 使用系统 Toast，macOS 通过 `osascript` 使用通知中心，Linux 使用 `notify-send`，并在失败时回退到 `gdbus` 调用 freedesktop 通知服务。偏好保存在 `~/.nyx/config.json`。
 
 ## omp 设置
 

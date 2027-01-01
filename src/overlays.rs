@@ -2234,7 +2234,29 @@ fn pop_option(
     selected: bool,
     width: f32,
 ) -> egui::Response {
-    let h = if desc.is_empty() { 38.0 } else if desc.chars().count() > 58 { 54.0 } else { 46.0 };
+    let title_color = if selected { pal.text } else { pal.text2 };
+    let text_w = (width - 34.0 - 24.0).max(56.0);
+    let tg = ui.painter().layout(
+        title.to_string(),
+        FontId::new(12.6, egui::FontFamily::Proportional),
+        title_color,
+        text_w,
+    );
+    let dg = (!desc.is_empty()).then(|| {
+        ui.painter().layout(
+            desc.to_string(),
+            FontId::new(10.5, egui::FontFamily::Proportional),
+            pal.muted,
+            text_w,
+        )
+    });
+    let title_h = tg.size().y;
+    let content_h = title_h + dg.as_ref().map(|g| g.size().y + 1.0).unwrap_or(0.0);
+    let h = if dg.is_some() {
+        (content_h + 16.0).max(46.0)
+    } else {
+        (content_h + 16.0).max(38.0)
+    };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, h), Sense::click());
     let hover = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.1);
     if selected {
@@ -2245,12 +2267,14 @@ fn pop_option(
     }
     let ir = Rect::from_min_size(Pos2::new(rect.left() + 10.0, rect.center().y - 7.0), Vec2::splat(14.0));
     paint_icon(ui.painter(), ir, icon, if selected { pal.accent2 } else { pal.muted });
-    let tg = ui.painter().layout_no_wrap(title.to_string(), FontId::new(12.6, egui::FontFamily::Proportional), if selected { pal.text } else { pal.text2 });
-    let ty = if desc.is_empty() { rect.center().y - tg.size().y / 2.0 } else { rect.top() + 7.0 };
-    ui.painter().galley(Pos2::new(rect.left() + 34.0, ty), tg.clone(), pal.text2);
-    if !desc.is_empty() {
-        let dg = ui.painter().layout(desc.to_string(), FontId::new(10.5, egui::FontFamily::Proportional), pal.muted, width - 64.0);
-        ui.painter().galley(Pos2::new(rect.left() + 34.0, ty + tg.size().y + 1.0), dg, pal.muted);
+    let ty = if dg.is_none() {
+        rect.center().y - title_h / 2.0
+    } else {
+        rect.top() + 7.0
+    };
+    ui.painter().galley(Pos2::new(rect.left() + 34.0, ty), tg, title_color);
+    if let Some(dg) = dg {
+        ui.painter().galley(Pos2::new(rect.left() + 34.0, ty + title_h + 1.0), dg, pal.muted);
     }
     if selected {
         paint_icon(ui.painter(), Rect::from_min_size(Pos2::new(rect.right() - 24.0, rect.center().y - 6.0), Vec2::splat(12.0)), Icon::Check, pal.accent2);
@@ -2385,6 +2409,57 @@ fn apply_select_pick(selected: &mut Vec<usize>, i: usize, multi: bool, markable:
     }
 }
 
+fn syntax_code_block(
+    ui: &mut Ui,
+    pal: &Palette,
+    id: &str,
+    width: f32,
+    max_height: f32,
+    text: &str,
+    lang: SyntaxLang,
+) {
+    egui::Frame::new()
+        .fill(Color32::from_rgb(8, 7, 14))
+        .stroke(Stroke::new(1.0, pal.line))
+        .corner_radius(CornerRadius::same(9))
+        .inner_margin(Margin::symmetric(11, 9))
+        .show(ui, |ui| {
+            ui.set_width(width.max(160.0));
+            ScrollArea::vertical()
+                .id_salt(id)
+                .max_height(max_height)
+                .auto_shrink([false, true])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                .show(ui, |ui| {
+                    let wrap_w = ui.available_width().max(140.0);
+                    let mut job = crate::syntax::highlight(text, lang, pal.mono(11.8), 18.0, pal);
+                    job.wrap.max_width = wrap_w;
+                    ui.add(egui::Label::new(job).selectable(true));
+                });
+        });
+}
+
+fn render_approval_arguments(
+    ui: &mut Ui,
+    pal: &Palette,
+    lang: Lang,
+    modal_w: f32,
+    arguments: &str,
+) {
+    widgets::eyebrow(ui, tr(lang, "ARGUMENTS", "参数", "參數"), pal.blue);
+    ui.add_space(5.0);
+    syntax_code_block(
+        ui,
+        pal,
+        "nyx-approval-arguments",
+        modal_w - 64.0,
+        260.0,
+        arguments,
+        SyntaxLang::Json,
+    );
+    ui.add_space(8.0);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_ui_modal(
     ui: &mut Ui,
@@ -2478,40 +2553,30 @@ fn render_ui_modal(
         if let Some(command) = command {
             widgets::eyebrow(ui, tr(lang, "COMMAND", "命令", "命令"), pal.amber);
             ui.add_space(5.0);
-            egui::Frame::new()
-                .fill(Color32::from_rgb(8, 7, 14))
-                .stroke(Stroke::new(1.0, pal.line))
-                .corner_radius(CornerRadius::same(9))
-                .inner_margin(Margin::symmetric(11, 9))
-                .show(ui, |ui| {
-                    ui.set_width((modal_w - 64.0).max(160.0));
-                    ScrollArea::vertical()
-                        .id_salt("nyx-approval-command")
-                        .max_height(260.0)
-                        .auto_shrink([false, true])
-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-                        .show(ui, |ui| {
-                            let wrap_w = ui.available_width().max(140.0);
-                            let mut job = crate::syntax::highlight(
-                                &command,
-                                SyntaxLang::Shell,
-                                pal.mono(11.8),
-                                18.0,
-                                pal,
-                            );
-                            job.wrap.max_width = wrap_w;
-                            ui.add(egui::Label::new(job).selectable(true));
-                        });
-                });
+            syntax_code_block(
+                ui,
+                pal,
+                "nyx-approval-command",
+                modal_w - 64.0,
+                260.0,
+                &command,
+                SyntaxLang::Shell,
+            );
             ui.add_space(8.0);
         }
         if !other.trim().is_empty() {
-            ui.add(
-                egui::Label::new(RichText::new(other.trim()).size(12.5).color(pal.text2))
-                    .wrap_mode(egui::TextWrapMode::Wrap)
-                    .selectable(true),
-            );
-            ui.add_space(8.0);
+            let (before, arguments) = split_approval_arguments(other.trim());
+            if !before.is_empty() {
+                ui.add(
+                    egui::Label::new(RichText::new(before).size(12.5).color(pal.text2))
+                        .wrap_mode(egui::TextWrapMode::Wrap)
+                        .selectable(true),
+                );
+                ui.add_space(8.0);
+            }
+            if let Some(arguments) = arguments {
+                render_approval_arguments(ui, pal, lang, modal_w, &arguments);
+            }
         }
     } else if !m.message.trim().is_empty() && m.method != "form" && m.method != "ask" {
         ui.add_space(2.0);
@@ -3084,6 +3149,11 @@ fn split_approval_message(raw: &str) -> (Option<String>, Option<String>, String)
     for raw_line in raw.lines() {
         let line = raw_line.trim_end();
         let trimmed = line.trim_start();
+        if trimmed.starts_with("Arguments:") {
+            section = Section::Other;
+            other.push(line.to_string());
+            continue;
+        }
         if let Some(rest) = trimmed.strip_prefix("Reason:") {
             if let Some((r, c)) = rest.split_once(" Command:") {
                 if !r.trim().is_empty() {
@@ -3124,6 +3194,43 @@ fn split_approval_message(raw: &str) -> (Option<String>, Option<String>, String)
         if trimmed.is_empty() { None } else { Some(trimmed) }
     };
     (join(reason), join(command), other.join("\n").trim().to_string())
+}
+
+/// Split an `Arguments:` section from approval text. Returns the prose before it and the
+/// JSON payload (without the label) when present.
+pub(crate) fn split_approval_arguments(text: &str) -> (String, Option<String>) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return (String::new(), None);
+    }
+    let lines: Vec<&str> = trimmed.lines().collect();
+    if let Some(idx) = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with("Arguments:"))
+    {
+        let prefix = lines[..idx].join("\n").trim().to_string();
+        let mut args = Vec::new();
+        let rest = lines[idx]
+            .trim_start()
+            .strip_prefix("Arguments:")
+            .unwrap_or("")
+            .trim();
+        if !rest.is_empty() {
+            args.push(rest.to_string());
+        }
+        args.extend(lines[idx + 1..].iter().map(|line| line.to_string()));
+        let args = args.join("\n").trim().to_string();
+        if !args.is_empty() {
+            return (prefix, Some(args));
+        }
+        return (trimmed.to_string(), None);
+    }
+    if (trimmed.starts_with('{') || trimmed.starts_with('['))
+        && serde_json::from_str::<Value>(trimmed).is_ok()
+    {
+        return (String::new(), Some(trimmed.to_string()));
+    }
+    (trimmed.to_string(), None)
 }
 
 /// Build the structured approval record that gets attached to the tool task it gates.
@@ -4224,6 +4331,24 @@ mod tests {
         assert_eq!(reason.as_deref(), Some("Prompt required by bash pattern: *;*"));
         assert_eq!(command.as_deref(), Some("echo 'hi;there'; curl -sS https://example.com"));
         assert!(other.is_empty());
+    }
+
+    #[test]
+    fn splits_approval_arguments_block() {
+        let raw = "Reason: Tool needs approval\nArguments:\n{\n  \"subject\": \"Release\",\n  \"body\": [\"Validation: cargo check\"]\n}";
+        let (reason, command, other) = split_approval_message(raw);
+        assert_eq!(reason.as_deref(), Some("Tool needs approval"));
+        assert!(command.is_none());
+        let (prefix, arguments) = split_approval_arguments(&other);
+        assert!(prefix.is_empty());
+        let arguments = arguments.expect("arguments block");
+        let parsed: Value = serde_json::from_str(&arguments).expect("valid JSON");
+        assert_eq!(parsed["subject"], "Release");
+        assert_eq!(parsed["body"][0], "Validation: cargo check");
+
+        let (prefix, arguments) = split_approval_arguments("Intro\nArguments: [1, 2]");
+        assert_eq!(prefix, "Intro");
+        assert_eq!(arguments.as_deref(), Some("[1, 2]"));
     }
 
     #[test]

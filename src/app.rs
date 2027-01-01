@@ -5110,7 +5110,7 @@ impl NyxApp {
                 }
             }
             if let Some(title) = self.active_session_title() {
-                let title_w = (ui.available_width() - 340.0).clamp(0.0, 420.0);
+                let title_w = (ui.available_width() - self.topbar_right_width(ui) - 14.0).clamp(0.0, 420.0);
                 if title_w >= 96.0 {
                     ui.add_space(6.0);
                     session_title_chip(ui, &pal, &title, title_w);
@@ -5180,6 +5180,51 @@ impl NyxApp {
             [Pos2::new(rect.left(), rect.bottom() - 1.0), Pos2::new(rect.right(), rect.bottom() - 1.0)],
             Stroke::new(1.0, alpha(pal.line, 150)),
         );
+    }
+
+    /// Reserve the actual width of the right-aligned header controls so the session title
+    /// truncates before them instead of overlapping status/worker chips on narrower windows.
+    fn topbar_right_width(&self, ui: &Ui) -> f32 {
+        let measure = |text: &str, size: f32| {
+            ui.painter()
+                .layout_no_wrap(
+                    text.to_string(),
+                    FontId::new(size, egui::FontFamily::Proportional),
+                    Color32::WHITE,
+                )
+                .size()
+                .x
+        };
+        let chip_w = |label: &str| 59.0 + measure(label, 12.8);
+        let pill_w = |label: &str, extra: f32| measure(label, 11.1) + extra;
+        let mut items = 0usize;
+        let mut width = 0.0;
+        let mut add = |w: f32| {
+            width += w;
+            items += 1;
+        };
+        for _ in 0..5 {
+            add(34.0);
+        }
+        if self.update.update_available() && !self.update.dismissed {
+            let ver = self.update.latest.as_ref().map(|r| r.version.as_str()).unwrap_or("");
+            let label = format!("{} v{ver}", tr(self.lang, "Update", "更新", "更新"));
+            add(chip_w(&label));
+        }
+        if !self.workers.is_empty() && self.workers.len() > 1 {
+            let label = format!("{} {}", tr(self.lang, "Workers", "工作进程", "工作程序"), self.workers.len());
+            add(chip_w(&label));
+        }
+        if let Some((_label, text)) = self.ui_status_text() {
+            add(pill_w(&format!("● {text}"), 26.0));
+        }
+        if let Some((done, total)) = self.todo_progress() {
+            let label = format!("{} {done}/{total}", tr(self.lang, "Tasks", "任务", "任務"));
+            add(pill_w(&label, 26.0));
+        }
+        add(pill_w(&self.connection_label(), 34.0));
+        let spacing = ui.spacing().item_spacing.x;
+        width + spacing * (items + 1) as f32 + 12.0 + 8.0
     }
 
     fn connection_label(&self) -> String {
@@ -7724,22 +7769,34 @@ fn context_tooltip_ui(ui: &mut Ui, pal: &Palette, lang: Lang, data: &ContextTool
 }
 
 fn session_title_chip(ui: &mut Ui, pal: &Palette, title: &str, max_w: f32) -> egui::Response {
-    let font = FontId::new(12.6, egui::FontFamily::Proportional);
-    let text_w = (max_w - 44.0).max(24.0);
+    // Mirror the fixed-height topbar chips. Using `Frame` + `ui.horizontal` here lets the
+    // nested horizontal layout claim all remaining viewport height, turning this chip into
+    // a giant box that stretches the header.
+    let height = 32.0;
+    let font = FontId::new(12.8, egui::FontFamily::Proportional);
+    let pad_x = 11.0;
+    let icon_size = 15.0;
+    let gap = 7.0;
+    let chrome_w = pad_x * 2.0 + icon_size + gap;
+    let text_w = (max_w - chrome_w).max(24.0);
     let shown = ellipsize_width(ui.painter(), title, font.clone(), pal.text2, text_w);
-    let response = egui::Frame::new()
-        .fill(alpha(pal.surface2, 120))
-        .stroke(Stroke::new(1.0, alpha(pal.line, 160)))
-        .corner_radius(CornerRadius::same(9))
-        .inner_margin(Margin::symmetric(10, 6))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                widgets::icon(ui, Icon::Chat, 14.0, pal.muted);
-                ui.add(egui::Label::new(RichText::new(shown).font(font).color(pal.text2)).truncate());
-            });
-        })
-        .response;
+    let galley = ui.painter().layout_no_wrap(shown, font, pal.text2);
+    let width = (chrome_w + galley.size().x).min(max_w);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(10), alpha(pal.surface2, 160));
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(10),
+        Stroke::new(1.0, alpha(pal.line, 205)),
+        egui::StrokeKind::Inside,
+    );
+    let icon_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + pad_x, rect.center().y - icon_size / 2.0),
+        Vec2::splat(icon_size),
+    );
+    paint_icon(ui.painter(), icon_rect, Icon::Chat, pal.muted);
+    let text_pos = Pos2::new(icon_rect.right() + gap, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(text_pos, galley, pal.text2);
     response.on_hover_text(title)
 }
 

@@ -7302,7 +7302,7 @@ impl NyxApp {
         let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
             let mut job = egui::text::LayoutJob::default();
             job.wrap.max_width = wrap_width;
-            append_slash_highlighted(
+            append_rich_highlights(
                 &mut job,
                 buf.as_str(),
                 egui::text::TextFormat {
@@ -8624,19 +8624,90 @@ fn split_leading_slash_command(text: &str) -> Option<(&str, &str)> {
     Some((command, &text[end..]))
 }
 
-fn append_slash_highlighted(
+/// Byte ranges of `@file` mentions in a single message. A mention starts at the start of the
+/// message or after whitespace/opening punctuation, never inside an email or a path fragment.
+fn mention_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut index = 0usize;
+    while index < text.len() {
+        let ch = text[index..].chars().next().expect("index is on a char boundary");
+        if ch == '@' {
+            let boundary = text[..index]
+                .chars()
+                .next_back()
+                .map(|prev| {
+                    !prev.is_ascii_alphanumeric()
+                        && !matches!(prev, '_' | '.' | '+' | '-' | '/' | '\\' | '@')
+                })
+                .unwrap_or(true);
+            if boundary {
+                let after = &text[index + 1..];
+                let raw_end = after
+                    .char_indices()
+                    .find_map(|(offset, c)| {
+                        (c.is_whitespace()
+                            || matches!(
+                                c,
+                                ',' | ';' | '!' | '?' | ')' | ']' | '}'
+                                    | '，' | '；' | '：' | '！' | '？' | '。' | '、'
+                                    | '）' | '】' | '」' | '』'
+                            ))
+                        .then_some(offset)
+                    })
+                    .unwrap_or(after.len());
+                let trimmed = after[..raw_end].trim_end_matches(|c: char| {
+                    matches!(c, ':' | '：')
+                });
+                // A terminal period is sentence punctuation; interior dots belong to paths and
+                // filenames such as `guide.md` or `.gitignore`.
+                let trimmed = trimmed.trim_end_matches('.');
+                if !trimmed.is_empty() {
+                    let start = index;
+                    let end = index + 1 + trimmed.len();
+                    ranges.push(start..end);
+                    index = end;
+                    continue;
+                }
+            }
+        }
+        index += ch.len_utf8();
+    }
+    ranges
+}
+
+fn append_mentions_highlighted(
+    job: &mut egui::text::LayoutJob,
+    text: &str,
+    normal: &egui::text::TextFormat,
+    mention: &egui::text::TextFormat,
+) {
+    let mut cursor = 0usize;
+    for range in mention_ranges(text) {
+        if range.start > cursor {
+            job.append(&text[cursor..range.start], 0.0, normal.clone());
+        }
+        job.append(&text[range.clone()], 0.0, mention.clone());
+        cursor = range.end;
+    }
+    if cursor < text.len() {
+        job.append(&text[cursor..], 0.0, normal.clone());
+    }
+}
+
+/// Highlight a leading slash command and inline `@file` mentions like one consistent chip style.
+fn append_rich_highlights(
     job: &mut egui::text::LayoutJob,
     text: &str,
     normal: egui::text::TextFormat,
-    command: egui::text::TextFormat,
+    highlight: egui::text::TextFormat,
 ) {
     if let Some((command_text, rest)) = split_leading_slash_command(text) {
-        job.append(command_text, 0.0, command);
+        job.append(command_text, 0.0, highlight.clone());
         if !rest.is_empty() {
-            job.append(rest, 0.0, normal);
+            append_mentions_highlighted(job, rest, &normal, &highlight);
         }
     } else {
-        job.append(text, 0.0, normal);
+        append_mentions_highlighted(job, text, &normal, &highlight);
     }
 }
 
@@ -8660,7 +8731,7 @@ fn user_text_job(pal: &Palette, text: &str, width: f32) -> egui::text::LayoutJob
         line_height: Some(line_height),
         ..Default::default()
     };
-    append_slash_highlighted(&mut job, text, normal, command);
+    append_rich_highlights(&mut job, text, normal, command);
     job
 }
 
@@ -8952,6 +9023,39 @@ mod window_title_tests {
         assert_eq!(
             split_leading_slash_command("regular message /compact"),
             None
+        );
+    }
+
+    #[test]
+    fn highlights_file_mentions_without_email_or_punctuation() {
+        let text = "check @docs/guide.md, then foo@example.com and @README.md.";
+        let mentions: Vec<&str> = mention_ranges(text)
+            .into_iter()
+            .map(|range| &text[range])
+            .collect();
+        assert_eq!(mentions, vec!["@docs/guide.md", "@README.md"]);
+
+        let text = "看下 @docs/指南.md，顺便 @../README 和 @.gitignore";
+        let mentions: Vec<&str> = mention_ranges(text)
+            .into_iter()
+            .map(|range| &text[range])
+            .collect();
+        assert_eq!(mentions, vec!["@docs/指南.md", "@../README", "@.gitignore"]);
+    }
+
+    #[test]
+    fn user_text_job_highlights_commands_and_file_mentions() {
+        let pal = Palette::new("violet", "constellation");
+        let job = user_text_job(&pal, "/skill:writing @docs/guide.md and @src/app.rs", 600.0);
+        let highlighted: Vec<&str> = job
+            .sections
+            .iter()
+            .filter(|section| section.format.background == alpha(pal.accent, 34))
+            .map(|section| &job.text[section.byte_range.start.0..section.byte_range.end.0])
+            .collect();
+        assert_eq!(
+            highlighted,
+            vec!["/skill:writing", "@docs/guide.md", "@src/app.rs"]
         );
     }
 

@@ -6099,16 +6099,57 @@ impl NyxApp {
                                             });
                                     }
                                     if !approval.other.trim().is_empty() {
-                                        ui.add_space(4.0);
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(approval.other.trim())
-                                                    .font(pal.content(11.6))
-                                                    .color(pal.text2),
-                                            )
-                                            .wrap_mode(egui::TextWrapMode::Wrap)
-                                            .selectable(true),
-                                        );
+                                        let (before, arguments) =
+                                            crate::overlays::split_approval_arguments(approval.other.trim());
+                                        if !before.is_empty() {
+                                            ui.add_space(4.0);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(before)
+                                                        .font(pal.content(11.6))
+                                                        .color(pal.text2),
+                                                )
+                                                .wrap_mode(egui::TextWrapMode::Wrap)
+                                                .selectable(true),
+                                            );
+                                        }
+                                        if let Some(arguments) = arguments {
+                                            ui.add_space(6.0);
+                                            widgets::eyebrow(
+                                                ui,
+                                                tr(lang, "ARGUMENTS", "参数", "參數"),
+                                                pal.blue,
+                                            );
+                                            ui.add_space(3.0);
+                                            egui::Frame::new()
+                                                .fill(Color32::from_rgb(8, 7, 14))
+                                                .stroke(Stroke::new(1.0, pal.line))
+                                                .corner_radius(CornerRadius::same(8))
+                                                .inner_margin(Margin::symmetric(10, 8))
+                                                .show(ui, |ui| {
+                                                    let code_w = (inner_w - 20.0).max(80.0);
+                                                    ui.set_width(code_w);
+                                                    ScrollArea::vertical()
+                                                        .id_salt(("tool-approval-arguments", &t.id))
+                                                        .max_height(approval_command_max_h)
+                                                        .auto_shrink([false, true])
+                                                        .show(ui, |ui| {
+                                                            let mut job = crate::syntax::highlight(
+                                                                &arguments,
+                                                                crate::syntax::SyntaxLang::Json,
+                                                                pal.mono(11.6),
+                                                                19.2,
+                                                                &pal,
+                                                            );
+                                                            job.wrap.max_width = code_w;
+                                                            ui.add(
+                                                                egui::Label::new(job)
+                                                                    .wrap_mode(egui::TextWrapMode::Wrap)
+                                                                    .selectable(true),
+                                                            );
+                                                        });
+                                                });
+                                        }
                                     }
                                     if !approval.options.is_empty() {
                                         ui.add_space(5.0);

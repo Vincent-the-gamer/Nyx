@@ -5,9 +5,11 @@
   "scripts": {
     "dev": "vitepress dev",
     "build": "vitepress build",
-    "preview": "vitepress preview"
+    "preview": "vitepress preview",
+    "dep": "taze major -I"
   },
   "devDependencies": {
+    "taze": "^21.4.0",
     "vitepress": "1.6.4"
   },
   "dependencies": {

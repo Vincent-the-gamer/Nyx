@@ -91,6 +91,17 @@ Nyx 是 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生桌�
 - 目前尚未代码签名与公证。Nyx 更新需要 `curl` 与安装路径的写权限；omp 更新使用 `omp` 自身配置的更新通道与权限。
 - Thaw 等菜单栏管理器默认会把新出现的菜单栏项放入 Hidden。若 Nyx 托盘图标没有出现在菜单栏，请在 Thaw 的 Layout 中将 Nyx 拖到 Visible，并把 **New Items** 标记也拖到 Visible。
 
+## 参与贡献
+
+欢迎人类开发者和 AI Agent 参与 Nyx 开发。Nyx 使用 Fork + Pull Request 的协作流程：
+
+1. Fork 本仓库，并从最新的上游 `main` 创建分支，命名格式为 `<type>/<slug>`（例如 `feat/session-search`、`fix/title-chip`、`docs/contributing-guide`）。
+2. 每个分支只包含一个逻辑变更，提交信息遵循 Conventional Commits。
+3. 运行相关检查：`cargo build --locked`、`cargo test --locked`、`cargo clippy --locked --all-targets -- -D warnings`；修改 VitePress 文档时运行 `cd docs && bun install --frozen-lockfile && bun run build`。
+4. 按照规定的 PR 标题和描述格式向 `main` 提交 Pull Request。
+
+开始前请完整阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。如果使用 AI Agent 参与开发，请让它先阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [AGENTS.md](AGENTS.md)，并严格遵循其中规定的分支、提交、验证与 PR 流程。
+
 ## 开发
 
 ### 从源码构建

@@ -95,6 +95,17 @@ Preferences live in `~/.nyx/config.json` (for example `expandTools`, `bgMotion`,
 - No code signing or notarization yet. Nyx updates require `curl` and write permission to the installed executable path; omp updates use `omp`'s own channel and permissions.
 - Menu bar managers such as Thaw hide newly appearing items in their Hidden section by default. If Nyx's tray icon is not on the bar, move Nyx to Visible and move Thaw's **New Items** badge to Visible in Thaw's Layout settings.
 
+## Contributing
+
+Contributions from people and AI agents are welcome. Nyx uses a fork-and-pull-request workflow:
+
+1. Fork this repository and create a branch from the latest upstream `main` using `<type>/<slug>` (for example `feat/session-search`, `fix/title-chip`, or `docs/contributing-guide`).
+2. Keep one logical change per branch and follow Conventional Commits.
+3. Run the relevant checks: `cargo build --locked`, `cargo test --locked`, and `cargo clippy --locked --all-targets -- -D warnings`; run `cd docs && bun install --frozen-lockfile && bun run build` when the VitePress docs change.
+4. Open the pull request against `main` using the required title and description format.
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) in full before starting. If you use an AI agent, have it read both [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before making changes.
+
 ## Development
 
 ### Build from source

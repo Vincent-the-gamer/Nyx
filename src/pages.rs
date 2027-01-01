@@ -243,9 +243,7 @@ impl NyxApp {
         if !self.settings.omp_loaded && !self.settings.omp_loading && self.settings.omp_error.is_none() {
             self.spawn_omp_config(ctx);
         }
-        if self.chat.ready && !self.chat.closed && !self.models.login_loaded && !self.models.login_loading && !self.chat.initialized {
-            // wait until bootstrap completes
-        } else if self.chat.ready && !self.chat.closed && !self.models.login_loaded && !self.models.login_loading {
+        if !self.models.login_loaded && !self.models.login_loading {
             self.load_login_providers(ctx);
         }
         if self.models.catalog.is_none() && !self.models.loading && self.models.error.is_none() {
@@ -517,7 +515,7 @@ impl NyxApp {
                                             }
                                         }
                                         let list_h = (inner_top + panel_h - 32.0 - ui.cursor().top() - 2.0).max(140.0);
-                                        if login_loading && login_providers.is_empty() {
+                                        if (login_loading || !self.models.login_loaded) && login_providers.is_empty() && login_error.is_none() {
                                             ui.vertical_centered(|ui| {
                                                 ui.add_space(40.0);
                                                 widgets::spinner(ui, 24.0);
@@ -629,13 +627,21 @@ impl NyxApp {
         if let Some((id, name)) = provider_login {
             if self.models.login_pending.is_some() {
                 self.toast(tr(lang, "A sign-in is already in progress", "已有登录正在进行", "已有登入正在進行"), ToastKind::Info);
-            } else if self.session.is_none() || self.chat.closed {
-                self.toast(tr(lang, "No active omp session", "没有活动的 omp 会话", "沒有作用中的 omp 工作階段"), ToastKind::Warning);
             } else {
                 self.models.login_pending = Some(name.clone());
                 self.models.login_error = None;
-                self.toast(format!("{} {name}…", tr(lang, "Waiting for sign-in", "等待登录", "等待登入")), ToastKind::Info);
-                self.send_rpc(ctx, serde_json::json!({"type": "login", "providerId": id}), RpcKind::Login { provider_name: name }, 0);
+                self.pending_login = Some((id, name.clone()));
+                if self.session.is_none() || self.chat.closed {
+                    if !self.starting {
+                        self.start_session(ctx, self.session_cwd.clone(), None, None, None, None);
+                    }
+                    self.toast(
+                        format!("{} {name}…", tr(lang, "Starting omp for sign-in", "正在启动 omp 登录", "正在啟動 omp 登入")),
+                        ToastKind::Info,
+                    );
+                } else {
+                    self.toast(format!("{} {name}…", tr(lang, "Waiting for sign-in", "等待登录", "等待登入")), ToastKind::Info);
+                }
             }
         }
         if let Some((provider, cred)) = account_logout {

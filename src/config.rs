@@ -360,28 +360,6 @@ pub fn resolve_omp(override_path: &str, home: &Path) -> String {
     }
 }
 
-/// True when omp is managed by Homebrew. Such installs must be updated through
-/// `brew update && brew upgrade omp`; running `omp update` would bypass Homebrew.
-pub fn is_homebrew_omp(omp_path: &str) -> bool {
-    let path = Path::new(omp_path.trim());
-    if path.as_os_str().is_empty() {
-        return false;
-    }
-    if homebrew_path_hint(path) {
-        return true;
-    }
-    fs::canonicalize(path)
-        .map(|real| homebrew_path_hint(&real))
-        .unwrap_or(false)
-}
-
-fn homebrew_path_hint(path: &Path) -> bool {
-    let text = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
-    text.starts_with("/opt/homebrew/")
-        || text.starts_with("/home/linuxbrew/")
-        || text.contains("/cellar/")
-}
-
 /// Find a git branch by walking up from `cwd` and reading `.git/HEAD` (also handles worktrees).
 pub fn git_branch(cwd: &Path) -> Option<String> {
     let mut dir = Some(cwd.to_path_buf());
@@ -456,19 +434,6 @@ mod tests {
         assert_eq!(default_workspace(), PathBuf::from("/tmp"));
         #[cfg(windows)]
         assert_eq!(default_workspace(), std::env::temp_dir());
-    }
-
-    #[test]
-    fn detects_homebrew_managed_omp_paths() {
-        assert!(homebrew_path_hint(Path::new("/opt/homebrew/bin/omp")));
-        assert!(homebrew_path_hint(Path::new(
-            "/usr/local/Cellar/omp/19.8.14/bin/omp"
-        )));
-        assert!(homebrew_path_hint(Path::new(
-            "/home/linuxbrew/.linuxbrew/Cellar/omp/19.8.14/bin/omp"
-        )));
-        assert!(!homebrew_path_hint(Path::new("/usr/local/bin/omp")));
-        assert!(!homebrew_path_hint(Path::new("/tmp/omp")));
     }
 
     #[test]

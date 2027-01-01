@@ -52,7 +52,7 @@ description: 配置 Nyx 偏好、omp 设置、原始配置文件与更新。
 
 ## 更新
 
-**设置 → 更新** 会检查 GitHub Releases 并安装匹配当前平台的资源。可选择 **稳定版** 或 **测试版** 通道，配置可选更新代理，以及设置下载临时目录（默认 `~/.nyx/temp`）。同一页面还会通过 `omp update --check` / `omp update` 检查和安装 omp 更新。更新 omp 后请重启 Worker 以使用新二进制。
+**设置 → 更新** 会检查 GitHub Releases 并安装匹配当前平台的资源。可选择 **稳定版** 或 **测试版** 通道，配置可选更新代理，以及设置下载临时目录（默认 `~/.nyx/temp`）。同一页面还会通过 `omp update --check` / `omp update` 检查和安装 omp 更新；`omp update` 会自动检测 omp 的安装方式，并通过对应机制更新（二进制增量补丁、Homebrew、mise、bun 或 npm）。更新 omp 后请重启 Worker 以使用新二进制。
 
 ![更新](/screenshots/zh-cn-updates.png)
 

@@ -52,7 +52,7 @@ Nyx 会启动（或复用）绑定该工作区的 `omp --mode rpc-ui` Worker，�
 - **测试版**：同时接收 alpha 与 beta 预发布版本。
 - 开启自动更新后，Nyx 可以自动下载、安装并重启。
 - 下载和解压默认使用 `~/.nyx/temp`，可在 **下载临时目录** 中修改（对应 `~/.nyx/config.json` 的 `tempDir`）。
-- 同一页面还可以通过已配置的 omp CLI 执行 `omp update --check` 与 `omp update`。更新 omp 后，请重启正在运行的 Worker 以使用新二进制。
+- 同一页面还可以通过已配置的 omp CLI 执行 `omp update --check` 与 `omp update`；`omp update` 会自动检测 omp 的安装方式，并通过对应机制更新（二进制增量补丁、Homebrew、mise、bun 或 npm）。更新 omp 后，请重启正在运行的 Worker 以使用新二进制。
 
 ![设置与更新](/screenshots/zh-cn-updates.png)
 

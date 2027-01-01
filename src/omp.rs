@@ -369,6 +369,74 @@ pub fn find_agent_dir(omp: &str, home: &Path) -> PathBuf {
     home.join(".omp").join("agent")
 }
 
+/// Query the provider/login catalog from a short-lived `rpc-ui` process.
+///
+/// This does not depend on an active conversation worker, so the Models page can list
+/// providers even while Nyx is running with lazy (not yet started) workers.
+pub fn fetch_login_providers(omp: &str, cwd: &Path) -> Result<Vec<Value>, String> {
+    let session = OmpSession::spawn(
+        omp,
+        SpawnOptions {
+            cwd: cwd.to_path_buf(),
+            resume: None,
+            model: None,
+            thinking: None,
+            approval_mode: None,
+            prewalk: false,
+            advisor: false,
+            no_session: true,
+        },
+    )?;
+    let result = (|| -> Result<Vec<Value>, String> {
+        session.wait_ready(Duration::from_secs(15))?;
+        let since = session.latest_seq();
+        let id = "nyx-login-providers";
+        session.send(&json!({"type": "get_login_providers", "id": id}))?;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut since = since;
+        loop {
+            let poll = session.poll(since);
+            if let Some(next) = poll.get("next").and_then(Value::as_u64) {
+                since = next;
+            }
+            if let Some(frames) = poll.get("frames").and_then(Value::as_array) {
+                for frame in frames {
+                    if frame.get("type").and_then(Value::as_str) != Some("response")
+                        || frame.get("id").and_then(Value::as_str) != Some(id)
+                    {
+                        continue;
+                    }
+                    if !frame.get("success").and_then(Value::as_bool).unwrap_or(true) {
+                        let err = frame
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("omp failed to list login providers");
+                        return Err(err.to_string());
+                    }
+                    return frame
+                        .get("data")
+                        .and_then(|d| d.get("providers"))
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .ok_or_else(|| "omp returned an invalid login provider list".to_string());
+                }
+            }
+            if poll.get("closed").and_then(Value::as_bool).unwrap_or(false) {
+                return Err(format!(
+                    "omp exited before listing login providers{}",
+                    tail_suffix(&session.stderr_tail())
+                ));
+            }
+            if Instant::now() >= deadline {
+                return Err("omp did not return login providers in time".into());
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    })();
+    session.kill();
+    result
+}
+
 // ---------------------------------------------------------------------------
 // Long-lived `omp --mode rpc-ui` worker
 // ---------------------------------------------------------------------------

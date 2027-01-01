@@ -143,7 +143,6 @@ pub enum RpcKind {
     SetFast { enabled: bool },
     Goal,
     SetSessionName { name: String },
-    LoginProviders,
     LogoutAccounts { provider: String, name: String },
     Login { provider_name: String },
     Logout,
@@ -223,6 +222,7 @@ pub enum BgEvent {
     DeleteSession { path: String, result: Result<(), String>, active: bool },
     Models(Result<Catalog, String>),
     ModelsRefresh(Result<String, String>),
+    LoginProviders(Result<Vec<Value>, String>),
     Usage(UsageReport),
     OmpConfig { all: Result<Value, String>, global: Result<Value, String>, enums: HashMap<String, Vec<String>> },
     OmpSet { key: String, reset: bool, result: Result<(), String> },
@@ -727,6 +727,8 @@ pub struct NyxApp {
     pub file_dialog_open: bool,
     /// True while a native OS folder dialog is open for choosing a worker workspace.
     pub workspace_dialog_open: bool,
+    /// Provider selected on the Models page while omp finishes connecting for sign-in.
+    pub pending_login: Option<(String, String)>,
     pub host: crate::extras::HostState,
     pub integrations: crate::integrations::IntegrationsState,
     pub image_cache: HashMap<String, egui::TextureHandle>,
@@ -920,6 +922,7 @@ impl NyxApp {
             speech_setup_cancel: None,
             file_dialog_open: false,
             workspace_dialog_open: false,
+            pending_login: None,
             host: crate::extras::HostState::default(),
             integrations: crate::integrations::IntegrationsState::default(),
             image_cache: HashMap::new(),
@@ -1603,6 +1606,8 @@ impl NyxApp {
         let had_session = rt.session.is_some();
         self.put_active_runtime(rt);
         self.popover = None;
+        self.pending_login = None;
+        self.models.login_pending = None;
         self.composer_focused = false;
         self.focus_composer = true;
         self.attachments.clear();
@@ -2200,6 +2205,8 @@ impl NyxApp {
                     }
                     Err(e) => {
                         self.pending_voice_start = false;
+                        self.pending_login = None;
+                        self.models.login_pending = None;
                         self.last_error = Some(e.clone());
                         self.chat.closed = true;
                         self.toast(
@@ -2283,6 +2290,33 @@ impl NyxApp {
                         self.spawn_models(ctx);
                     }
                     Err(e) => self.toast(e, ToastKind::Error),
+                }
+            }
+            BgEvent::LoginProviders(res) => {
+                self.models.login_loading = false;
+                self.models.login_loaded = true;
+                self.models.accounts.clear();
+                match res {
+                    Ok(providers) => {
+                        self.models.login_providers = providers.clone();
+                        self.models.login_error = None;
+                        if self.chat.ready && !self.chat.closed && self.session.is_some() {
+                            for p in &providers {
+                                let authed = p.get("authenticated").and_then(Value::as_bool).unwrap_or(false);
+                                if authed {
+                                    let provider_id = p.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                                    let name = p.get("name").and_then(Value::as_str).unwrap_or(&provider_id).to_string();
+                                    self.send_rpc(
+                                        ctx,
+                                        json!({"type": "get_logout_accounts", "providerId": provider_id}),
+                                        RpcKind::LogoutAccounts { provider: provider_id, name },
+                                        15000,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => self.models.login_error = Some(e),
                 }
             }
             BgEvent::Usage(report) => {
@@ -2845,11 +2879,12 @@ impl NyxApp {
         self.chat.ready = false;
         self.chat.closed = true;
         self.chat.streaming = false;
+        self.pending_login = None;
+        self.models.login_pending = None;
         for p in self.pending.drain() {
             match p.1.kind {
                 RpcKind::ModelPicker { token } if token == self.picker.token => self.picker.loading = false,
                 RpcKind::Login { .. } => self.models.login_pending = None,
-                RpcKind::LoginProviders => self.models.login_loading = false,
                 RpcKind::Prediction { .. } => self.prediction.in_flight = false,
                 _ => {}
             }
@@ -2940,10 +2975,6 @@ impl NyxApp {
                 RpcKind::ModelPicker { token } if *token == self.picker.token => {
                     self.picker.loading = false;
                     self.picker.error = Some(err.clone());
-                }
-                RpcKind::LoginProviders => {
-                    self.models.login_loading = false;
-                    self.models.login_error = Some(err.clone());
                 }
                 RpcKind::Login { .. } => {
                     self.models.login_pending = None;
@@ -3172,27 +3203,6 @@ impl NyxApp {
                     }
                 }
             }
-            RpcKind::LoginProviders => {
-                let providers = data.get("providers").and_then(Value::as_array).cloned().unwrap_or_default();
-                self.models.login_providers = providers.clone();
-                self.models.login_loading = false;
-                self.models.login_loaded = true;
-                self.models.login_error = None;
-                self.models.accounts.clear();
-                for p in &providers {
-                    let authed = p.get("authenticated").and_then(Value::as_bool).unwrap_or(false);
-                    if authed {
-                        let provider_id = p.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                        let name = p.get("name").and_then(Value::as_str).unwrap_or(&provider_id).to_string();
-                        self.send_rpc(
-                            ctx,
-                            json!({"type": "get_logout_accounts", "providerId": provider_id}),
-                            RpcKind::LogoutAccounts { provider: provider_id, name },
-                            15000,
-                        );
-                    }
-                }
-            }
             RpcKind::LogoutAccounts { provider, name } => {
                 if let Some(arr) = data.get("accounts").and_then(Value::as_array) {
                     for mut acc in arr.iter().cloned() {
@@ -3385,15 +3395,49 @@ impl NyxApp {
         }
     }
 
+    pub fn maybe_start_pending_login(&mut self, ctx: &egui::Context) {
+        let Some((provider_id, name)) = self.pending_login.clone() else { return };
+        if self.starting
+            || self.session.is_none()
+            || self.chat.closed
+            || !self.chat.ready
+            || !self.chat.initialized
+        {
+            return;
+        }
+        self.pending_login = None;
+        self.models.login_pending = Some(name.clone());
+        if !self.send_rpc(
+            ctx,
+            json!({"type": "login", "providerId": provider_id}),
+            RpcKind::Login { provider_name: name },
+            0,
+        ) {
+            self.models.login_pending = None;
+        }
+    }
+
     pub fn load_login_providers(&mut self, ctx: &egui::Context) {
-        if self.models.login_loading || self.session.is_none() || self.chat.closed {
+        if self.models.login_loading {
             return;
         }
         self.models.login_loading = true;
         self.models.login_error = None;
         self.models.login_providers.clear();
         self.models.accounts.clear();
-        self.send_rpc(ctx, json!({"type": "get_login_providers"}), RpcKind::LoginProviders, 20000);
+        let omp = self.omp.clone();
+        let cwd = if self.session_cwd.is_dir() {
+            self.session_cwd.clone()
+        } else {
+            crate::config::default_workspace()
+        };
+        let tx = self.bg_tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let res = crate::omp::fetch_login_providers(&omp, &cwd);
+            let _ = tx.send(BgEvent::LoginProviders(res));
+            ctx.request_repaint();
+        });
     }
 
     fn check_timeouts(&mut self, ctx: &egui::Context) {
@@ -3413,7 +3457,6 @@ impl NyxApp {
                         self.picker.error = Some(tr(self.lang, "omp did not reply in time", "omp 未在规定时间内回复", "omp 未在時間內回覆").into());
                     }
                     RpcKind::Login { .. } => self.models.login_pending = None,
-                    RpcKind::LoginProviders => self.models.login_loading = false,
                     RpcKind::Bash { .. } => self.chat.bash_running = false,
                     RpcKind::Prediction { .. } => self.prediction.in_flight = false,
                     _ => {}
@@ -3968,7 +4011,7 @@ impl NyxApp {
                 if !self.settings.omp_loaded && !self.settings.omp_loading {
                     self.spawn_omp_config(ctx);
                 }
-                if self.chat.ready && !self.models.login_loaded && !self.models.login_loading && !self.chat.closed {
+                if !self.models.login_loaded && !self.models.login_loading {
                     self.load_login_providers(ctx);
                 }
             }
@@ -8083,6 +8126,7 @@ impl eframe::App for NyxApp {
         self.tick_modal(&ctx);
         self.handle_modal_key(&ctx);
         self.process_bg(&ctx);
+        self.maybe_start_pending_login(&ctx);
         self.check_timeouts(&ctx);
         self.tick_modal(&ctx);
         self.maybe_start_pending_voice(&ctx);

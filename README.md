@@ -52,7 +52,7 @@ Click the microphone in the composer. If `stt.enabled` is off, Nyx enables it in
 
 ### Desktop notifications
 
-Nyx sends native system notifications for agent events: approval requests, input prompts, completed turns, errors, and omp extension notifications. Use **Settings → Notifications** to toggle the master switch and each event independently; the preferences are stored as `notificationsEnabled`, `notifyApproval`, `notifyInput`, `notifyComplete`, `notifyError`, and `notifyExtension` in `~/.nyx/config.json`. Windows uses native toasts, macOS uses Notification Center, and Linux uses `notify-send` with a `gdbus` fallback. The tab includes **Send test notification**.
+Nyx sends native system notifications for agent events: approval requests, input prompts, completed turns, errors, and omp extension notifications. Use **Settings → Notifications** to toggle the master switch and each event independently; the preferences are stored as `notificationsEnabled`, `notifyApproval`, `notifyInput`, `notifyComplete`, `notifyError`, and `notifyExtension` in `~/.nyx/config.json`. Notifications use the Nyx app icon on every platform: Windows adds it to the Toast and AppUserModelId, macOS posts through native UserNotifications from `Nyx.app` (falling back to `terminal-notifier` or `osascript` for raw development binaries), and Linux passes it to `notify-send` and the `gdbus` fallback. The tab includes **Send test notification**.
 
 ### Screenshots
 

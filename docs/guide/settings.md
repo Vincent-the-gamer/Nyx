@@ -33,7 +33,7 @@ Use **Settings → Notifications** to control native system notifications:
 - **Extension notifications** — `extension_ui_request` notify messages and the `nyx_notify` host tool (`notifyExtension`).
 - **Send test notification** sends a sample through the current platform backend.
 
-Windows uses native toasts, macOS uses Notification Center through `osascript`, and Linux uses `notify-send` with a `gdbus` fallback to the freedesktop notification service. Preferences are saved in `~/.nyx/config.json`.
+Windows uses native toasts with the Nyx app logo and AppUserModelId icon, macOS uses native UserNotifications from `Nyx.app` so Notifications renders the app icon (with `terminal-notifier`/`osascript` fallbacks for raw development binaries), and Linux passes the icon to `notify-send` and its `gdbus` fallback. Preferences are saved in `~/.nyx/config.json`.
 
 ## omp settings
 

@@ -3,6 +3,7 @@ use crate::app::{NyxApp, ToastKind, BgEvent};
 use crate::backend::{self, EDITABLE_OMP_FILES};
 use crate::config::pretty_path;
 use crate::i18n::{tr, Lang};
+use crate::notifications::{self, NotificationKind};
 use crate::theme::{alpha, Palette};
 use crate::widgets::{
     self, badge, button, button_icon, empty_state, icon_button, kbd, paint_icon,
@@ -20,6 +21,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub enum SettingsTab {
     #[default]
     General,
+    Notifications,
     Omp,
     Files,
     Shortcuts,
@@ -30,6 +32,7 @@ impl SettingsTab {
     pub fn from_name(name: &str) -> Option<Self> {
         match name.to_ascii_lowercase().as_str() {
             "general" => Some(Self::General),
+            "notifications" | "notify" => Some(Self::Notifications),
             "omp" => Some(Self::Omp),
             "files" | "config" => Some(Self::Files),
             "shortcuts" | "keys" => Some(Self::Shortcuts),
@@ -342,6 +345,7 @@ impl NyxApp {
                     ui.horizontal(|ui| {
                         for (tab, en, cn, tw) in [
                             (SettingsTab::General, "General", "通用", "一般"),
+                            (SettingsTab::Notifications, "Notifications", "通知", "通知"),
                             (SettingsTab::Omp, "omp settings", "omp 设置", "omp 設定"),
                             (SettingsTab::Files, "Config files", "配置文件", "設定檔案"),
                             (SettingsTab::Shortcuts, "Shortcuts", "快捷键", "快速鍵"),
@@ -361,11 +365,163 @@ impl NyxApp {
 
         match self.settings.tab {
             SettingsTab::General => self.render_general_tab(ui, ctx),
+            SettingsTab::Notifications => self.render_notifications_tab(ui),
             SettingsTab::Omp => self.render_omp_tab(ui, ctx),
             SettingsTab::Files => self.render_files_tab(ui, ctx, lang),
             SettingsTab::Shortcuts => self.render_shortcuts_tab(ui, lang),
             SettingsTab::Updates => self.render_updates_tab(ui, ctx),
         }
+    }
+
+    fn render_notifications_tab(&mut self, ui: &mut Ui) {
+        let pal = self.pal;
+        let lang = self.lang;
+        let avail = (ui.available_width() - 48.0).max(320.0);
+        ScrollArea::vertical().id_salt("settings-notifications").auto_shrink([false, false]).show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.allocate_ui_with_layout(Vec2::new(avail.min(1080.0), 0.0), egui::Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(avail.min(1080.0));
+                    ui.add_space(4.0);
+
+                    settings_card(
+                        ui,
+                        &pal,
+                        tr(lang, "Notifications", "通知", "通知"),
+                        tr(
+                            lang,
+                            "Send native system notifications when omp needs you or finishes a task. These preferences are stored in ~/.nyx/config.json.",
+                            "当 omp 需要你处理或完成任务时发送系统通知。这些偏好保存在 ~/.nyx/config.json。",
+                            "當 omp 需要你處理或完成任務時傳送系統通知。這些偏好儲存在 ~/.nyx/config.json。",
+                        ),
+                        |ui| {
+                            setting_line(
+                                ui,
+                                &pal,
+                                tr(lang, "Enable notifications", "启用通知", "啟用通知"),
+                                tr(
+                                    lang,
+                                    "Receive system notifications from Nyx. The event switches below still apply.",
+                                    "接收 Nyx 发出的系统通知，下方各事件开关仍会生效。",
+                                    "接收 Nyx 發出的系統通知，下方各事件開關仍會生效。",
+                                ),
+                                |ui| {
+                                    let mut on = self.cfg.notifications_enabled;
+                                    if switch(ui, &mut on, true).changed() {
+                                        self.cfg.notifications_enabled = on;
+                                        self.save_cfg();
+                                    }
+                                },
+                            );
+                            ui.horizontal(|ui| {
+                                if button(
+                                    ui,
+                                    tr(lang, "Send test notification", "发送测试通知", "傳送測試通知"),
+                                    ButtonKind::Secondary,
+                                    self.cfg.notifications_enabled,
+                                )
+                                .clicked()
+                                {
+                                    notifications::show(
+                                        tr(lang, "Test notification", "测试通知", "測試通知"),
+                                        tr(lang, "System notifications are working.", "系统通知工作正常。", "系統通知運作正常。"),
+                                    );
+                                }
+                            });
+                        },
+                    );
+
+                    settings_card(
+                        ui,
+                        &pal,
+                        tr(lang, "Events", "事件", "事件"),
+                        tr(
+                            lang,
+                            "Choose which events create a system notification.",
+                            "选择哪些事件需要发送系统通知。",
+                            "選擇哪些事件需要傳送系統通知。",
+                        ),
+                        |ui| {
+                            for (kind, en, cn, tw, desc_en, desc_cn, desc_tw) in [
+                                (
+                                    NotificationKind::Approval,
+                                    "Agent needs approval",
+                                    "智能体需要批准",
+                                    "智慧體需要核准",
+                                    "Tool, plan and permission approvals from omp.",
+                                    "omp 的工具、计划与权限审批。",
+                                    "omp 的工具、計畫與權限核准。",
+                                ),
+                                (
+                                    NotificationKind::Input,
+                                    "Agent needs input",
+                                    "智能体等待输入",
+                                    "智慧體等待輸入",
+                                    "Confirmations, questions and forms waiting for your reply.",
+                                    "等待你回复的确认、提问和表单。",
+                                    "等待你回覆的確認、提問和表單。",
+                                ),
+                                (
+                                    NotificationKind::Complete,
+                                    "Agent completed",
+                                    "智能体已完成",
+                                    "智慧體已完成",
+                                    "When omp finishes a turn and the session is ready for you.",
+                                    "omp 完成一个回合，会话重新交还给你时通知。",
+                                    "omp 完成一個回合，工作階段重新交還給你時通知。",
+                                ),
+                                (
+                                    NotificationKind::Error,
+                                    "Agent error",
+                                    "智能体出错",
+                                    "智慧體出錯",
+                                    "When a turn stops with an error or the worker connection is lost.",
+                                    "回合因错误停止，或工作进程连接断开时通知。",
+                                    "回合因錯誤停止，或工作程序連線中斷時通知。",
+                                ),
+                                (
+                                    NotificationKind::Extension,
+                                    "Extension notifications",
+                                    "扩展通知",
+                                    "擴展通知",
+                                    "Notifications sent by omp extensions and the nyx_notify host tool.",
+                                    "omp 扩展和 nyx_notify 宿主工具发出的通知。",
+                                    "omp 擴展和 nyx_notify 宿主工具發出的通知。",
+                                ),
+                            ] {
+                                setting_line(
+                                    ui,
+                                    &pal,
+                                    tr(lang, en, cn, tw),
+                                    tr(lang, desc_en, desc_cn, desc_tw),
+                                    |ui| {
+                                        let mut on = notifications::event_enabled(&self.cfg, kind);
+                                        if switch(ui, &mut on, true).changed() {
+                                            notifications::set_event_enabled(&mut self.cfg, kind, on);
+                                            self.save_cfg();
+                                        }
+                                    },
+                                );
+                            }
+                        },
+                    );
+
+                    ui.add_space(8.0);
+                    ui.vertical_centered(|ui| {
+                        ui.add(egui::Label::new(
+                            RichText::new(tr(
+                                lang,
+                                "Windows uses native toasts, macOS uses Notification Center, and Linux uses the desktop notification service.",
+                                "Windows 使用系统 Toast，macOS 使用通知中心，Linux 使用桌面通知服务。",
+                                "Windows 使用系統 Toast，macOS 使用通知中心，Linux 使用桌面通知服務。",
+                            ))
+                            .size(11.0)
+                            .color(pal.dim),
+                        ));
+                    });
+                    ui.add_space(24.0);
+                });
+            });
+        });
     }
 
     fn render_general_tab(&mut self, ui: &mut Ui, ctx: &egui::Context) {

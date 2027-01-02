@@ -17,7 +17,7 @@ OPTIONS:
     --screenshot <PATH>      Render the framebuffer to a PNG and exit (QA / headless capture)
     --view <VIEW>            Startup view: chat|sessions|models|usage|agents|workers|integrations|settings
     --play <PATH>            Open a .nyxcast or .ompcast recording in the player on startup
-    --settings-tab <TAB>     Settings tab: general|omp|files|shortcuts|updates
+    --settings-tab <TAB>     Settings tab: general|notifications|omp|files|shortcuts|updates
     --lang <CODE>            Override UI language: en|zh-CN|zh-TW
     --delay-ms <N>           Delay before --screenshot capture (default 2500)
     --size <WxH>             Initial inner window size (default 1440x900; overrides remembered size)

@@ -1,11 +1,11 @@
 ---
 title: Settings & config files
-description: Configure Nyx preferences, omp settings, raw config files and updates.
+description: Configure Nyx preferences, notifications, omp settings, raw config files and updates.
 ---
 
 # Settings & config files
 
-Open **Settings** (`Ctrl/⌘ + ,`). The page has five tabs: **General**, **omp settings**, **Config files**, **Shortcuts** and **Updates**.
+Open **Settings** (`Ctrl/⌘ + ,`). The page has six tabs: **General**, **Notifications**, **omp settings**, **Config files**, **Shortcuts** and **Updates**.
 
 ## General
 
@@ -20,6 +20,20 @@ Client preferences stored in `~/.nyx/config.json`:
 - Tool expansion, timestamps and welcome-screen toggles
 - **omp executable** override, resolved binary/version/agent directory
 - **Speech models** directory (`~/.nyx/models` by default)
+
+## Notifications
+
+Use **Settings → Notifications** to control native system notifications:
+
+- **Enable notifications** is the master switch (`notificationsEnabled`).
+- **Agent needs approval** — tool, plan and permission approvals (`notifyApproval`).
+- **Agent needs input** — confirmations, questions and forms waiting for a reply (`notifyInput`).
+- **Agent completed** — a finished turn with an optional assistant-reply preview (`notifyComplete`).
+- **Agent error** — a failed turn or a lost worker connection (`notifyError`).
+- **Extension notifications** — `extension_ui_request` notify messages and the `nyx_notify` host tool (`notifyExtension`).
+- **Send test notification** sends a sample through the current platform backend.
+
+Windows uses native toasts, macOS uses Notification Center through `osascript`, and Linux uses `notify-send` with a `gdbus` fallback to the freedesktop notification service. Preferences are saved in `~/.nyx/config.json`.
 
 ## omp settings
 

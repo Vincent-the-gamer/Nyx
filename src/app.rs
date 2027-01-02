@@ -119,6 +119,23 @@ impl View {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActivityKind {
+    Thinking,
+    Tool,
+    PreparingTool,
+    Shell,
+    Background,
+}
+
+#[derive(Clone, Debug)]
+struct ChatActivity {
+    kind: ActivityKind,
+    tool: String,
+    detail: String,
+    elapsed: Option<f64>,
+}
+
 /// Startup-only options used by the screenshot / QA flags and normal launches.
 #[derive(Clone, Debug, Default)]
 pub struct StartupOptions {
@@ -3196,7 +3213,7 @@ impl NyxApp {
                     self.toast(format!("{}: {err}", tr(self.lang, "Session action failed", "会话操作失败", "工作階段操作失敗")), ToastKind::Error);
                 }
                 RpcKind::Bash { .. } => {
-                    self.chat.bash_running = false;
+                    self.chat.finish_bash();
                     self.toast(format!("{}: {err}", tr(self.lang, "Shell command failed", "Shell 命令失败", "Shell 命令失敗")), ToastKind::Error);
                 }
                 RpcKind::ClearContext | RpcKind::CopyLastReply | RpcKind::AbortAndDeliver | RpcKind::AbortAndRestore | RpcKind::ExtendedContext { .. } => {
@@ -3437,7 +3454,7 @@ impl NyxApp {
                 self.view = View::Chat;
             }
             RpcKind::Bash { command } => {
-                self.chat.bash_running = false;
+                self.chat.finish_bash();
                 let output = data.get("output").and_then(Value::as_str).unwrap_or("").to_string();
                 let exit = data.get("exitCode").and_then(Value::as_i64).unwrap_or(0);
                 let cancelled = data.get("cancelled").and_then(Value::as_bool).unwrap_or(false);
@@ -3639,7 +3656,7 @@ impl NyxApp {
                         self.login_cancelled = false;
                         self.models.login_pending = None;
                     }
-                    RpcKind::Bash { .. } => self.chat.bash_running = false,
+                    RpcKind::Bash { .. } => self.chat.finish_bash(),
                     RpcKind::Prediction { .. } => self.prediction.in_flight = false,
                     _ => {}
                 }
@@ -4626,7 +4643,7 @@ impl NyxApp {
                         self.composer = text;
                         return;
                     }
-                    self.chat.bash_running = true;
+                    self.chat.begin_bash(command);
                     let sent = self.send_rpc(
                         ctx,
                         json!({"type": "bash", "command": command}),
@@ -4634,7 +4651,7 @@ impl NyxApp {
                         0,
                     );
                     if !sent {
-                        self.chat.bash_running = false;
+                        self.chat.finish_bash();
                         self.composer = text;
                     }
                     return;
@@ -4705,7 +4722,7 @@ impl NyxApp {
             return;
         }
         if self.chat.bash_running {
-            self.chat.bash_running = false;
+            self.chat.finish_bash();
             self.send_rpc(ctx, json!({"type": "abort_bash"}), RpcKind::Generic, 15000);
         }
         if self.chat.streaming {
@@ -5455,6 +5472,130 @@ impl NyxApp {
             .map(|ms| now_ms().saturating_sub(ms) as f64 / 1000.0)
     }
 
+    fn has_live_activity(&self) -> bool {
+        !self.chat.closed
+            && (self.chat.streaming
+                || self.chat.bash_running
+                || self.chat.has_pending_async_work
+                || self.chat.running_tool().is_some()
+                || self.chat.pending_tool().is_some())
+    }
+
+    /// Current work for the composer activity strip. Derived from ChatState so switching
+    /// views never loses it: the worker keeps running while another page is visible.
+    fn current_activity(&self) -> Option<ChatActivity> {
+        if self.chat.closed {
+            return None;
+        }
+        if let Some(tool) = self.chat.running_tool() {
+            let elapsed = if tool.started_at > 0 {
+                Some(now_ms().saturating_sub(tool.started_at) as f64 / 1000.0)
+            } else {
+                self.active_turn_elapsed()
+            };
+            return Some(ChatActivity {
+                kind: ActivityKind::Tool,
+                tool: tool.name.clone(),
+                detail: tool_summary(&tool.name, &tool.args_text),
+                elapsed,
+            });
+        }
+        if let Some(tool) = self.chat.pending_tool() {
+            return Some(ChatActivity {
+                kind: ActivityKind::PreparingTool,
+                tool: tool.name.clone(),
+                detail: tool_summary(&tool.name, &tool.args_text),
+                elapsed: self.active_turn_elapsed(),
+            });
+        }
+        if self.chat.bash_running {
+            return Some(ChatActivity {
+                kind: ActivityKind::Shell,
+                tool: String::new(),
+                detail: truncate_chars(&collapse_whitespace(&self.chat.bash_command), 84),
+                elapsed: self.chat.bash_started_at.map(|t| t.elapsed().as_secs_f64()),
+            });
+        }
+        if self.chat.streaming {
+            return Some(ChatActivity {
+                kind: ActivityKind::Thinking,
+                tool: String::new(),
+                detail: String::new(),
+                elapsed: self.active_turn_elapsed(),
+            });
+        }
+        if self.chat.has_pending_async_work {
+            return Some(ChatActivity {
+                kind: ActivityKind::Background,
+                tool: String::new(),
+                detail: String::new(),
+                elapsed: self.chat.pending_async_started_at.map(|t| t.elapsed().as_secs_f64()),
+            });
+        }
+        None
+    }
+
+    /// Persistent live-status strip directly above the composer. Returns true when drawn.
+    fn render_activity_strip(&self, ui: &mut Ui) -> bool {
+        let Some(activity) = self.current_activity() else { return false; };
+        let pal = self.pal;
+        let lang = self.lang;
+        let width = ui.available_width().clamp(120.0, MAX_W);
+        let height = 34.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+        ui.painter().rect_filled(rect, CornerRadius::same(12), alpha(pal.surface, 228));
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(12),
+            Stroke::new(1.0, alpha(pal.accent, 78)),
+            egui::StrokeKind::Inside,
+        );
+        let glyph_rect = Rect::from_min_size(Pos2::new(rect.left() + 10.0, rect.top()), Vec2::new(28.0, height));
+        ui.scope_builder(UiBuilder::new().max_rect(glyph_rect), |ui| {
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                if activity.kind == ActivityKind::Thinking {
+                    widgets::thinking_dots(ui, 13.0);
+                } else {
+                    widgets::spinner(ui, 13.0);
+                }
+            });
+        });
+        let elapsed_text = activity.elapsed.map(format_duration).unwrap_or_default();
+        let elapsed_g = if elapsed_text.is_empty() {
+            None
+        } else {
+            Some(ui.painter().layout_no_wrap(elapsed_text, pal.mono(10.6), pal.dim))
+        };
+        let elapsed_w = elapsed_g.as_ref().map(|g| g.size().x + 12.0).unwrap_or(0.0);
+        let right = rect.right() - 12.0 - elapsed_w;
+        let label = match activity.kind {
+            ActivityKind::Thinking => tr(lang, "Thinking…", "思考中…", "思考中…").to_string(),
+            ActivityKind::Tool => format!("{} {}", tr(lang, "Running", "正在执行", "正在執行"), activity.tool),
+            ActivityKind::PreparingTool => format!("{} {}", tr(lang, "Preparing", "准备执行", "準備執行"), activity.tool),
+            ActivityKind::Shell => tr(lang, "Running command", "正在执行命令", "正在執行命令").to_string(),
+            ActivityKind::Background => tr(lang, "Waiting for background work…", "等待后台任务…", "等待背景工作…").to_string(),
+        };
+        let label_g = ui.painter().layout_no_wrap(label, pal.body(11.8), pal.text2);
+        let mut x = rect.left() + 42.0;
+        ui.painter().galley(Pos2::new(x, rect.center().y - label_g.size().y / 2.0), label_g.clone(), pal.text2);
+        x += label_g.size().x + 8.0;
+        if !activity.detail.is_empty() && right > x + 24.0 {
+            let detail = ellipsize_width(ui.painter(), &activity.detail, pal.mono(11.0), pal.muted, right - x);
+            if !detail.is_empty() {
+                let dg = ui.painter().layout_no_wrap(detail, pal.mono(11.0), pal.muted);
+                ui.painter().galley(Pos2::new(x, rect.center().y - dg.size().y / 2.0), dg, pal.muted);
+            }
+        }
+        if let Some(g) = elapsed_g {
+            ui.painter().galley(
+                Pos2::new(rect.right() - g.size().x - 12.0, rect.center().y - g.size().y / 2.0),
+                g,
+                pal.dim,
+            );
+        }
+        true
+    }
+
     fn render_chat_page(&mut self, ui: &mut Ui) {
         if self.chat.messages.is_empty() && self.chat.initialized && self.cfg.show_welcome {
             self.render_welcome(ui);
@@ -6170,18 +6311,6 @@ impl NyxApp {
             }
         }
         self.image_cache = img_cache;
-        if streaming {
-            let pal = self.pal;
-            let elapsed = self.active_turn_elapsed();
-            ui.horizontal(|ui| {
-                widgets::thinking_dots(ui, 14.0);
-                ui.add_space(3.0);
-                ui.add(egui::Label::new(egui::RichText::new(tr(lang, "omp is thinking…", "omp 正在思考…", "omp 正在思考…")).size(11.2).color(pal.muted)));
-                if let Some(secs) = elapsed {
-                    ui.add(egui::Label::new(egui::RichText::new(format_duration(secs)).font(pal.mono(10.7)).color(pal.dim)));
-                }
-            });
-        }
     }
 
     fn render_tool_card(&mut self, ui: &mut Ui, t: &mut ToolBlock) -> bool {
@@ -6916,6 +7045,9 @@ impl NyxApp {
                 self.render_extension_widgets(ui, true);
                 self.render_dictation_strip(ui);
                 self.render_live_strip(ui, ctx);
+                if self.render_activity_strip(ui) {
+                    ui.add_space(6.0);
+                }
 
                 // Main composer frame
                 let focus_t = ctx.animate_bool_with_time(Id::unique("nyx-composer-focus"), self.composer_focused, 0.14);
@@ -7361,8 +7493,6 @@ impl NyxApp {
             }
         }
 
-        let line_count = self.composer.matches('\n').count() + 1;
-        let rows = line_count.clamp(1, 9);
         let hint = if self.starting {
             tr(lang, "Starting omp…", "正在启动 omp…", "正在啟動 omp…")
         } else {
@@ -7385,6 +7515,10 @@ impl NyxApp {
         let command_color = pal.accent2;
         let command_bg = alpha(pal.accent, 34);
         let body_line_height = ui.fonts_mut(|f| f.row_height(&font));
+        // Keep the composer compact: grow with content up to about nine rows, then scroll
+        // inside instead of taking over the whole window.
+        let max_input_h = (body_line_height * 9.0)
+            .min((ui.ctx().content_rect().height() * 0.36).max(body_line_height * 3.0));
         let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
             let mut job = egui::text::LayoutJob::default();
             job.wrap.max_width = wrap_width;
@@ -7421,25 +7555,44 @@ impl NyxApp {
             ui.fonts_mut(|f| f.layout_job(job))
         };
         // The composer draws its own eased caret; hide only the native cursor inside this scope.
-        let output = ui
-            .scope(|ui| {
-                ui.visuals_mut().text_cursor.stroke = Stroke::NONE;
-                ui.visuals_mut().text_cursor.blink = false;
-                ui.visuals_mut().text_cursor.preview = false;
-                TextEdit::multiline(&mut self.composer)
-                    .id(id)
-                    .frame(egui::Frame::NONE)
-                    .margin(Margin::ZERO)
-                    .desired_width(width)
-                    .desired_rows(rows)
-                    .align(egui::Align2::LEFT_CENTER)
-                    .hint_text(RichText::new(hint).size(14.8).color(pal.dim))
-                    .font(font)
-                    .text_color(pal.text)
-                    .layouter(&mut layouter)
-                    .show(ui)
-            })
+        // Give the scroll area the full cap as available height; it auto-shrinks vertically to
+        // the content, and the parent advances by that actual height.
+        let input_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(width, max_input_h));
+        let scroll_out = ui
+            .scope_builder(
+                UiBuilder::new()
+                    .max_rect(input_rect)
+                    .layout(Layout::top_down(Align::Min)),
+                |ui| {
+                    ui.visuals_mut().text_cursor.stroke = Stroke::NONE;
+                    ui.visuals_mut().text_cursor.blink = false;
+                    ui.visuals_mut().text_cursor.preview = false;
+                    ScrollArea::vertical()
+                        .id_salt("nyx-composer-scroll")
+                        .max_height(max_input_h)
+                        .auto_shrink([false, true])
+                        .content_margin(Margin::ZERO)
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                        .show(ui, |ui| {
+                            ui.set_width(width);
+                            TextEdit::multiline(&mut self.composer)
+                                .id(id)
+                                .frame(egui::Frame::NONE)
+                                .margin(Margin::ZERO)
+                                .desired_width(width)
+                                .desired_rows(1)
+                                .align(egui::Align2::LEFT_CENTER)
+                                .hint_text(RichText::new(hint).size(14.8).color(pal.dim))
+                                .font(font)
+                                .text_color(pal.text)
+                                .layouter(&mut layouter)
+                                .show(ui)
+                        })
+                },
+            )
             .inner;
+        let input_viewport = scroll_out.inner_rect;
+        let output = scroll_out.inner;
 
         let focused = output.response.has_focus();
         self.composer_focused = focused;
@@ -7547,7 +7700,9 @@ impl NyxApp {
                     self.caret.height = h;
                 }
                 let pos = self.caret.pos(now);
-                let painter = ui.painter().with_clip_rect(output.text_clip_rect.expand(2.0));
+                let painter = ui.painter().with_clip_rect(
+                    output.text_clip_rect.expand(2.0).intersect(input_viewport.expand(1.0)),
+                );
                 let glow = Rect::from_min_size(pos, Vec2::new(3.0, h));
                 painter.rect_filled(glow, CornerRadius::same(2), alpha(pal.accent, 56));
                 let bar = Rect::from_min_size(pos + Vec2::new(0.5, 1.0), Vec2::new(2.0, (h - 2.0).max(4.0)));
@@ -8521,7 +8676,7 @@ impl eframe::App for NyxApp {
         if self.recording.is_active() {
             ctx.request_repaint_after(Duration::from_millis(16));
         } else if animate_bg
-            || self.chat.streaming
+            || self.has_live_activity()
             || self.starting
             || self.usage.loading
             || self.models.loading

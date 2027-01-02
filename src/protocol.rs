@@ -761,6 +761,12 @@ pub struct ChatState {
     pub computer_active: bool,
     pub extended_context: bool,
     pub bash_running: bool,
+    pub bash_command: String,
+    pub bash_started_at: Option<std::time::Instant>,
+    /// omp reported background work (jobs, child agents, async deliveries) that can wake
+    /// the session after the visible turn yielded.
+    pub has_pending_async_work: bool,
+    pub pending_async_started_at: Option<std::time::Instant>,
     pub plan_mode: bool,
     pub goal: Option<Value>,
     pub queued_steering: Vec<String>,
@@ -823,6 +829,10 @@ impl Default for ChatState {
             computer_active: false,
             extended_context: false,
             bash_running: false,
+            bash_command: String::new(),
+            bash_started_at: None,
+            has_pending_async_work: false,
+            pending_async_started_at: None,
             plan_mode: false,
             goal: None,
             queued_steering: Vec::new(),
@@ -1055,6 +1065,12 @@ impl ChatState {
         if let Some(s) = data.get("isStreaming").and_then(Value::as_bool) {
             self.streaming = s;
         }
+        if let Some(pending) = data.get("hasPendingAsyncWork").and_then(Value::as_bool) {
+            self.set_pending_async_work(pending);
+        }
+        if data.get("isSettled").and_then(Value::as_bool) == Some(true) {
+            self.set_pending_async_work(false);
+        }
         self.state_loaded = true;
     }
 
@@ -1076,6 +1092,53 @@ impl ChatState {
         self.streaming = false;
         self.turn_started_at = None;
         self.stream_started_at = None;
+    }
+
+    pub fn begin_bash(&mut self, command: &str) {
+        self.bash_running = true;
+        self.bash_command = command.to_string();
+        self.bash_started_at = Some(std::time::Instant::now());
+    }
+
+    pub fn finish_bash(&mut self) {
+        self.bash_running = false;
+        self.bash_command.clear();
+        self.bash_started_at = None;
+    }
+
+    fn set_pending_async_work(&mut self, active: bool) {
+        self.has_pending_async_work = active;
+        if active {
+            if self.pending_async_started_at.is_none() {
+                self.pending_async_started_at = Some(std::time::Instant::now());
+            }
+        } else {
+            self.pending_async_started_at = None;
+        }
+    }
+
+    /// Latest tool block still executing; drives the composer activity strip.
+    pub fn running_tool(&self) -> Option<&ToolBlock> {
+        self.messages
+            .iter()
+            .rev()
+            .flat_map(|m| m.blocks.iter().rev())
+            .find_map(|b| match b {
+                Block::Tool(t) if t.status == ToolStatus::Running => Some(t),
+                _ => None,
+            })
+    }
+
+    /// Latest tool call emitted by the model but not yet started.
+    pub fn pending_tool(&self) -> Option<&ToolBlock> {
+        self.messages
+            .iter()
+            .rev()
+            .flat_map(|m| m.blocks.iter().rev())
+            .find_map(|b| match b {
+                Block::Tool(t) if t.status == ToolStatus::Pending => Some(t),
+                _ => None,
+            })
     }
 
     pub fn system(&mut self, text: &str, kind: &str) {
@@ -1555,11 +1618,15 @@ impl ChatState {
                 self.stream_started_at = Some(now_ms());
             }
             "agent_end" => {
-                let still_running = if frame.get("yielded").and_then(Value::as_bool) == Some(true) {
-                    false
-                } else {
-                    frame.get("isTerminal").and_then(Value::as_bool) == Some(false)
-                };
+                let yielded = frame.get("yielded").and_then(Value::as_bool) == Some(true);
+                let awaiting_async = frame.get("awaitingAsyncWork").and_then(Value::as_bool) == Some(true);
+                let is_terminal = frame.get("isTerminal").and_then(Value::as_bool);
+                let still_running = if yielded { false } else { is_terminal == Some(false) };
+                if awaiting_async {
+                    self.set_pending_async_work(true);
+                } else if is_terminal == Some(true) || yielded {
+                    self.set_pending_async_work(false);
+                }
                 if still_running {
                     self.streaming = true;
                 } else {
@@ -1599,13 +1666,19 @@ impl ChatState {
                     self.notice(err, "error", 6000);
                     self.system(err, "error");
                 }
-                if frame.get("sessionSettled").and_then(Value::as_bool) != Some(false) {
-                    self.end_stream();
+                match frame.get("sessionSettled").and_then(Value::as_bool) {
+                    Some(false) => self.set_pending_async_work(true),
+                    Some(true) => {
+                        self.end_stream();
+                        self.set_pending_async_work(false);
+                    }
+                    None => self.end_stream(),
                 }
                 self.refresh_state = true;
             }
             "session_settled" => {
                 self.end_stream();
+                self.set_pending_async_work(false);
                 self.refresh_state = true;
                 for msg in &mut self.messages {
                     msg.streaming = false;
@@ -2055,6 +2128,67 @@ mod tests {
         assert!(!known.cache_read_missing);
         chat.messages[0].usage = Some(known);
         assert_eq!(chat.last_reply_cache_rate(), Some(0.0));
+    }
+
+    #[test]
+    fn agent_end_keeps_background_work_visible_until_settled() {
+        let mut chat = ChatState::default();
+        chat.handle_frame(&json!({"type": "agent_start"}));
+        assert!(chat.streaming);
+        chat.handle_frame(&json!({
+            "type": "agent_end",
+            "yielded": true,
+            "awaitingAsyncWork": true,
+            "isTerminal": false
+        }));
+        assert!(!chat.streaming);
+        assert!(chat.has_pending_async_work);
+        assert!(chat.pending_async_started_at.is_some());
+        chat.handle_frame(&json!({"type": "session_settled"}));
+        assert!(!chat.has_pending_async_work);
+        assert!(chat.pending_async_started_at.is_none());
+    }
+
+    #[test]
+    fn state_and_prompt_result_track_background_work() {
+        let mut chat = ChatState::default();
+        chat.apply_state(&json!({"hasPendingAsyncWork": true, "isSettled": false}));
+        assert!(chat.has_pending_async_work);
+        chat.apply_state(&json!({"isSettled": true}));
+        assert!(!chat.has_pending_async_work);
+        chat.handle_frame(&json!({
+            "type": "prompt_result",
+            "status": "completed",
+            "agentInvoked": true,
+            "sessionSettled": false
+        }));
+        assert!(chat.has_pending_async_work);
+        chat.handle_frame(&json!({
+            "type": "prompt_result",
+            "status": "completed",
+            "agentInvoked": true,
+            "sessionSettled": true
+        }));
+        assert!(!chat.has_pending_async_work);
+    }
+
+    #[test]
+    fn running_tool_returns_latest_executing_block() {
+        let mut chat = ChatState::default();
+        let mut first = Message::assistant("a1".into(), 0);
+        let mut one = ToolBlock::new("call-1".into(), "bash".into());
+        one.status = ToolStatus::Running;
+        first.blocks.push(Block::Tool(one));
+        chat.messages.push(first);
+        let mut second = Message::assistant("a2".into(), 1);
+        let mut two = ToolBlock::new("call-2".into(), "read".into());
+        two.status = ToolStatus::Running;
+        second.blocks.push(Block::Tool(two));
+        chat.messages.push(second);
+        assert_eq!(chat.running_tool().map(|t| t.id.as_str()), Some("call-2"));
+        chat.messages[1].blocks[0] = Block::Tool(ToolBlock::new("call-2".into(), "read".into()));
+        assert_eq!(chat.running_tool().map(|t| t.id.as_str()), Some("call-1"));
+        assert_eq!(chat.pending_tool().map(|t| t.id.as_str()), Some("call-2"));
     }
 
     #[test]

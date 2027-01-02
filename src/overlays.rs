@@ -1111,6 +1111,9 @@ impl NyxApp {
             Modal::Link(_) => (540.0, 20.0),
             Modal::CustomProvider(_) => (620.0, 20.0),
         };
+        // Keep modal bodies scrollable and leave the footer actions visible even when an
+        // approval carries a very large command, diff or argument payload.
+        let body_max_h = (ctx.content_rect().height() - 280.0).clamp(140.0, 620.0);
         let frame = egui::Frame::new()
             .fill(Color32::from_rgb(14, 13, 22))
             .stroke(Stroke::new(1.0, pal.line_strong))
@@ -1131,7 +1134,16 @@ impl NyxApp {
                     Modal::Confirm(m) => {
                         modal_header(ui, &pal, Icon::Info, &m.title, "");
                         ui.add_space(8.0);
-                        ui.add(egui::Label::new(RichText::new(&m.body).size(13.0).color(pal.text2)));
+                        ScrollArea::vertical()
+                            .id_salt("nyx-confirm-body")
+                            .max_height(body_max_h)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(&m.body).size(13.0).color(pal.text2))
+                                        .wrap_mode(egui::TextWrapMode::Wrap),
+                                );
+                            });
                         ui.add_space(16.0);
                         ui.horizontal(|ui| {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1213,6 +1225,7 @@ impl NyxApp {
                             &mut ui_close,
                             &mut keep,
                             &mut ui_stop_session,
+                            body_max_h,
                         );
                     }
                     Modal::Palette(m) => {
@@ -2518,6 +2531,7 @@ fn render_ui_modal(
     close_id: &mut Option<String>,
     keep: &mut bool,
     stop_session: &mut bool,
+    body_max_h: f32,
 ) {
     let (icon, default_title) = match m.method.as_str() {
         "confirm" => (Icon::Info, "Confirm"),
@@ -2578,6 +2592,12 @@ fn render_ui_modal(
     if badge_row {
         ui.add_space(6.0);
     }
+    let mut submit_now = false;
+    ScrollArea::vertical()
+        .id_salt("nyx-ui-modal-body")
+        .max_height(body_max_h)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
     let approval_parts = if m.method == "select" && m.approval {
         Some(split_approval_message(&m.message))
     } else {
@@ -2651,7 +2671,6 @@ fn render_ui_modal(
         ui.add_space(6.0);
     }
 
-    let mut submit_now = false;
     match m.method.as_str() {
         "confirm" => {
             if m.message.trim().is_empty() {
@@ -3000,6 +3019,7 @@ fn render_ui_modal(
         }
         _ => {}
     }
+        });
 
     ui.add_space(10.0);
     let approval_select = m.method == "select" && m.approval && !m.multi;

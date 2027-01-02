@@ -33,7 +33,7 @@ description: 配置 Nyx 偏好、系统通知、omp 设置、原始配置文件�
 - **扩展通知**：`extension_ui_request` 通知消息与 `nyx_notify` 宿主工具（`notifyExtension`）。
 - **发送测试通知**：通过当前平台后端发送一条示例通知。
 
-Windows 使用系统 Toast，macOS 通过 `osascript` 使用通知中心，Linux 使用 `notify-send`，并在失败时回退到 `gdbus` 调用 freedesktop 通知服务。偏好保存在 `~/.nyx/config.json`。
+Windows 使用带 Nyx 应用图标和 AppUserModelId 图标的系统 Toast；macOS 从 `Nyx.app` 使用原生 UserNotifications，让通知中心显示应用图标（直接运行开发二进制时回退到 `terminal-notifier`/`osascript`）；Linux 将图标传给 `notify-send`，并在失败时传给 `gdbus` 回退。偏好保存在 `~/.nyx/config.json`。
 
 ## omp 设置
 

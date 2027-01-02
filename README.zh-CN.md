@@ -52,7 +52,7 @@ Nyx 是 [oh-my-pi](https://github.com/can1357/oh-my-pi)（`omp`）的原生桌�
 
 ### 系统通知
 
-Nyx 会为 Agent 事件发送原生系统通知：需要批准、等待输入、回合完成、任务出错以及 omp 扩展通知。可在 **设置 → 通知** 中分别开关总开关与各事件类型；偏好保存在 `~/.nyx/config.json` 的 `notificationsEnabled`、`notifyApproval`、`notifyInput`、`notifyComplete`、`notifyError` 与 `notifyExtension` 中。Windows 使用系统 Toast，macOS 使用通知中心，Linux 使用 `notify-send`（并以 `gdbus` 作为回退）。页面内提供 **发送测试通知** 按钮。
+Nyx 会为 Agent 事件发送原生系统通知：需要批准、等待输入、回合完成、任务出错以及 omp 扩展通知。可在 **设置 → 通知** 中分别开关总开关与各事件类型；偏好保存在 `~/.nyx/config.json` 的 `notificationsEnabled`、`notifyApproval`、`notifyInput`、`notifyComplete`、`notifyError` 与 `notifyExtension` 中。通知在每个平台都使用 Nyx 应用图标：Windows 将图标写入 Toast 与 AppUserModelId；macOS 从 `Nyx.app` 通过原生 UserNotifications 发送（直接运行开发二进制时回退到 `terminal-notifier` 或 `osascript`）；Linux 将图标路径传给 `notify-send` 和 `gdbus` 回退。页面内提供 **发送测试通知** 按钮。
 
 ### 界面截图
 

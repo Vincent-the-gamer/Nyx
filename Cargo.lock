@@ -1986,10 +1986,14 @@ name = "nyx"
 version = "0.1.0-beta.5"
 dependencies = [
  "arboard",
+ "block2 0.5.1",
  "chrono",
  "eframe",
  "image",
  "libc",
+ "objc2 0.5.3",
+ "objc2-foundation 0.2.2",
+ "objc2-user-notifications",
  "raw-window-handle",
  "rfd",
  "serde",
